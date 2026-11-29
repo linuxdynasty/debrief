@@ -124,11 +124,16 @@ def repo_stats(metas, children):
         "reasons": Counter(),
         "skills": Counter(),
     })
-    by_id = {str(m.get("id") or ""): m for m in metas.values() if m.get("id")}
+    by_key = {
+        (str(m.get("harness") or ""), str(m.get("id"))): m
+        for m in metas.values()
+        if m.get("id")
+    }
     for k, m in metas.items():
         repo = normalize_repo_name(m.get("project") or "")
-        if repo in ("(subagent sandbox)", "(no repo recorded)") and m.get("parent_id"):
-            parent = by_id.get(str(m.get("parent_id")))
+        pid = m.get("parent_session")
+        if repo in ("(subagent sandbox)", "(no repo recorded)") and pid:
+            parent = by_key.get((str(m.get("harness") or ""), str(pid)))
             if parent:
                 parent_repo = normalize_repo_name(parent.get("project") or "")
                 if parent_repo not in _SYNTHETIC_REPOS:

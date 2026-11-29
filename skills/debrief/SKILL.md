@@ -119,6 +119,6 @@ By default, `render` writes `$XDG_DATA_HOME/debrief/debrief-reports/report-YYYY-
 
 Reply concisely with:
 1. Clickable `file://` link to the generated HTML report (and `report-latest.html`).
-2. Coverage line (window, harnesses, top-level sessions, facets analyzed, any deferred by `--max-new`).
+2. Coverage line (window, harnesses, main sessions, reviewed sessions, any deferred by `--max-new`).
 3. The **Key Insight** and **Top 3 Actionable Fixes** (leading with accountability results when `--compare-prev` was used).
 4. What the data could not answer (`not_tracked` items and correlation caveats).

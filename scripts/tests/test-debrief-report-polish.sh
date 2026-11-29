@@ -190,7 +190,7 @@ p_zero = render_pareto_card({
         }],
     }
 })
-assert "Overhead is 0 because" in p_zero
+assert "no matching <code>SKILL.md</code> sizes were available" in p_zero
 cxs = [float(x) for x in re.findall(r'<circle cx="([0-9.]+)"', p_zero)]
 assert cxs and all(cx >= 75.0 for cx in cxs), f"zero-overhead circle clipped near y-axis: {cxs}"
 
@@ -204,7 +204,7 @@ p_nonzero = render_pareto_card({
         }],
     }
 })
-assert "Overhead is 0 because" not in p_nonzero
+assert "no matching <code>SKILL.md</code> sizes were available" not in p_nonzero
 
 # Embedded agent-brief JSON parses cleanly and contains structured priority actions + scope warnings.
 m = re.search(r'<script type="application/json" id="debrief-agent-brief">(.*?)</script>', doc, re.S)
@@ -232,15 +232,18 @@ assert normalize_repo_name("subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770") =
 assert normalize_repo_name("/Users/allen/personal-repos/eshu-collector-vulnerability-intelligence") == "eshu-collector-vulnerability-intelligence"
 assert normalize_repo_name("/Users/allen/repos/boats-chatgpt-app") == "boats-chatgpt-app"
 assert normalize_repo_name("/Users/allen/repos/agent-kit") == "agent-kit"
-# Child subagent with bare subagent ID inherits its parent's real repository in repo_stats.
+# Child subagent with production parent_session key inherits same-harness parent's real repository (and never collides across harnesses).
 rs = repo_stats(
     {
-        "muse__p1": {"id": "p1", "project": "/Users/allen/personal-repos/eshu", "prompts": 2, "tool_calls": 5, "errors": {}},
-        "muse__c1": {"id": "c1", "parent_id": "p1", "project": "subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770", "prompts": 0, "tool_calls": 10, "errors": {}},
+        "muse__p1": {"id": "p1", "harness": "muse", "project": "/Users/allen/personal-repos/eshu", "prompts": 2, "tool_calls": 5, "errors": {}},
+        "claude__p1": {"id": "p1", "harness": "claude", "project": "/Users/allen/personal-repos/other-repo", "prompts": 1, "tool_calls": 2, "errors": {}},
+        "muse__c1": {"id": "c1", "harness": "muse", "parent_session": "p1", "project": "subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770", "prompts": 0, "tool_calls": 10, "errors": {}},
     },
     {"muse__c1"},
 )
-assert len(rs) == 1 and rs[0]["repo"] == "eshu" and rs[0]["total_sessions"] == 2 and rs[0]["main_sessions"] == 1, rs
+by_r = {r["repo"]: r for r in rs}
+assert by_r["eshu"]["total_sessions"] == 2 and by_r["eshu"]["main_sessions"] == 1, rs
+assert by_r["other-repo"]["total_sessions"] == 1 and "(subagent sandbox)" not in by_r, rs
 
 # Write fixtures for CLI summary tests below.
 json.dump(agg, open(os.path.join(sys.argv[2], "agg.json"), "w"))

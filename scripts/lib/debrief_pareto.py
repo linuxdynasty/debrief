@@ -436,7 +436,7 @@ def render_pareto_card(agg):
         )
         all_pts = list(primary.get("frontier") or []) + list(primary.get("dominated") or [])
         zero_ov_note = (
-            '<div class="chart-foot">Overhead is 0 because <code>--skills-dir</code> was not passed; skills stack on x = 0 until SKILL.md sizes are measured.</div>'
+            '<div class="chart-foot">Overhead is 0 because no matching <code>SKILL.md</code> sizes were available; skills stack on x = 0 (pass <code>--skills-dir</code> pointing to matching skill folders to plot context overhead).</div>'
             if all_pts and all(safe_float(p.get("overhead_per_load"), 0.0) <= 0.0 for p in all_pts) else ""
         )
         dom_html = (
