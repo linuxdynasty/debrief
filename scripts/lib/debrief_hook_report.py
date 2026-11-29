@@ -286,7 +286,7 @@ def render_hook_health_card(agg):
     summ = "".join(f"<li>{e(line)}</li>" for line in (hh.get("summary") or []))
     summ_html = f'<ul style="margin:0 0 var(--s3)">{summ}</ul>' if summ else ""
     why_html = "".join(
-        f"<p><strong>{e(x['hook'])}</strong>: {e(x['because'][len(x['hook']) + 1:])}</p>"
+        f"<p><strong>{e(x['hook'])}</strong>: {e(x['because'].removeprefix(x['hook'] + ' '))}</p>"
         f"<ul>{''.join(f'<li>{e(sg)}</li>' for sg in x['suggestions'])}</ul>"
         for x in hook_explanations(hh)
     )

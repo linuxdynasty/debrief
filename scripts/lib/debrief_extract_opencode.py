@@ -19,6 +19,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 
 _SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
@@ -192,7 +193,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     err_val = state.get("error")
     if status == "error" or err_val:
         err_txt = str(err_val or state.get("output") or status)
-        if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn):
+        trig = (command_families(cmd) or tname) if isinstance(cmd, str) and cmd else tname
+        if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn, trigger=trig):
             return
         st["hooks"].tool_ran()
         st["errors"][tname] += 1

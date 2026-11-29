@@ -33,10 +33,16 @@ REASON_MAX = 200
 CAUSE_KINDS = ("phase", "kind", "trigger", "reason", "demands", "demand_state")
 
 GUARD_ERROR_RE = re.compile(r"^\s*([A-Za-z]+(?::[\w.-]+)?) hook (?:blocking )?error:\s*(?:\[([^\]]*)\])?")
+_WRAPPER_PREFIX_RE = re.compile(
+    r"^\s*(?:tool\s+(?:call\s+)?)?(?:blocked|denied|rejected)\s+by\s+(?:[a-z_-]+\s+)?hook\s*:\s*"
+    r"(?:[^\s:\n]*hooks[/\\][^\s:\n]+:\s*)?",
+    re.IGNORECASE,
+)
 _PATH_RE = re.compile(r"(?:(?<=\s)|^)(?:~|\.{1,2})?/[^\s'\"`,;)]+")
 _SKILL_WORD_RE = re.compile(r"skill(?:\(s\)|s)?\b", re.IGNORECASE)
 _SKILL_TAIL_RE = re.compile(r"[^:]{0,60}:\s*(\S.*)$")
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]+$")
+_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_.:-]*[a-z0-9])?$")
+_PROSE_WORDS = frozenset({"the", "and", "then", "or", "to", "for", "with", "please", "first", "retry", "use", "load"})
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SUBCOMMAND_RE = re.compile(r"^[a-z][a-z0-9:_-]*$")
 _WRAPPERS = {"rtk", "proxy", "command", "env", "time", "sudo", "nohup", "exec"}
@@ -61,6 +67,10 @@ def parse_block_message(text):
     m = GUARD_ERROR_RE.match(s)
     if m:
         s = s[m.end():]
+    else:
+        wm = _WRAPPER_PREFIX_RE.match(s)
+        if wm:
+            s = s[wm.end():]
     s = re.sub(r"^[^\w\[(<]+", "", s)
     lines = []
     for line in s.split("\n"):
@@ -79,9 +89,12 @@ def parse_block_message(text):
             sm = _SKILL_TAIL_RE.match(line, wm.end())
             if not sm:
                 continue
-            toks = [t for t in re.split(r"[,\s]+", sm.group(1).strip()) if t]
+            raw_list = sm.group(1).strip()
+            toks = [t.strip("`\"'.,;)") for t in re.split(r"[,\s]+", raw_list)]
+            toks = [t for t in toks if t]
             # A skill list is short and name-shaped; prose after a colon is not.
-            if toks and len(toks) <= 8 and all(_NAME_RE.match(t) for t in toks) and (len(toks) == 1 or any("-" in t for t in toks)):
+            comma_list = "," in raw_list and not any(t in _PROSE_WORDS for t in toks)
+            if toks and len(toks) <= 8 and all(_NAME_RE.match(t) for t in toks) and (len(toks) == 1 or any("-" in t for t in toks) or comma_list):
                 demands = toks
                 lines[i] = line[:sm.start(1)] + "<skills>"
                 break
@@ -139,6 +152,9 @@ def pick_trigger(trigger, reason):
     words = set(re.findall(r"[a-z]{4,}", str(reason or "").lower()))
     for fam in trigger:
         if " " in fam and fam.split()[-1].split("-")[0] in words:
+            return fam
+    for fam in trigger:
+        if " " not in fam and fam.lower() in words:
             return fam
     return trigger[0] if trigger else ""
 

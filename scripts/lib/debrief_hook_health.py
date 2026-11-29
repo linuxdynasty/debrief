@@ -247,12 +247,12 @@ class HookTracker:
 
     def skill_attempt(self, key, skill):
         """A skill load was requested by the tool call ``key``; ``call_result`` confirms it."""
-        if skill:
+        if key and skill:
             self._pending_skills.setdefault(key, []).append(skill)
 
     def call_result(self, key, ok):
         """The tool call ``key`` returned; its pending skill loads count only if it succeeded."""
-        for skill in self._pending_skills.pop(key, ()):
+        for skill in (self._pending_skills.pop(key, ()) if key else ()):
             if ok:
                 self.loaded_skills.add(skill)
 
@@ -316,7 +316,7 @@ class HookTracker:
         self.record_blocked(hook_label(raw, fallback=m.group(1) if m else ""), ep, turn=turn, text=text, trigger=trigger)
         return True
 
-    def claude_attachment(self, att, ep=None, turn=None):
+    def claude_attachment(self, att, ep=None, turn=None, trigger=""):
         """Record a Claude ``hook_*`` attachment (non-blocking error, timeout, block)."""
         atype = att.get("type")
         hook = hook_label(att.get("command") or "", fallback=str(att.get("hookName") or att.get("hookEvent") or ""))
@@ -339,7 +339,7 @@ class HookTracker:
                 self._blocked_call_ids.add(cid)
             msg = att.get("blockingError")
             msg = msg.get("blockingError") if isinstance(msg, dict) else msg
-            self.record_blocked(hook, ep, turn=turn, text=str(msg or ""), trigger=str(att.get("hookEvent") or ""))
+            self.record_blocked(hook, ep, turn=turn, text=str(msg or ""), trigger=trigger or str(att.get("hookEvent") or ""))
 
     def totals(self):
         return {k: sum(getattr(self, k).values()) for k in ("failed", "timed_out", "blocked", "retry_loops")}

@@ -238,7 +238,10 @@ def extract_session(path, mtime=0.0):
         if isinstance(rec.get("attachment"), dict):
             att = rec["attachment"]
             att_uid = str(att.get("toolUseID") or "")
-            hooks.claude_attachment(att, ep, turn=use_id_to_turn.get(att_uid, assistant_turn))
+            hooks.claude_attachment(
+                att, ep, turn=use_id_to_turn.get(att_uid, assistant_turn),
+                trigger=bash_family.get(att_uid) or use_id_to_tool.get(att_uid, ""),
+            )
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             assistants += 1
@@ -272,8 +275,8 @@ def extract_session(path, mtime=0.0):
                 elif btype == "tool_use" and block.get("name"):
                     tname = str(block["name"])
                     tools[tname] += 1
-                    if block.get("id"):
-                        uid = str(block["id"])
+                    uid = str(block.get("id") or "")
+                    if uid:
                         use_id_to_tool[uid] = tname
                         use_id_to_turn[uid] = assistant_turn
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -289,7 +292,8 @@ def extract_session(path, mtime=0.0):
                     elif tname == "Skill":
                         sk = canon_skill(inp.get("skill") or "")
                         if sk:
-                            skill_uses[str(block.get("id") or "")] = sk
+                            if uid:
+                                skill_uses[uid] = sk
                             skill_loads.add(sk)
                             skill_first_turn.setdefault(sk, assistants)
                     elif tname in ("Read", "Edit", "Write", "MultiEdit"):
@@ -303,7 +307,8 @@ def extract_session(path, mtime=0.0):
                                 touched_files.append(fp[-120:])
                     elif tname == "Bash":
                         cmd = str(inp.get("command") or "")
-                        bash_family[str(block.get("id") or "")] = command_families(cmd)
+                        if uid:
+                            bash_family[uid] = command_families(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):

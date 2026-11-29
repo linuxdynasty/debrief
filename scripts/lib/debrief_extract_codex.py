@@ -20,6 +20,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
 
 _SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
@@ -226,7 +227,7 @@ def extract_session(path, mtime=0.0):
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles, session_models, msg_hours, interjection_reasons = Counter(), Counter(), Counter(), Counter()
     skill_loads, touched_seen = set(), set()
-    skill_first_turn, call_tools, call_turns = {}, {}, {}
+    skill_first_turn, call_tools, call_turns, call_triggers = {}, {}, {}, {}
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     has_usage_rec = False
@@ -343,6 +344,16 @@ def extract_session(path, mtime=0.0):
                 call_tools[cid] = tname
                 call_turns[cid] = call_batch
             raw_arg = str(pl.get("arguments") or pl.get("input") or "")
+            try:
+                parsed = json.loads(raw_arg) if raw_arg.strip().startswith("{") else {}
+            except ValueError:
+                parsed = {}
+            parsed = parsed if isinstance(parsed, dict) else {}
+            cmd_val = parsed.get("cmd") or parsed.get("command")
+            if isinstance(cmd_val, list):
+                cmd_val = cmd_val[-1] if (len(cmd_val) >= 3 and cmd_val[1] in ("-c", "-lc")) else " ".join(str(x) for x in cmd_val)
+            if cid and isinstance(cmd_val, str) and cmd_val:
+                call_triggers[cid] = command_families(cmd_val) or tname
             for m in _SKILL_PATH_RE.finditer(raw_arg):
                 sk = _skill_from_path(m.group(1))
                 if sk:
@@ -350,16 +361,11 @@ def extract_session(path, mtime=0.0):
                     skill_loads.add(sk)
                     skill_first_turn.setdefault(sk, max(1, assistants))
             if tname.lower() in ("skill", "read_skill"):
-                try:
-                    parsed = json.loads(raw_arg) if raw_arg.strip().startswith("{") else {}
-                except ValueError:
-                    parsed = {}
-                if isinstance(parsed, dict):
-                    sk = canon_skill(parsed.get("skill") or parsed.get("name") or parsed.get("id") or "")
-                    if sk:
-                        hooks.skill_attempt(cid, sk)
-                        skill_loads.add(sk)
-                        skill_first_turn.setdefault(sk, max(1, assistants))
+                sk = canon_skill(parsed.get("skill") or parsed.get("name") or parsed.get("id") or "")
+                if sk:
+                    hooks.skill_attempt(cid, sk)
+                    skill_loads.add(sk)
+                    skill_first_turn.setdefault(sk, max(1, assistants))
             if re.search(r"\bgit\s+commit\b", raw_arg):
                 git_commits += 1
             if re.search(r"\bgit\s+push\b", raw_arg):
@@ -374,13 +380,7 @@ def extract_session(path, mtime=0.0):
                     touched_files.append(fp[-120:])
             if tname == "spawn_agent":
                 subagents += 1
-                role_s = "subagent"
-                try:
-                    parsed = json.loads(raw_arg) if raw_arg.strip().startswith("{") else {}
-                    if isinstance(parsed, dict):
-                        role_s = str(parsed.get("agent_type") or parsed.get("role") or "subagent")[:60]
-                except ValueError:
-                    pass
+                role_s = str(parsed.get("agent_type") or parsed.get("role") or "subagent")[:60]
                 subagent_roles[role_s] += 1
                 if len(subagent_runs) < 10:
                     subagent_runs.append({"role": role_s})
@@ -393,7 +393,7 @@ def extract_session(path, mtime=0.0):
             out_txt = _output_text(pl.get("output"))
             hooks.call_result(cid, not _output_is_error(out_txt))
             if _output_is_error(out_txt):
-                if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=call_turns.get(cid) or assistants or None):
+                if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=call_turns.get(cid) or assistants or None, trigger=call_triggers.get(cid, tname)):
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1

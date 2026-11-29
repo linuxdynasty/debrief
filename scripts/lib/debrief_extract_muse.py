@@ -335,9 +335,13 @@ def extract_session(path, mtime=0.0):
                     skill_first_asst.setdefault(sk, assistants)
             elif ek == "hook_run_started":
                 held = ev.get("held_call") if isinstance(ev.get("held_call"), dict) else {}
-                hook_tools[str(ev.get("run_id") or "")] = call_tools.get(str(held.get("tool_call_id") or ""), "")
+                run_id = str(ev.get("run_id") or "")
+                held_id = str(held.get("tool_call_id") or "")
+                if run_id and held_id:
+                    hook_tools[run_id] = call_tools.get(held_id, "")
             elif ek == "hook_run_terminal":
-                hooks.muse_event(ev, ep, turn=batch_turn or None, trigger=hook_tools.get(str(ev.get("run_id") or ""), ""))
+                run_id = str(ev.get("run_id") or "")
+                hooks.muse_event(ev, ep, turn=batch_turn or None, trigger=hook_tools.get(run_id, "") if run_id else "")
             elif ek == "context_compaction_installed":
                 hooks.note_compaction()
             elif ek == "assistant_tool_calls_committed":
@@ -349,14 +353,16 @@ def extract_session(path, mtime=0.0):
                     tname = str(tc.get("name") or "")
                     cid = str(tc.get("call_id") or "")
                     args = tc.get("args")
-                    call_tools[cid] = (command_families(_extract_cmd_from_args(args)) or tname) if tname in ("bash", "run_command", "shell") else tname
+                    if cid:
+                        call_tools[cid] = (command_families(_extract_cmd_from_args(args)) or tname) if tname in ("bash", "run_command", "shell") else tname
                     if tname == "read_skill":
                         if not cid or cid not in read_seen:
                             if cid:
                                 read_seen.add(cid)
                             sk = _skill_from_read_skill(args)
                             if sk:
-                                skill_calls[cid] = sk
+                                if cid:
+                                    skill_calls[cid] = sk
                                 skill_loads.add(sk)
                                 skill_first_model_turn.setdefault(sk, max(1, model_turns))
                                 skill_first_asst.setdefault(sk, assistants)

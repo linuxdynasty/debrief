@@ -211,7 +211,7 @@ msg("assistant", [{"type": "toolCall", "id": "c5", "name": "edit", "arguments": 
 msg("toolResult", [{"type": "text", "text": block("postgres-rigor")}], toolCallId="c5", toolName="edit", isError=True)
 open(sys.argv[1], "w").write("\n".join(json.dumps(r) for r in out) + "\n")
 PY
-python3 -B - "${LIB}" "${TMP}/pi/proj/pi-2.jsonl" "${CHECK}" <<'PY' && ok "pi confirms skill loads by toolCallId; compaction is not read from Pi sessions" || no "pi confirms skill loads by toolCallId; compaction is not read from Pi sessions"
+python3 -B - "${LIB}" "${TMP}/pi/proj/pi-2.jsonl" "${CHECK}" <<'PY' && ok "pi confirms skill loads by toolCallId and ignores typed slash mentions" || no "pi confirms skill loads by toolCallId and ignores typed slash mentions"
 import sys
 sys.path.insert(0, sys.argv[1])
 exec(sys.argv[3])
@@ -224,6 +224,142 @@ assert c["demand_state"] == {"reload": 1, "never_loaded": 2}, c
 assert meta["hook_health"]["compactions"] == 0
 # The mention still counts toward the session's skill-load attribution, as before.
 assert "postgres-rigor" in meta["skill_loads"], meta["skill_loads"]
+PY
+
+# --- 5. Shell triggers across all 4 harnesses, Pi compaction, prefix normalization, edge cases ---
+mkdir -p "${TMP}/x/agy/c2/.system_generated/logs" "${TMP}/x/codex" "${TMP}/x/pi/proj" "${TMP}/x/claude/proj"
+python3 -B - "${TMP}/x" <<'PY'
+import json, os, sqlite3, sys
+root = sys.argv[1]
+BRANCH = "BLOCKED: Cannot commit/merge directly on 'main'. You are on a protected branch."
+
+# AGY shell trigger
+open(os.path.join(root, "agy/c2/.system_generated/logs/transcript.jsonl"), "w").write("\n".join(json.dumps(r) for r in [
+    {"type": "USER_INPUT", "created_at": "2026-11-26T10:00:00Z", "text": "check branch"},
+    {"type": "PLANNER_RESPONSE", "created_at": "2026-11-26T10:00:10Z",
+     "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cat notes.md && git merge-base HEAD main"}}]},
+    {"type": "GENERIC", "created_at": "2026-11-26T10:00:11Z", "status": "ERROR",
+     "error": "tool call denied by pre-tool hook: " + BRANCH},
+]) + "\n")
+
+# Codex shell trigger (argv list form)
+open(os.path.join(root, "codex/rollout-2026-11-26-00000000-0000-4000-8000-000000000003.jsonl"), "w").write("\n".join(json.dumps(r) for r in [
+    {"timestamp": "2026-11-26T11:00:00Z", "type": "session_meta", "payload": {"id": "codex-3", "cwd": "/r"}},
+    {"timestamp": "2026-11-26T11:00:10Z", "type": "response_item", "payload": {
+        "type": "function_call", "call_id": "sh1", "name": "shell",
+        "arguments": json.dumps({"command": ["bash", "-lc", "cat notes.md && git merge-base HEAD main"]})}},
+    {"timestamp": "2026-11-26T11:00:11Z", "type": "response_item", "payload": {
+        "type": "function_call_output", "call_id": "sh1",
+        "output": "blocked by pre-tool hook: /r/.codex/hooks/branch-guard.sh: " + BRANCH}},
+]) + "\n")
+
+# OpenCode v2 shell trigger
+db = os.path.join(root, "oc.db")
+con = sqlite3.connect(db)
+con.executescript("""
+CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, model TEXT,
+    time_created INTEGER, time_updated INTEGER, tokens_input INTEGER, tokens_output INTEGER,
+    tokens_cache_read INTEGER, tokens_cache_write INTEGER);
+CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, time_created INTEGER, data TEXT);
+""")
+t0 = 1795651200000
+con.execute("INSERT INTO session_v2 VALUES ('oc-sh', NULL, '/r', 'claude-sonnet', ?, ?, 0, 0, 0, 0)", (t0, t0 + 20000))
+con.execute("INSERT INTO session_message VALUES ('oc-sh', 1, 'assistant', ?, ?)", (t0 + 10000, json.dumps({
+    "content": [{"type": "tool", "name": "bash", "state": {
+        "status": "error", "input": {"command": "cat notes.md; git merge-base HEAD main"},
+        "error": "blocked by pre-tool hook: /r/.opencode/hooks/branch-guard.sh: " + BRANCH}}]
+})))
+con.commit(); con.close()
+
+# Pi shell trigger + compaction event
+open(os.path.join(root, "pi/proj/pi-sh.jsonl"), "w").write("\n".join(json.dumps(r) for r in [
+    {"type": "session", "id": "pi-sh", "cwd": "/r", "timestamp": "2026-11-26T12:00:00Z"},
+    {"type": "compaction", "timestamp": "2026-11-26T12:00:05Z"},
+    {"type": "message", "timestamp": "2026-11-26T12:00:10Z", "message": {
+        "role": "assistant", "content": [{"type": "toolCall", "id": "b1", "name": "bash",
+                                          "arguments": {"command": "cat notes.md && git merge-base HEAD main"}}]}},
+    {"type": "message", "timestamp": "2026-11-26T12:00:11Z", "message": {
+        "role": "toolResult", "toolCallId": "b1", "toolName": "bash", "isError": True,
+        "content": [{"type": "text", "text": "tool call denied by pre-tool hook: " + BRANCH}]}},
+]) + "\n")
+
+# Claude dual attachment + tool_result trigger preservation AND empty-id skill load guard
+open(os.path.join(root, "claude/proj/c-dual.jsonl"), "w").write("\n".join(json.dumps(r) for r in [
+    {"type": "user", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:00Z", "message": {"role": "user", "content": [{"type": "text", "text": "push"}]}},
+    {"type": "assistant", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:05Z", "message": {
+        "id": "m1", "role": "assistant", "content": [
+            {"type": "tool_use", "id": "", "name": "Skill", "input": {"skill": "api-review"}},
+            {"type": "tool_use", "id": "g1", "name": "Bash", "input": {"command": "cd /r && git push origin main"}},
+        ]}},
+    {"type": "user", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:06Z", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "", "content": "ok"}]}},
+    {"type": "attachment", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:07Z", "attachment": {
+        "type": "hook_blocking_error", "hookEvent": "PreToolUse", "hookName": "PreToolUse:Bash",
+        "toolUseID": "g1", "blockingError": {"blockingError": "BLOCKED: Cannot push to main"}}},
+    {"type": "user", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:08Z", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "g1", "is_error": True,
+         "content": "PreToolUse:Bash hook error: BLOCKED: Cannot push to main"}]}},
+    {"type": "assistant", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:09Z", "message": {
+        "id": "m2", "role": "assistant", "content": [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]}},
+    {"type": "user", "sessionId": "cd1", "timestamp": "2026-11-26T13:00:10Z", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "e1", "is_error": True,
+         "content": "PreToolUse:Edit hook error: [/r/.claude/hooks/skill-nudge.sh]: BLOCKED: skill(s) not loaded: api-review"}]}},
+]) + "\n")
+PY
+python3 -B - "${LIB}" "${TMP}/x" <<'PY' && ok "shell triggers, Pi compaction, prefix normalization, skill-list edges, and empty-id guards hold" || no "shell triggers, Pi compaction, prefix normalization, skill-list edges, and empty-id guards hold"
+import os, sys
+sys.path.insert(0, sys.argv[1])
+root = sys.argv[2]
+import debrief_extract_agy as A, debrief_extract_claude as C, debrief_extract_codex as X, debrief_extract_opencode as O, debrief_extract_pi as P
+from debrief_hook_causes import parse_block_message as PM, pick_trigger
+from debrief_hook_health import HookTracker
+from debrief_hook_report import render_hook_health_card
+
+am, _ = A.extract_session(os.path.join(root, "agy/c2/.system_generated/logs/transcript.jsonl"), 1.0)
+assert am["hook_health"]["causes"]["PreToolUse:run_command hook"]["trigger"] == {"git merge-base": 1}, am["hook_health"]
+xm, _ = X.extract_session(os.path.join(root, "codex/rollout-2026-11-26-00000000-0000-4000-8000-000000000003.jsonl"), 1.0)
+assert xm["hook_health"]["causes"]["branch-guard.sh"]["trigger"] == {"git merge-base": 1}, xm["hook_health"]
+om, _ = O.extract_session(os.path.join(root, "oc.db#v2:oc-sh"), 1.0)
+assert om["hook_health"]["causes"]["branch-guard.sh"]["trigger"] == {"git merge-base": 1}, om["hook_health"]
+pm, _ = P.extract_session(os.path.join(root, "pi/proj/pi-sh.jsonl"), 1.0)
+assert pm["hook_health"]["compactions"] == 1, pm["hook_health"]
+assert pm["hook_health"]["causes"]["PreToolUse:bash hook"]["trigger"] == {"git merge-base": 1}, pm["hook_health"]
+assert pm["hook_health"]["causes"]["PreToolUse:bash hook"]["phase"] == {"post_compaction": 1}, pm["hook_health"]
+
+# Wrapper prefixes strip to the exact same canonical reason across harnesses.
+BODY = "BLOCKED (auto-hook): /r/a.go\nThat surface is governed by project skill(s) not loaded in this context: golang-engineering"
+r_claude, _ = PM("PreToolUse:Edit hook error: [/r/.claude/hooks/skill-nudge.sh]: " + BODY)
+r_agy, _ = PM("tool call denied by pre-tool hook: " + BODY)
+r_codex, _ = PM("blocked by pre-tool hook: /r/.codex/hooks/skill-nudge.sh: " + BODY)
+assert r_claude == r_agy == r_codex, (r_claude, r_agy, r_codex)
+
+# Skill-list edge cases + single-word command trigger.
+assert PM("BLOCKED: skill(s) not loaded: golang-engineering.")[1] == ["golang-engineering"]
+assert PM("BLOCKED: skill(s) not loaded: `golang-engineering`")[1] == ["golang-engineering"]
+assert PM("BLOCKED: skill(s) not loaded: architect, explain")[1] == ["architect", "explain"]
+assert PM("BLOCKED: load the skill first: then retry the edit")[1] == []
+assert PM("BLOCKED: load the skill: first, then retry")[1] == []
+assert pick_trigger(["cat", "grep"], "BLOCKED: do not use grep, use rg") == "grep"
+
+# Empty-key guard on HookTracker.skill_attempt/call_result.
+ht = HookTracker(tracks_skill_loads=True)
+ht.skill_attempt("", "api-review")
+ht.call_result("", True)
+assert "api-review" not in ht.loaded_skills, ht.loaded_skills
+
+# Claude dual attachment + tool_result preserves git push trigger and empty-id Skill doesn't confirm.
+cm, _ = C.extract_session(os.path.join(root, "claude/proj/c-dual.jsonl"), 1.0)
+chh = cm["hook_health"]
+assert chh["blocked"]["PreToolUse:Bash hook"] == 1, chh
+assert chh["causes"]["PreToolUse:Bash hook"]["trigger"] == {"git push": 1}, chh["causes"]
+assert chh["causes"]["skill-nudge.sh"]["kind"] == {"never_loaded": 1}, chh["causes"]
+
+# Defensive prefix handling in render_hook_health_card when explanation does not start with hook name.
+card = render_hook_health_card({"hook_health": {
+    "hooks": [{"hook": "g.sh", "verdict": "guarding", "failed": 0, "timed_out": 0, "blocked": 12, "retry_loops": 0, "sessions": 1}],
+    "explanations": [{"hook": "g.sh", "blocks": 12, "because": "Custom summary text", "suggestions": ["Check it"]}],
+}})
+assert "Custom summary text" in card, card
 PY
 
 echo ""
