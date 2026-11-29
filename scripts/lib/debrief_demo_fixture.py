@@ -653,7 +653,7 @@ def build_demo_aggregate():
         "not_tracked": [
             "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
             "Codex and OpenCode hook nudge telemetry when their skill hooks are not installed.",
-            "Correlation is never causation: facet outcomes and satisfaction are model-estimated from bounded session digests.",
+            "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],
     }
     # Derived documents are computed by the same functions the pipeline uses, so

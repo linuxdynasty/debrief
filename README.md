@@ -10,6 +10,7 @@ Mines local session transcripts, caches semantic facets, merges optional content
 - **Multi-Objective Pareto Fronts** — noise-aware per-`(skill, harness)` version fronts with knee point, `HEAD` regression alerts, and exact 2D hypervolume (`HV` / `ΔHV`), plus stratified skill portfolio fronts and inline-SVG scatter plots.
 - **Git change-point / post-edit attribution** — detects per-skill `SKILL.md` and `hooks/` last-edit commits so pre-fix history does not trigger stale `MODIFY` recommendations after you have already improved a skill or hook.
 - **Hook health** — tells a broken hook (missing script, crash, timeout) apart from a guard doing its job. Guard blocks are not counted as errors; a hook is flagged as friction only when agents hit the same guard 3+ times in a row, and every flagged hook is named. For each busy guard the report explains why it fired (subagent never loaded the skill, skill lost mid-session, skill did not trigger, or which command tripped it) and suggests the upstream fix.
+- **Human-readable & agent-ready** — plain-English labels (no internal pipeline jargon), a built-in **Terminal / IDE Theme Picker** (14 Light & Dark themes including Classic Vibrant Slate, Editorial Paper/Dark, Tokyo Night, Catppuccin Latte/Mocha, Dracula, Nord, GitHub Light/Dark, One Dark Pro, Solarized Light, and Gruvbox Light/Dark), a one-click **Copy brief** button, an embedded `<script type="application/json" id="debrief-agent-brief">` payload, and `debrief summary --format markdown|json` for downstream workflow-optimization agents.
 - **Zero external dependencies & local-first privacy** — pure Python 3 + Node >= 18 + inline CSS/SVG HTML reports. Raw prompts stay on disk and are never uploaded.
 
 ---
@@ -123,8 +124,10 @@ debrief diff --prev snap-a.json --curr /tmp/agg.json
 
 # Stage 4: render offline interactive HTML report + human-legible CLI summary
 debrief render --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json
-# (pass --json for compact path JSON, or reprint the summary anytime:)
+# (pass --json for compact path JSON, or emit text / Markdown / JSON agent briefs anytime:)
 debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json
+debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json --format markdown
+debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json --format json
 ```
 
 Reports and snapshots are written under `$DEBRIEF_DATA_DIR/debrief-reports/` (default `~/.local/share/debrief/debrief-reports/`).
@@ -133,19 +136,19 @@ Reports and snapshots are written under `$DEBRIEF_DATA_DIR/debrief-reports/` (de
 
 ## Example Report & CLI Output
 
-Open **[`examples/demo-sample-report.html`](examples/demo-sample-report.html)** in any browser. It is a complete report rendered from synthetic data: 100% offline, zero external requests, inline CSS, fonts, and SVG. Regenerate it with `python3 scripts/lib/debrief_demo_fixture.py --html examples/demo-sample-report.html`.
+Open **[`examples/demo-sample-report.html`](examples/demo-sample-report.html)** in any browser. It is a complete report rendered from synthetic data: 100% offline, zero external requests, inline CSS, fonts, and SVG. Regenerate it with `python3 scripts/lib/debrief_demo_fixture.py --out-dir scripts/fixtures --html examples/demo-sample-report.html`.
 
 ### Terminal Summary (`debrief render` / `debrief summary`)
 ```text
 ========================================================================
 DEBRIEF SUMMARY  (since 2026-10-28)
 ========================================================================
-  Report   : ~/.local/share/debrief/debrief-reports/report-2026-11-27-141200.html
+  Report   : ~/.local/share/debrief/debrief-reports/report-2026-11-29-150923.html
   Latest   : ~/.local/share/debrief/debrief-reports/report-latest.html
-  Snapshot : ~/.local/share/debrief/debrief-reports/snapshots/snap-20261127-141200.json
+  Snapshot : ~/.local/share/debrief/debrief-reports/snapshots/snap-20261129-150923.json
 
 COVERAGE
-  Sessions : 3,206 total (923 top-level) | 228 facets | 31 active day(s)
+  Sessions : 3,206 total (923 main) | 228 reviewed | 31 active day(s)
   Harnesses: muse=1795, claude=1240, agy=86, opencode=83, codex=2
   Activity : 4,420 prompts | 184.1k tool calls | 5,474 errors | cache hit 97.8%
 
@@ -157,7 +160,7 @@ TRAJECTORY RADAR (0-100%, higher = better)
 POST-EDIT IMPACT (Git Change-Points)
   Skills   : 22 edited in window (1 improved, 21 awaiting data, 0 unchanged, 0 regressed)
     - diagnostic-rigor (0c21179) [improved]: 6.66 -> 0.67 errors/session
-  Hooks    : 052d923 — awaiting_data
+  Hooks    : 052d923 — improved
 
 PARETO FRONT & DIFF ACCOUNTABILITY
   Pareto    : 2 strata | 23 dominated | HEAD regressions: 0 | HV=0.4933
@@ -166,30 +169,23 @@ PARETO FRONT & DIFF ACCOUNTABILITY
 
 ### Interactive Offline HTML Report
 
-The report opens on a one-screen summary and reveals six further groups on
-demand: health, work, flow, skills, coaching, and next steps. The navigation bar
-stays pinned while you read, and `Expand all` opens every group at once.
+The report opens on a crisp one-screen summary with a **Key Insight**, **2×2 color-accented briefing cards**, a collapsible **Agent Optimization Brief** (with one-click **Copy brief** in the sticky nav), and a **Terminal / IDE Theme Picker** in the masthead (14 Light & Dark themes + Auto). Six further groups open on demand: health, work, flow, skills, coaching, and next steps.
 
-![Light report summary with a large editorial statement and six headline metrics](examples/screenshots/01-summary.jpeg)
+![Classic Vibrant Slate report summary with Key Insight, 2x2 briefing cards, Agent Optimization Brief, and IDE theme picker](examples/screenshots/01-summary.jpeg)
 
-**A briefing before the charts.** The summary leads with what changed, what
-hindered progress, and what to try next. Everything else stays collapsed until
-you ask for it.
+**A briefing before the charts (shown in Classic — Vibrant Slate).** The summary leads with the Key Insight, what's working, what's hindering progress, quick wins, and ambitious workflows, plus a copyable brief for downstream optimization agents. Everything else stays collapsed until you open it.
 
-| Workflow evidence | Skill scorecard |
+| Workflow evidence (Tokyo Night) | Skill scorecard (Catppuccin Mocha) |
 |---|---|
-| ![Dark workflow view with response-time and prompt-distribution bars](examples/screenshots/02-flow.jpeg) | ![Dark skill scorecard with a cyan highlighted row](examples/screenshots/03-skills.jpeg) |
+| ![Tokyo Night dark workflow view with narrative card, chronological response-time buckets, and prompt-distribution bars](examples/screenshots/02-flow.jpeg) | ![Catppuccin Mocha dark skill scorecard with highlighted row and tabular metrics](examples/screenshots/03-skills.jpeg) |
 
-**Evidence without filled cards.** Hairlines, a cyan evidence hue, purple
-navigation, and red adverse states carry the hierarchy in both themes. Method
-notes open as info tooltips, and table rows highlight without moving text.
+**Calm editorial cards in your favorite IDE theme.** Clean surface framing, semantic accents (evidence, direction, adverse), chronological/ranked bar charts, and `How to read` info tooltips carry the hierarchy across every Light and Dark preset.
 
 <p align="center">
-  <img src="examples/screenshots/04-mobile.jpeg" alt="Mobile report summary with compact sticky navigation" width="390">
+  <img src="examples/screenshots/04-mobile.jpeg" alt="Editorial Paper mobile report summary at 390px with compact sticky navigation" width="390">
 </p>
 
-**The same reading order on mobile.** Navigation stays 43px high, wide tables
-scroll inside their containers, and the report keeps its editorial hierarchy.
+**The same reading order on mobile (shown in Editorial Paper).** Navigation stays compact, wide tables scroll inside their containers, and cards stack cleanly at 390px.
 
 The example is generated from a deterministic fixture, so screenshots and design
 experiments never expose a real user's sessions. See
@@ -213,7 +209,7 @@ tables, and regeneration command.
 ## Development & Testing
 
 ```bash
-npm test            # Runs all 11 test suites (Python, shell, installer, OpenCode V2 plugin)
+npm test            # Runs all 17 test suites (Python, shell, installer, OpenCode V2 plugin)
 npm pack --dry-run  # Inspect published package tarball contents
 ```
 

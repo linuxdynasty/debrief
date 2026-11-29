@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Human-legible terminal summary formatter for /debrief reports."""
 import argparse
+import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
 from debrief_common import read_json, safe_float, safe_int
 
 AXIS_SPEC = (
@@ -124,7 +126,7 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
     lines.append("")
     lines.append("COVERAGE")
     lines.append(
-        f"  Sessions : {total_s:,} total ({top_s:,} top-level) | {facets:,} facets | {days_active} active day(s)"
+        f"  Sessions : {total_s:,} total ({top_s:,} main) | {facets:,} reviewed | {days_active} active day(s)"
     )
     if h_parts:
         lines.append(f"  Harnesses: {', '.join(h_parts)}")
@@ -201,6 +203,17 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
                 f"{safe_int(acct_counts.get('implemented_pending_data'), 0)} pending data | "
                 f"{safe_int(acct_counts.get('not_done'), 0)} not done"
             )
+        scope_warns = diff.get("scope_warnings") or []
+        if scope_warns:
+            lines.append(f"  Scope Warn: {'; '.join(str(w) for w in scope_warns)}")
+
+    hh = agg.get("hook_health") or {}
+    hh_sum = hh.get("summary") or []
+    if hh_sum:
+        lines.append("")
+        lines.append("HOOK HEALTH")
+        for line in hh_sum:
+            lines.append(f"  - {line}")
 
     rev = agg.get("review_escapes") or {}
     if isinstance(rev, dict) and safe_int(rev.get("prs_reviewed"), 0) > 0:
@@ -251,6 +264,19 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
                 reason = reason[:107].rstrip() + "..."
             lines.append(f"  {idx}. [{act}] {tgt} — {reason}")
 
+    rules = syn.get("agents_md_additions") or []
+    if rules:
+        lines.append("")
+        lines.append(f"RULES & WORKFLOW ADDITIONS ({len(rules)})")
+        for idx, item in enumerate(rules[:4], 1):
+            if not isinstance(item, dict):
+                continue
+            tgt = str(item.get("target") or "AGENTS.md")
+            snip = str(item.get("snippet") or item.get("code") or "").strip()
+            if len(snip) > 140:
+                snip = snip[:137].rstrip() + "..."
+            lines.append(f"  {idx}. [{tgt}] {snip}")
+
     lines.append("=" * 72)
     return "\n".join(lines) + "\n"
 
@@ -262,20 +288,31 @@ def main(argv=None):
     ap.add_argument("--report", default="", help="Optional path to rendered HTML report")
     ap.add_argument("--latest", default="", help="Optional path to report-latest.html")
     ap.add_argument("--snapshot", default="", help="Optional path to saved snapshot JSON")
+    ap.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Output format: terminal text (default), copyable Markdown agent brief, or structured JSON brief",
+    )
     args = ap.parse_args(argv)
     agg = read_json(args.aggregate)
     if not agg:
         raise SystemExit(f"debrief-summary: invalid or missing aggregate JSON: {args.aggregate}")
     syn = read_json(args.synthesis) if args.synthesis else {}
-    sys.stdout.write(
-        format_terminal_summary(
-            agg,
-            syn=syn,
-            report_path=args.report or None,
-            latest_path=args.latest or None,
-            snapshot_path=args.snapshot or None,
+    if args.format == "markdown":
+        sys.stdout.write(format_agent_brief_markdown(agg, syn=syn))
+    elif args.format == "json":
+        sys.stdout.write(json.dumps(build_agent_brief(agg, syn=syn), indent=2, sort_keys=True) + "\n")
+    else:
+        sys.stdout.write(
+            format_terminal_summary(
+                agg,
+                syn=syn,
+                report_path=args.report or None,
+                latest_path=args.latest or None,
+                snapshot_path=args.snapshot or None,
+            )
         )
-    )
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from debrief_agent_brief import build_agent_brief, render_agent_brief_panel  # noqa: E402
 from debrief_common import default_reports_dir, read_json, safe_float, safe_int  # noqa: E402
 from debrief_coaching import render_coaching_playbook_card, render_session_health_section  # noqa: E402
 from debrief_html_assets import REPORT_CSS, REPORT_JS  # noqa: E402
@@ -39,10 +40,61 @@ def _safe_js_json(obj):
     return raw.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+_ACRONYMS = {
+    "api": "API", "aws": "AWS", "ci": "CI", "cli": "CLI", "eks": "EKS",
+    "html": "HTML", "json": "JSON", "mcp": "MCP", "pr": "PR", "qa": "QA",
+    "sql": "SQL", "sso": "SSO", "ui": "UI", "yaml": "YAML",
+}
+_RESPONSE_BUCKET_ORDER = ("2-10s", "10-30s", "30s-1m", "1-2m", "2-5m", "5-15m", ">15m")
+_PROMPT_DIST_ORDER = ("1", "2-3", "4-9", "10+")
+_OUTCOME_ORDER = ("fully_achieved", "mostly_achieved", "partially_achieved", "not_achieved", "unclear")
+_SATISFACTION_ORDER = ("satisfied", "likely_satisfied", "unsure", "dissatisfied", "frustrated")
+
+
 def _label(key):
-    """Humanize a data key without Title Casing every word: 'ship_a_fix' -> 'Ship a fix'."""
+    """Humanize a data key while keeping common acronyms uppercase: 'pr_review' -> 'PR review'."""
     raw = str(key or "").replace("_", " ").strip()
-    return raw[:1].upper() + raw[1:] if raw else raw
+    if not raw:
+        return raw
+    words = raw.split()
+    out = []
+    for i, word in enumerate(words):
+        low = word.lower()
+        if low in _ACRONYMS:
+            out.append(_ACRONYMS[low])
+        elif i == 0:
+            out.append(word[:1].upper() + word[1:])
+        else:
+            out.append(word)
+    return " ".join(out)
+
+
+def _order_chart_data(data, order=None, by_value=False):
+    """Order chart dict keys logically (explicit sequence or descending count)."""
+    if not isinstance(data, dict) or not data:
+        return data
+    if order:
+        out = {k: data[k] for k in order if k in data}
+        for k, v in data.items():
+            if k not in out:
+                out[k] = v
+        return out
+    if by_value:
+        return dict(sorted(data.items(), key=lambda kv: (-safe_float(kv[1], 0.0), str(kv[0]).lower())))
+    return data
+
+
+def _render_briefing_copy(val):
+    """Render a briefing value as either a clean paragraph or bullet list (both str and list supported)."""
+    if isinstance(val, list):
+        items = [str(x).strip() for x in val if str(x).strip()]
+        if not items:
+            return '<p class="briefing-empty">—</p>'
+        return '<ul class="briefing-bullets">' + "".join(f"<li>{_e(x)}</li>" for x in items) + "</ul>"
+    text = str(val or "").strip()
+    if not text:
+        return '<p class="briefing-empty">—</p>'
+    return f"<p>{_e(text)}</p>"
 
 
 def _render_bars(data, color, title_case=True, left_col="", right_col=""):
@@ -191,9 +243,19 @@ def render_html(agg, syn):
         for w in (syn.get("big_wins") or [])
     )
     fric_intro, fric_html = render_friction_cards(agg, syn)
-    raw_pdist = charts.get("prompt_distribution") or {}
+    raw_pdist = _order_chart_data(charts.get("prompt_distribution") or {}, order=_PROMPT_DIST_ORDER)
     pdist_labels = {"1": "1 prompt (one-shot)", "2-3": "2-3 prompts", "4-9": "4-9 prompts", "10+": "10+ prompts"}
     prompt_dist_disp = {pdist_labels.get(str(k), str(k)): v for k, v in raw_pdist.items()}
+    resp_buckets = _order_chart_data(charts.get("response_time_buckets") or {}, order=_RESPONSE_BUCKET_ORDER)
+    wanted_chart = _order_chart_data(charts.get("what_you_wanted") or {}, by_value=True)
+    tools_chart = _order_chart_data(charts.get("top_tools") or {}, by_value=True)
+    langs_chart = _order_chart_data(charts.get("languages") or {}, by_value=True)
+    types_chart = _order_chart_data(charts.get("session_types") or {}, by_value=True)
+    helped_chart = _order_chart_data(charts.get("what_helped_most") or {}, by_value=True)
+    outcomes_chart = _order_chart_data(charts.get("outcomes") or {}, order=_OUTCOME_ORDER)
+    friction_chart = _order_chart_data(charts.get("primary_friction_types") or {}, by_value=True)
+    satisfaction_chart = _order_chart_data(charts.get("satisfaction") or {}, order=_SATISFACTION_ORDER)
+    tool_err_chart = _order_chart_data(charts.get("tool_error_categories") or {}, by_value=True)
     ov = charts.get("multi_agent_overlap") or {}
     med_g = charts.get("median_response_gap_s")
     avg_g = charts.get("avg_response_gap_s")
@@ -222,9 +284,9 @@ def render_html(agg, syn):
     ij_bearing = safe_int(ij.get("prompt_bearing_sessions"), 0)
     ij_zero = safe_int(ij.get("zero_prompt_sessions"), 0)
     ij_foot = (
-        f"{_e(ij_rate)}% of {ij_bearing} prompt-bearing sessions had follow-ups"
-        f" &bull; {ij_zero} sessions mined zero prompts (rates are lower bounds)"
-        if ij_rate is not None else "No prompt-bearing sessions in window."
+        f"{_e(ij_rate)}% of {ij_bearing:,} sessions with user prompts had follow-ups"
+        f" &bull; {ij_zero:,} sessions had no recorded prompts"
+        if ij_rate is not None else "No sessions with user prompts in this window."
     )
     caveats_li = "".join(f"<li>{_e(c)}</li>" for c in (agg.get("not_tracked") or []))
     raw_hours = charts.get("hour_counts_utc") if isinstance(charts.get("hour_counts_utc"), dict) else {}
@@ -236,7 +298,7 @@ def render_html(agg, syn):
     m_tools = safe_int(meta.get("tool_calls"), 0)
     m_top = safe_int(meta.get("top_level_sessions"), 0)
     m_sub_total = safe_int(meta.get("total_sessions"), 0)
-    session_sub = f'<span class="meta-sub"> of {m_sub_total}</span>' if m_sub_total > m_top else ""
+    session_sub = f'<span class="meta-sub"> of {m_sub_total:,}</span>' if m_sub_total > m_top else ""
     m_tot = safe_int(meta.get("total_sessions"), 0)
     m_fac = safe_int(meta.get("facets_analyzed"), 0)
     m_days = safe_int(meta.get("days_active"), 1)
@@ -246,6 +308,14 @@ def render_html(agg, syn):
     ov_ev = safe_int(ov.get("overlap_events"), 0)
     ov_sess = safe_int(ov.get("sessions_involved"), 0)
     ov_pct = safe_int(ov.get("pct_of_messages"), 0)
+    agent_brief_json = _safe_js_json(build_agent_brief(agg, syn))
+    insight_banner = (
+        '<div class="briefing-insight">'
+        '<span class="briefing-label">Key insight</span>'
+        f'<p class="briefing-statement">{_e(key_ins)}</p>'
+        '</div>'
+    ) if key_ins else ""
+    working_stmt_cls = "briefing-statement" if not key_ins else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -265,8 +335,33 @@ def render_html(agg, syn):
     <div class="masthead-top">
       <p class="eyebrow">Operational debrief</p>
       <div class="theme-control">
-        <span class="theme-label">Theme</span>
-        <button id="theme-toggle" class="theme-toggle" type="button" onclick="cycleTheme()" aria-label="Color theme: follow system">Auto</button>
+        <label class="theme-label" for="theme-select">Theme</label>
+        <span class="theme-swatches" aria-hidden="true">
+          <i style="background:var(--evidence)"></i>
+          <i style="background:var(--direction)"></i>
+          <i style="background:var(--adverse)"></i>
+        </span>
+        <select id="theme-select" class="theme-select" aria-label="Color theme">
+          <option value="auto">Auto (System)</option>
+          <optgroup label="Light Themes">
+            <option value="classic">Classic (Vibrant Slate)</option>
+            <option value="light">Editorial Paper</option>
+            <option value="github-light">GitHub Light</option>
+            <option value="catppuccin-latte">Catppuccin Latte</option>
+            <option value="solarized-light">Solarized Light</option>
+            <option value="gruvbox-light">Gruvbox Light</option>
+          </optgroup>
+          <optgroup label="Dark Themes">
+            <option value="dark">Editorial Dark</option>
+            <option value="tokyo-night">Tokyo Night</option>
+            <option value="catppuccin-mocha">Catppuccin Mocha</option>
+            <option value="dracula">Dracula</option>
+            <option value="nord">Nord</option>
+            <option value="one-dark">One Dark Pro</option>
+            <option value="gruvbox-dark">Gruvbox Dark</option>
+            <option value="github-dark">GitHub Dark</option>
+          </optgroup>
+        </select>
       </div>
     </div>
     <h1>Multi-Harness Agent Debrief</h1>
@@ -274,9 +369,9 @@ def render_html(agg, syn):
     <dl class="masthead-meta">
       <div><dt>Prompts</dt><dd>{m_prompts:,}</dd></div>
       <div><dt>Tool calls</dt><dd>{m_tools:,}</dd></div>
-      <div><dt>Sessions</dt><dd>{m_top}{session_sub}</dd></div>
+      <div><dt>Sessions</dt><dd>{m_top:,}{session_sub}</dd></div>
       <div><dt>Lines changed</dt><dd>{_e(lines_str)}</dd></div>
-      <div><dt>{"Merges" if repos else "Commits"}</dt><dd>{merges if repos else m_commits}</dd></div>
+      <div><dt>{"Merges" if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
       <div><dt>Active days</dt><dd>{m_days}d</dd></div>
     </dl>
   </header>
@@ -291,7 +386,10 @@ def render_html(agg, syn):
       <a href="#g-coach" data-index="06">Coach</a>
       <a href="#g-next" data-index="07">Next</a>
     </div>
-    <button class="nav-action" id="expand-toggle" type="button" aria-expanded="false">Expand all</button>
+    <div class="nav-actions">
+      <button class="nav-action nav-action-accent" id="copy-brief-nav" type="button" onclick="copyAgentBrief(this)">Copy brief</button>
+      <button class="nav-action" id="expand-toggle" type="button" aria-expanded="false">Expand all</button>
+    </div>
   </nav>
 
 {render_single_session_banner(agg)}
@@ -304,29 +402,31 @@ def render_html(agg, syn):
     </summary>
     <div class="group-body">
       <section class="briefing" aria-label="Briefing">
-        <div class="briefing-lead">
-          <span class="briefing-label">What's working</span>
-          <p class="briefing-statement">{_e(glance.get("working"))}</p>
-          <a href="#section-wins" class="see-more">The wins &rarr;</a>
-        </div>
-        <div class="briefing-items">
-          <div class="briefing-item">
+        {insight_banner}
+        <div class="briefing-grid">
+          <div class="briefing-item briefing-working">
+            <span class="briefing-label">What's working</span>
+            <div class="briefing-copy {working_stmt_cls}">{_render_briefing_copy(glance.get("working"))}</div>
+            <a href="#section-wins" class="see-more">The wins &rarr;</a>
+          </div>
+          <div class="briefing-item briefing-hindering">
             <span class="briefing-label">What's hindering you</span>
-            <p>{_e(glance.get("hindering"))}</p>
+            <div class="briefing-copy">{_render_briefing_copy(glance.get("hindering"))}</div>
             <a href="#section-friction" class="see-more">See the friction &rarr;</a>
           </div>
-          <div class="briefing-item">
+          <div class="briefing-item briefing-quick">
             <span class="briefing-label">Quick wins to try</span>
-            <p>{_e(glance.get("quick_wins"))}</p>
+            <div class="briefing-copy">{_render_briefing_copy(glance.get("quick_wins"))}</div>
             <a href="#section-coach-rules" class="see-more">See the fixes &rarr;</a>
           </div>
-          <div class="briefing-item">
+          <div class="briefing-item briefing-ambitious">
             <span class="briefing-label">Ambitious workflows</span>
-            <p>{_e(glance.get("ambitious"))}</p>
+            <div class="briefing-copy">{_render_briefing_copy(glance.get("ambitious"))}</div>
             <a href="#section-horizon" class="see-more">See what's next &rarr;</a>
           </div>
         </div>
-        <p class="briefing-note">{m_top} top-level sessions &middot; {m_fac} facets analyzed &middot; {m_days} active days</p>
+        {render_agent_brief_panel(agg, syn)}
+        <p class="briefing-note">{m_top:,} main sessions &middot; {m_fac:,} sessions reviewed &middot; {m_days} active days</p>
       </section>
     </div>
   </details>
@@ -356,12 +456,12 @@ def render_html(agg, syn):
       <div class="project-areas">{areas_html}</div>
       {render_repo_activity_section(agg)}
       <div class="charts-row">
-        {_render_chart_card("What You Wanted", charts.get("what_you_wanted"), "var(--evidence)", left_col="Goal", right_col="Sessions")}
-        {_render_chart_card("Top Tools Used", charts.get("top_tools"), "var(--evidence)", title_case=False, left_col="Tool", right_col="Calls")}
+        {_render_chart_card("What You Wanted", wanted_chart, "var(--evidence)", left_col="Goal", right_col="Sessions")}
+        {_render_chart_card("Top Tools Used", tools_chart, "var(--evidence)", title_case=False, left_col="Tool", right_col="Calls")}
       </div>
       <div class="charts-row">
-        {_render_chart_card("Languages Touched", charts.get("languages"), "var(--evidence)", title_case=False, left_col="Language", right_col="File touches")}
-        {_render_chart_card("Session Types", charts.get("session_types"), "var(--evidence)", left_col="Type", right_col="Sessions")}
+        {_render_chart_card("Languages Touched", langs_chart, "var(--evidence)", title_case=False, left_col="Language", right_col="File touches")}
+        {_render_chart_card("Session Types", types_chart, "var(--evidence)", left_col="Type", right_col="Sessions")}
       </div>
     </div>
   </details>
@@ -374,13 +474,10 @@ def render_html(agg, syn):
     </summary>
     <div class="group-body">
       <h2 id="section-usage">How You Use Your Harnesses</h2>
-      <div class="narrative">
-        {narr_paras}
-        <div class="key-insight"><span style="color:var(--muted);font-family:var(--font-mono);font-size:var(--fs-6);letter-spacing:0.08em;text-transform:uppercase">Key pattern</span><br>{_e(key_ins)}</div>
-      </div>
+      {('<div class="narrative">' + narr_paras + (f'<div class="key-insight"><span class="key-insight-label">Key pattern</span><br>{_e(key_ins)}</div>' if key_ins else '') + '</div>') if (narr_paras or key_ins) else ''}
 
       <div class="charts-row">
-        {_render_chart_card("User Response Time Distribution", charts.get("response_time_buckets"), "var(--evidence)", title_case=False, footer=gap_foot, left_col="Time until your next reply", right_col="Replies", hint="How long you took to reply after an agent finished a turn. Fast (2s-1m) = live back-and-forth; 1-5m = reviewing output or switching agents; over 5m = async or parallel delegation. The average includes overnight pauses, so read the median for active pace.")}
+        {_render_chart_card("User Response Time Distribution", resp_buckets, "var(--evidence)", title_case=False, footer=gap_foot, left_col="Time until your next reply", right_col="Replies", hint="How long you took to reply after an agent finished a turn. Fast (2s-1m) = live back-and-forth; 1-5m = reviewing output or switching agents; over 5m = async or parallel delegation. The average includes overnight pauses, so read the median for active pace.")}
         {_render_chart_card("Prompts Per Session", prompt_dist_disp, "var(--evidence)", title_case=False, footer=ij_foot, left_col="Prompts in session", right_col="Sessions", hint="How many messages you sent in a single main chat. One prompt is an autonomous one-shot, two or three is a light nudge, four or more is interactive iteration or heavy steering.")}
       </div>
 
@@ -412,7 +509,7 @@ def render_html(agg, syn):
           </div>
           <div id="hour-histogram"></div>
         </div>
-        {_render_chart_card("Tool Errors Encountered", charts.get("tool_error_categories"), "var(--adverse)", title_case=False, left_col="Error type", right_col="Occurrences")}
+        {_render_chart_card("Tool Errors Encountered", tool_err_chart, "var(--adverse)", title_case=False, left_col="Error type", right_col="Occurrences")}
       </div>
     </div>
   </details>
@@ -443,16 +540,16 @@ def render_html(agg, syn):
       <p class="section-intro">{_e(syn.get("wins_intro"))}</p>
       <div class="big-wins">{wins_html}</div>
       <div class="charts-row">
-        {_render_chart_card("What Helped Most", charts.get("what_helped_most"), "var(--evidence)", left_col="Factor", right_col="Sessions")}
-        {_render_chart_card("Session Outcomes", charts.get("outcomes"), "var(--evidence)", left_col="Outcome", right_col="Sessions")}
+        {_render_chart_card("What Helped Most", helped_chart, "var(--evidence)", left_col="Factor", right_col="Sessions")}
+        {_render_chart_card("Session Outcomes", outcomes_chart, "var(--evidence)", left_col="Outcome", right_col="Sessions")}
       </div>
 
       <h2 id="section-friction">Where Things Go Wrong</h2>
       <p class="section-intro">{_e(fric_intro)}</p>
       <div class="friction-categories">{fric_html}</div>
       <div class="charts-row">
-        {_render_chart_card("Primary Friction Types", charts.get("primary_friction_types"), "var(--adverse)", left_col="Friction type", right_col="Sessions")}
-        {_render_chart_card("Inferred Satisfaction", charts.get("satisfaction"), "var(--evidence)", left_col="Rating", right_col="Sessions")}
+        {_render_chart_card("Primary Friction Types", friction_chart, "var(--adverse)", left_col="Friction type", right_col="Sessions")}
+        {_render_chart_card("Inferred Satisfaction", satisfaction_chart, "var(--evidence)", left_col="Rating", right_col="Sessions")}
       </div>
 
       <h2 id="section-coaching">Coaching Playbook</h2>
@@ -486,6 +583,7 @@ def render_html(agg, syn):
     </div>
   </details>
 </div>
+<script type="application/json" id="debrief-agent-brief">{agent_brief_json}</script>
 <script>
 const rawUtcHours = {utc_hours_json};
 {REPORT_JS}

@@ -358,7 +358,7 @@ def render_single_session_banner(agg):
     d = details[0]
     esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
     skills = ", ".join(d.get("skills") or []) or "none"
-    goal = d.get("goal") or "Not yet classified (run prepare + Stage 2 facets for goal/outcome)."
+    goal = d.get("goal") or "Not yet reviewed (run prepare + session review step for goal and outcome)."
     outcome = d.get("outcome") or "unclassified"
     fric = d.get("friction_detail") or ""
     fric_html = f'<div style="margin-top:var(--s1);color:var(--adverse-ink)"><strong>Friction:</strong> {esc(fric)}</div>' if fric else ""
