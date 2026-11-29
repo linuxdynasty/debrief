@@ -65,6 +65,8 @@ Otherwise, dispatch **one fast-tier subagent per `batch-XX.json` in parallel** (
 
 Use concrete `goal_categories` (e.g. `bug_fix`, `feature_implementation`, `ci_workflow_maintenance`, `pr_review_and_merge`, `performance_investigation`, `docs_and_process`, `refactoring`, `testing_and_verification`) and canonical `friction_counts` keys (`buggy_code`, `wrong_approach`, `hook_or_env_retry`, `stale_status`, `tool_failure`, `misunderstood_request`, `missing_path_probe`, `excessive_changes`, `context_loss`, `user_rejected_action`).
 
+**Hooks are not friction by default.** Each digest carries `hook_health` (`failed`, `timed_out`, `blocked`, `retry_loops`). A guard hook that blocks an action once and the agent then complies is the hook working: do not record it as friction. Count `hook_or_env_retry` only when a hook failed to run or timed out (`hook failed (...)` in `error_samples`), when `retry_loops` is above zero (the agent hit the same guard 3+ times in a row), or when the retry was caused by missing local tool/env setup. Say which of those it was in `friction_detail`.
+
 As each subagent replies, validate and write its facets atomically:
 
 ```bash
@@ -87,7 +89,9 @@ Pass `--log` for extra telemetry logs, repeatable `--repo` / `--skills-dir` flag
 - **Multi-Objective Pareto Fronts**: computed over effectiveness, overhead/load, and friction/load (plus per-`(skill, harness)` version fronts with `HEAD` regression alerts and hypervolume `HV` when `--evals` / `--eval-history` is supplied).
 - **Optional Joins**: `--papercuts FILE` (offline JSON export of labeled issues), `--evals PATH` (A/B replay-eval summaries), `--trigger-evals PATH` (trigger precision/recall JSON), `--eval-history [PATH]` (version trend JSONL).
 
-Read `$WORK/aggregate.json` — key top-level sections: `meta`, `by_harness`, `hooks`, `charts`, `interjections`, `skill_table`, `skill_costs`, `repositories`, `skill_recommendations`, `changepoints`, `pareto`, `radar_profile`, `diff_from_prev`, `session_health`, `coaching_playbook`, `review_escapes`, `papercuts`, `facet_summaries`. When `review_escapes` is present, highlight real escaped defect classes separately from CI-timing/sandbox noise, repeat-P1 loops, unanswered threads, and which skills/hooks to tighten.
+Read `$WORK/aggregate.json` — key top-level sections: `meta`, `by_harness`, `hooks`, `hook_health`, `charts`, `interjections`, `skill_table`, `skill_costs`, `repositories`, `skill_recommendations`, `changepoints`, `pareto`, `radar_profile`, `diff_from_prev`, `session_health`, `coaching_playbook`, `review_escapes`, `papercuts`, `facet_summaries`. When `review_escapes` is present, highlight real escaped defect classes separately from CI-timing/sandbox noise, repeat-P1 loops, unanswered threads, and which skills/hooks to tighten.
+
+`hook_health` lists each hook with a verdict. Report hooks from it, not from raw block counts: `broken` (failed to run 3+ times: missing script, crash, rejected output) and `slow` (timed out) are environment bugs to repair, and `first_seen`/`last_seen` say whether they are still happening; `friction` means agents looped on that guard 3+ times in a row, so re-brief the agents or narrow the hook; `guarding` means it only blocked actions and agents complied, which is a hook doing its job and belongs under what is working, never under friction. Do not recommend pre-loading skills to fix a `broken` hook, and do not total guard blocks into an error count. The `changepoints.hooks` verdict compares hook problems (failures, timeouts, retry loops) per session before and after the last `hooks/` edit; when its source is `mtime` it is only a file timestamp, so check `last_seen` before crediting an edit with a fix.
 
 ### Step 4: Synthesize Usage-Driven Recommendations & Render HTML
 

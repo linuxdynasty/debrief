@@ -18,6 +18,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_health import HookTracker, is_guard_block_text
 
 
 def default_roots():
@@ -117,7 +118,7 @@ def extract_session(path, mtime=0.0):
     skill_loads = set()
     skill_first_model_turn = {}
     skill_first_asst = {}
-    hook_blocks = Counter()
+    hooks = HookTracker()
     msg_hours = Counter()
     fallback_hours = Counter()
     gaps = []
@@ -259,13 +260,17 @@ def extract_session(path, mtime=0.0):
             tools[tool] += 1
             outcome = inner.get("outcome")
             kind = outcome.get("kind") if isinstance(outcome, dict) else outcome
-            if kind != "completed":
+            err_txt = str(outcome) if outcome else str(kind)
+            if kind == "completed":
+                hooks.tool_ran()
+            elif not is_guard_block_text(err_txt):
+                # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
+                hooks.tool_ran()
                 errors[tool] += 1
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
                         post_err[sk] += share
-                err_txt = str(outcome) if outcome else str(kind)
                 error_cats[categorize_error(tool, err_txt)] += 1
                 if len(error_samples) < 8:
                     error_samples.append(f"{tool}: {truncate_text(err_txt, 140)}")
@@ -324,14 +329,7 @@ def extract_session(path, mtime=0.0):
                     skill_first_model_turn.setdefault(sk, max(1, model_turns))
                     skill_first_asst.setdefault(sk, assistants)
             elif ek == "hook_run_terminal":
-                ec = ev.get("exit_code")
-                if isinstance(ec, int) and ec != 0:
-                    hk = str(ev.get("hook_key") or ev.get("event") or "hook")
-                    hook_blocks[hk] += 1
-                    error_cats["Hook Blocked"] += 1
-                    if len(error_samples) < 8:
-                        detail = ev.get("stderr") or ev.get("stdout") or f"exit {ec}"
-                        error_samples.append(f"hook({hk}): {truncate_text(detail, 140)}")
+                hooks.muse_event(ev)
             elif ek == "assistant_tool_calls_committed":
                 tcalls = ev.get("tool_calls")
                 for tc in (tcalls if isinstance(tcalls, list) else []):
@@ -371,6 +369,8 @@ def extract_session(path, mtime=0.0):
         prompts = len(user_prompts)
         if not msg_hours:
             msg_hours.update(fallback_hours)
+    error_cats.update(hooks.error_categories())
+    error_samples = hooks.samples + error_samples
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
     if has_model_completed:
         tokens_in, tokens_out = mc_tokens_in, mc_tokens_out
@@ -419,7 +419,8 @@ def extract_session(path, mtime=0.0):
         "child_sessions": sorted(child_ids),
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
-        "hook_blocks": dict(hook_blocks),
+        "hook_blocks": dict(hooks.blocked),
+        "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
         "tokens_in": tokens_in,
@@ -453,6 +454,7 @@ def extract_session(path, mtime=0.0):
         "languages": dict(languages.most_common(6)),
         "skill_loads": meta["skill_loads"],
         "error_categories": dict(error_cats),
+        "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
         "subagent_runs": subagent_runs[:8],
         "error_samples": error_samples[:8],

@@ -4,6 +4,7 @@ import html
 from collections import Counter
 
 from debrief_common import safe_float, safe_int
+from debrief_hook_health import hook_coaching_cards
 from debrief_insights import _SYNTHETIC_REPOS, normalize_repo_name
 
 
@@ -177,14 +178,8 @@ def build_coaching_playbook(agg, health):
         })
 
     # --- FOR YOUR AGENTS (skills, rules & hooks to fix) ---
-    hook_blk = safe_int(err_cats.get("Hook Blocked"), 0)
-    hook_fric = safe_int((charts.get("primary_friction_types") or {}).get("hook_or_env_retry"), 0)
-    if hook_blk >= 10 or hook_fric >= 5:
-        for_agents.append({
-            "title": "Eliminate hook-block retry loops",
-            "evidence": f"{hook_blk:,} Hook Blocked tool errors and {hook_fric:,} hook/env retry friction hits.",
-            "action": "Pre-load demanded skills in role/subagent briefs so agents comply on turn 1 instead of slamming into guard hooks and wasting turns.",
-        })
+    # Guard blocks alone are the hooks working; only broken, looping, or slow hooks get a card.
+    for_agents.extend(hook_coaching_cards(agg))
 
     fnf = safe_int(err_cats.get("File Not Found"), 0)
     edit_fail = safe_int(err_cats.get("Edit Failed"), 0)

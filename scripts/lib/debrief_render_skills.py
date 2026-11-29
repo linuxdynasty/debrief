@@ -4,6 +4,7 @@ import html
 import math
 
 from debrief_common import safe_float, safe_int
+from debrief_hook_health import render_hook_health_card
 
 
 def _e(val):
@@ -252,9 +253,9 @@ def render_harness_skill_section(agg):
 
 _FRICTION_REMEDIATIONS = {
     "hook_or_env_retry": (
-        "Hook blocks or environment retries",
-        "Agents repeatedly hit a hook guard or missing local tool/env setup and had to retry.",
-        "Pre-load the demanded skill in role/agent briefs, check the blocking hook's trigger conditions, or document the required command/env in AGENTS.md.",
+        "Hook or environment retries",
+        "Agents had to retry around a broken hook, a guard they kept hitting, or missing local tool/env setup.",
+        "Check the Hook Health table for the hook involved: repair it if it is failing to run, re-brief or narrow it if agents loop on it, or document the required command/env in AGENTS.md.",
     ),
     "tool_failure": (
         "Tool or shell command failures",
@@ -296,10 +297,15 @@ _FRICTION_REMEDIATIONS = {
         "Frequent failing shell invocations across sessions.",
         "Inspect the most common failing command flags/paths, document the canonical invocation in AGENTS.md, and file a papercut for flaky scripts.",
     ),
-    "Hook Blocked": (
-        "Hook guard blocks",
-        "A safety or skill-nudge hook stopped an action before execution.",
-        "If the block is legitimate, pre-brief the required skill/rule so agents comply on the first try; if noisy, narrow the hook matcher.",
+    "Hook Failed": (
+        "Hooks failing to run",
+        "A hook script was missing, crashed, or returned output the harness rejected, so it did nothing.",
+        "Restore or remove the failing hook entries listed in the Hook Health table; a hook that cannot run is not protecting anything.",
+    ),
+    "Hook Timeout": (
+        "Hooks timing out",
+        "A hook ran past its timeout and was cancelled.",
+        "Move slow work out of the hook or raise its timeout.",
     ),
     "File Not Found": (
         "File-not-found reads",
@@ -377,4 +383,4 @@ def render_friction_cards(agg, syn):
             f'<div class="friction-desc">{_e(f.get("description"))}</div>'
             f'{ex_html}{rem_html}</div>'
         )
-    return intro, "\n".join(cards)
+    return intro, "\n".join(cards + [c for c in (render_hook_health_card(agg),) if c])

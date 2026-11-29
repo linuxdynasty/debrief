@@ -9,6 +9,7 @@ Mines local session transcripts, caches semantic facets, merges optional content
 - **6-axis Trajectory Radar** — inline-SVG radar across Outcome Quality, Trigger Precision, Reliability, Goal Alignment, Token Efficiency, and Cache Efficiency (overlaid dashed previous vs. filled current in diff mode).
 - **Multi-Objective Pareto Fronts** — noise-aware per-`(skill, harness)` version fronts with knee point, `HEAD` regression alerts, and exact 2D hypervolume (`HV` / `ΔHV`), plus stratified skill portfolio fronts and inline-SVG scatter plots.
 - **Git change-point / post-edit attribution** — detects per-skill `SKILL.md` and `hooks/` last-edit commits so pre-fix history does not trigger stale `MODIFY` recommendations after you have already improved a skill or hook.
+- **Hook health** — tells a broken hook (missing script, crash, timeout) apart from a guard doing its job. Guard blocks are not counted as errors; a hook is flagged as friction only when agents hit the same guard 3+ times in a row, and every flagged hook is named.
 - **Zero external dependencies & local-first privacy** — pure Python 3 + Node >= 18 + inline CSS/SVG HTML reports. Raw prompts stay on disk and are never uploaded.
 
 ---

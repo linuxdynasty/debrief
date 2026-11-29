@@ -10,6 +10,7 @@ import os
 import subprocess
 
 from debrief_common import canon_skill, safe_float, safe_int, ts_to_epoch
+from debrief_hook_health import session_hook_problems
 
 
 def _git_last_edit(path):
@@ -259,7 +260,7 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             def _hblk(ml):
                 if not ml:
                     return None
-                hb = sum(safe_int((m.get("error_categories") or {}).get("Hook Blocked"), 0) for m in ml)
+                hb = sum(session_hook_problems(m) for m in ml)
                 return round(hb / len(ml), 3)
             pre_hb, post_hb = _hblk(pre_m), _hblk(post_m)
             if len(post_m) < 3:
@@ -274,8 +275,8 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
                 "edited_epoch": hed,
                 "edited_at": hcp.get("edited_at"),
                 "edited_sha": hcp.get("edited_sha"),
-                "pre": {"sessions": len(pre_m), "hook_blocked_per_session": pre_hb},
-                "post": {"sessions": len(post_m), "hook_blocked_per_session": post_hb},
+                "pre": {"sessions": len(pre_m), "hook_problems_per_session": pre_hb},
+                "post": {"sessions": len(post_m), "hook_problems_per_session": post_hb},
                 "verdict": h_verdict,
             }
 
@@ -317,10 +318,11 @@ def render_changepoint_card(agg):
         lbl, fg = badges.get(hooks["verdict"], (hooks["verdict"].upper(), "var(--ink)"))
         sha = hooks.get("edited_sha") or "mtime"
         dt = str(hooks.get("edited_at") or "")[:10]
-        pre_blk = hooks["pre"]["hook_blocked_per_session"]
-        post_blk = hooks["post"]["hook_blocked_per_session"]
-        pre_s = f'{hooks["pre"]["sessions"]} sess, {pre_blk} blk/s' if pre_blk is not None else f'{hooks["pre"]["sessions"]} sess'
-        post_s = f'{hooks["post"]["sessions"]} sess, {post_blk} blk/s' if post_blk is not None else f'{hooks["post"]["sessions"]} sess (none yet)'
+        # "prob/s" = hook failures + timeouts + retry loops per session; guard blocks are not counted.
+        pre_blk = hooks["pre"].get("hook_problems_per_session")
+        post_blk = hooks["post"].get("hook_problems_per_session")
+        pre_s = f'{hooks["pre"]["sessions"]} sess, {pre_blk} prob/s' if pre_blk is not None else f'{hooks["pre"]["sessions"]} sess'
+        post_s = f'{hooks["post"]["sessions"]} sess, {post_blk} prob/s' if post_blk is not None else f'{hooks["post"]["sessions"]} sess (none yet)'
         rows.append(
             f'<tr><td><strong>hooks/</strong></td>'
             f'<td><code>{_e(sha)}</code> ({_e(dt)})</td>'

@@ -19,6 +19,7 @@ from debrief_common import (
     ts_to_epoch,
     validate_facet,
 )
+from debrief_hook_health import HookTracker
 
 
 def default_roots():
@@ -215,6 +216,7 @@ def extract_session(path, mtime=0.0):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
+    hooks = HookTracker()
     touched_files = []
     touched_seen = set()
 
@@ -226,6 +228,8 @@ def extract_session(path, mtime=0.0):
             if last_ep is None or ep > last_ep:
                 last_ep = ep
         rtype = rec.get("type") or ""
+        if isinstance(rec.get("attachment"), dict):
+            hooks.claude_attachment(rec["attachment"])
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             assistants += 1
@@ -317,14 +321,20 @@ def extract_session(path, mtime=0.0):
                     isinstance(block, dict) and block.get("type") == "tool_result" for block in content
                 )
                 for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    etxt = _block_text(block.get("content")) if block.get("is_error") else ""
+                    # A call rejected by a guard hook is the guard working, not a tool error.
+                    if block.get("is_error") and hooks.claude_tool_error(etxt):
+                        continue
+                    hooks.tool_ran()
+                    if block.get("is_error"):
                         tool = use_id_to_tool.get(str(block.get("tool_use_id") or ""), "unknown")
                         errors[tool] += 1
                         if skill_loads:
                             share = 1.0 / float(len(skill_loads))
                             for sk in skill_loads:
                                 post_err[sk] += share
-                        etxt = _block_text(block.get("content"))
                         error_cats[categorize_error(tool, etxt)] += 1
                         if len(error_samples) < 8:
                             error_samples.append(f"{tool}: {truncate_text(etxt, 140)}")
@@ -342,6 +352,8 @@ def extract_session(path, mtime=0.0):
                 if len(user_prompts) < 8:
                     user_prompts.append(clean_u)
 
+    error_cats.update(hooks.error_categories())
+    error_samples = hooks.samples + error_samples
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
     turns_after_skill_load = {
         sk: max(1, assistants - first_t + 1)
@@ -377,7 +389,8 @@ def extract_session(path, mtime=0.0):
         "child_sessions": [],
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
-        "hook_blocks": {},
+        "hook_blocks": dict(hooks.blocked),
+        "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
         "tokens_in": tokens_in,
@@ -409,6 +422,7 @@ def extract_session(path, mtime=0.0):
         "languages": dict(languages.most_common(6)),
         "skill_loads": meta["skill_loads"],
         "error_categories": dict(error_cats),
+        "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
         "subagent_runs": subagent_runs[:8],
         "error_samples": error_samples[:8],

@@ -115,7 +115,7 @@ def _extract_kpis(agg):
     tot_sess = sum(safe_int(v.get("sessions"), 0) for v in by_h.values())
     top_sess = safe_int(meta.get("top_level_sessions"), 0)
     tot_errs = sum(safe_int(v.get("errors"), 0) for v in by_h.values())
-    hook_blk = safe_int((charts.get("tool_error_categories") or {}).get("Hook Blocked"), 0)
+    hook_tot = (agg.get("hook_health") or {}).get("totals") or {}
     redirs = safe_int((charts.get("interjection_reasons") or {}).get("redirect_goal"), 0)
     totals = (agg.get("skill_costs") or {}).get("totals") or {}
     tot_tokens = safe_int(totals.get("tokens_in"), 0) + safe_int(totals.get("tokens_out"), 0)
@@ -142,7 +142,9 @@ def _extract_kpis(agg):
         "top_level_sessions": top_sess,
         "total_errors": tot_errs,
         "errors_per_session": round(tot_errs / tot_sess, 4) if tot_sess > 0 else None,
-        "hook_blocked": hook_blk,
+        "hook_blocked": safe_int(hook_tot.get("blocked"), 0),
+        "hook_failed": safe_int(hook_tot.get("failed"), 0) + safe_int(hook_tot.get("timed_out"), 0),
+        "hook_retry_loops": safe_int(hook_tot.get("retry_loops"), 0),
         "redirect_goal": redirs,
         "redirect_per_session": round(redirs / top_sess, 4) if top_sess > 0 else None,
         "median_gap_s": charts.get("median_response_gap_s"),
@@ -426,7 +428,8 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     pk, ck = prev_snap.get("kpis") or {}, curr_snap.get("kpis") or {}
     kpi_specs = (
         ("errors_per_session", "min"),
-        ("hook_blocked", "min"),
+        ("hook_failed", "min"),
+        ("hook_retry_loops", "min"),
         ("redirect_per_session", "min"),
         ("cache_hit_pct", "max"),
         ("eval_mean_win_rate", "max"),

@@ -134,7 +134,7 @@ TOOL_ERRORS = {
     "File Not Found": 12,
     "Permission/Sandbox": 5,
     "Timeout": 4,
-    "Hook Blocked": 6,
+    "Hook Failed": 6,
 }
 SESSION_TYPES = {"implementation": 31, "debugging": 12, "refactor": 9, "review": 6}
 OUTCOMES = {"fully_achieved": 26, "mostly_achieved": 14, "partially_achieved": 8, "not_achieved": 3}
@@ -545,7 +545,7 @@ def build_demo_aggregate():
             "prev_snapshot_id": "2026-01-29-demo",
             "kpi_deltas": {
                 "errors_per_session": {"prev": 0.71, "curr": 0.61, "delta": -0.10, "improved": True},
-                "hook_blocked": {"prev": 9, "curr": 6, "delta": -3, "improved": True},
+                "hook_failed": {"prev": 9, "curr": 6, "delta": -3, "improved": True},
                 "redirect_per_session": {"prev": 0.31, "curr": 0.23, "delta": -0.08, "improved": True},
                 "cache_hit_pct": {"prev": 69.4, "curr": 73.2, "delta": 3.8, "improved": True},
                 "eval_mean_win_rate": {"prev": 0.54, "curr": 0.58, "delta": 0.04, "improved": None},
@@ -600,13 +600,32 @@ def build_demo_aggregate():
             "hooks": {
                 "edited_at": "2026-02-09T09:00:00+00:00", "edited_sha": "77aa11b", "source": "git",
                 "verdict": "improved",
-                "pre": {"sessions": 18, "hook_blocked_per_session": 0.44},
-                "post": {"sessions": 22, "hook_blocked_per_session": 0.14},
+                "pre": {"sessions": 18, "hook_problems_per_session": 0.44},
+                "post": {"sessions": 22, "hook_problems_per_session": 0.14},
             },
             "summary": {"improved": 1, "regressed": 1, "unchanged": 0, "awaiting_data": 0, "skills_edited_in_window": 2},
         },
         "facet_summaries": [],
         "sessions_detail": [],
+        "hook_health": {
+            "totals": {"failed": 6, "timed_out": 4, "blocked": 41, "retry_loops": 2,
+                       "sessions_failed": 4, "sessions_blocked": 17, "sessions_looped": 2},
+            "hooks": [
+                {"hook": "doc-staleness.sh", "verdict": "broken", "failed": 6, "timed_out": 0, "blocked": 0,
+                 "retry_loops": 0, "sessions": 3, "top_reason": "missing_script",
+                 "first_seen": "2026-02-04", "last_seen": "2026-02-06"},
+                {"hook": "skill-nudge.sh", "verdict": "friction", "failed": 0, "timed_out": 0, "blocked": 23,
+                 "retry_loops": 2, "sessions": 11, "top_reason": None,
+                 "first_seen": "2026-02-02", "last_seen": "2026-02-16"},
+                {"hook": "context-guard.mjs", "verdict": "slow", "failed": 0, "timed_out": 4, "blocked": 0,
+                 "retry_loops": 0, "sessions": 2, "top_reason": None,
+                 "first_seen": "2026-02-09", "last_seen": "2026-02-10"},
+                {"hook": "branch-guard.sh", "verdict": "guarding", "failed": 0, "timed_out": 0, "blocked": 18,
+                 "retry_loops": 0, "sessions": 9, "top_reason": None,
+                 "first_seen": "2026-02-03", "last_seen": "2026-02-15"},
+            ],
+            "hooks_total": 4,
+        },
         "not_tracked": [
             "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
             "Codex and OpenCode hook nudge telemetry when their skill hooks are not installed.",
