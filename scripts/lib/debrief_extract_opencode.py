@@ -19,6 +19,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_health import HookTracker
 
 _SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
 
@@ -142,7 +143,7 @@ def _parse_tokens(tok):
     return inp + cr + cw, out, cr, cw
 
 
-def _handle_tool_call(tname, state, st):
+def _handle_tool_call(tname, state, st, ep=None, turn=None):
     st["tools"][tname] += 1
     inp = state.get("input") if isinstance(state.get("input"), dict) else {}
     low_t = tname.lower()
@@ -185,15 +186,20 @@ def _handle_tool_call(tname, state, st):
     status = str(state.get("status") or "").lower()
     err_val = state.get("error")
     if status == "error" or err_val:
+        err_txt = str(err_val or state.get("output") or status)
+        if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn):
+            return
+        st["hooks"].tool_ran()
         st["errors"][tname] += 1
         if st["skill_loads"]:
             share = 1.0 / float(len(st["skill_loads"]))
             for sk in st["skill_loads"]:
                 st["post_err"][sk] += share
-        err_txt = str(err_val or state.get("output") or status)
         st["error_cats"][categorize_error(tname, err_txt)] += 1
         if len(st["error_samples"]) < 8:
             st["error_samples"].append(f"{tname}: {truncate_text(err_txt, 140)}")
+    else:
+        st["hooks"].tool_ran()
 
 
 def _record_user_prompt(txt, ep, st):
@@ -283,7 +289,7 @@ def _extract_v2(con, sid, st):
                 if itype == "tool":
                     tname = str(item.get("name") or item.get("tool") or "unknown")
                     state = item.get("state") if isinstance(item.get("state"), dict) else {}
-                    _handle_tool_call(tname, state, st)
+                    _handle_tool_call(tname, state, st, ep=ep, turn=st["assistants"] or None)
                 elif itype == "text" and isinstance(item.get("text"), str):
                     texts.append(item["text"])
             if texts:
@@ -373,7 +379,7 @@ def _extract_v1(con, sid, st):
         elif ptype == "tool":
             tname = str(obj.get("tool") or obj.get("name") or "unknown")
             state = obj.get("state") if isinstance(obj.get("state"), dict) else {}
-            _handle_tool_call(tname, state, st)
+            _handle_tool_call(tname, state, st, ep=ep, turn=mid or None)
         elif ptype == "step-finish":
             t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
             if t_in or t_out or t_cr or t_cw:
@@ -398,6 +404,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_in": defaultdict(float), "post_out": defaultdict(float),
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
+        "hooks": HookTracker(),
     }
     con = None
     close_con = False
@@ -424,6 +431,9 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         st["session_models"][st["fallback_model"]] = 1
     if not st["saw_step_tokens"] and any(st["row_tokens"]):
         st["tokens_in"], st["tokens_out"], st["tokens_cr"], st["tokens_cw"] = st["row_tokens"]
+    hooks = st["hooks"]
+    st["error_cats"].update(hooks.error_categories())
+    st["error_samples"] = hooks.samples + st["error_samples"]
     first_ep, last_ep = st["first_ep"], st["last_ep"]
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
     turns_after = {
@@ -444,7 +454,8 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "session_models": dict(st["session_models"]), "max_depth": 1 if st["subagents"] else 0,
         "parent_session": st["parent_id"], "child_sessions": [],
         "response_gaps": st["gaps"], "message_hours": dict(st["msg_hours"]),
-        "hook_blocks": {}, "git_commits": st["git_commits"], "git_pushes": st["git_pushes"],
+        "hook_blocks": dict(hooks.blocked), "hook_health": hooks.to_meta(),
+        "git_commits": st["git_commits"], "git_pushes": st["git_pushes"],
         "tokens_in": st["tokens_in"], "tokens_out": st["tokens_out"],
         "tokens_cache_read": st["tokens_cr"], "tokens_cache_write": st["tokens_cw"],
         "turns_after_skill_load": turns_after,
@@ -463,7 +474,8 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "project": st["project"], "duration_minutes": dur_min, "prompts_count": st["prompts"],
         "tool_calls": meta["tool_calls"], "top_tools": dict(st["tools"].most_common(6)),
         "languages": dict(st["languages"].most_common(6)), "skill_loads": meta["skill_loads"],
-        "error_categories": dict(st["error_cats"]), "user_prompts": st["user_prompts"][:6],
+        "error_categories": dict(st["error_cats"]), "hook_health": hooks.totals(),
+        "user_prompts": st["user_prompts"][:6],
         "subagent_runs": st["subagent_runs"][:8], "error_samples": st["error_samples"][:8],
         "touched_files": st["touched_files"][:12], "final_assistant_notes": st["assistant_tail"][-2:],
     }

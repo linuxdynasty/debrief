@@ -72,14 +72,8 @@ def _span(rows):
     return (f" First seen {first}." if first != "9999" else "") + note
 
 
-def hook_coaching_cards(agg):
-    """Coaching cards for hooks that are actually causing friction.
-
-    Guard blocks alone never produce a card: a hook that stops a bad action is
-    doing its job. Cards fire for broken hooks, retry loops, and slow hooks, and
-    each names the hooks involved.
-    """
-    hooks = ((agg.get("hook_health") or {}).get("hooks")) or []
+def build_hook_coaching_cards(hooks):
+    """Build coaching cards from the full (untruncated) list of per-hook rows."""
     cards = []
     broken = [r for r in hooks if r.get("verdict") == "broken"]
     if broken:
@@ -108,6 +102,20 @@ def hook_coaching_cards(agg):
             "action": "Move slow work out of the hook or raise its timeout. A timed-out hook delays every matching tool call and then does nothing.",
         })
     return cards
+
+
+def hook_coaching_cards(agg):
+    """Coaching cards for hooks that are actually causing friction.
+
+    Guard blocks alone never produce a card: a hook that stops a bad action is
+    doing its job. Cards fire for broken hooks, retry loops, and slow hooks, and
+    each names the hooks involved. Prefers pre-computed untruncated cards from
+    ``aggregate_hook_health`` so hooks past ``MAX_HOOK_ROWS`` are never dropped.
+    """
+    hh = agg.get("hook_health") if isinstance(agg.get("hook_health"), dict) else {}
+    if isinstance(hh.get("coaching_cards"), list):
+        return list(hh["coaching_cards"])
+    return build_hook_coaching_cards(hh.get("hooks") or [])
 
 
 _VERDICT_STYLE = {

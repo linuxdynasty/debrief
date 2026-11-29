@@ -29,9 +29,26 @@ UNNAMED_HOOK = "(unnamed hook)"
 VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "guarding")
 
 _SCRIPT_RE = re.compile(r"([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl))\b")
+_HOOK_DIR_SCRIPT_RE = re.compile(
+    r"(?:^|[\s:\"'(\[])[^\s:\"'(\[]*hooks[/\\]([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl))\b"
+)
+_LEADING_SCRIPT_RE = re.compile(
+    r"^\s*(?:[^:\n]*[/\\])?([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl)):"
+)
+_MISSING_SCRIPT_RE = re.compile(
+    r"(?:no such file or directory|command not found|not found)[^\n]*?([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl))\b",
+    re.IGNORECASE,
+)
 _MUSE_KEY_RE = re.compile(r":([a-z_]+):def-([0-9a-f]{8})[0-9a-f]*$")
 _GENERIC_CMD_RE = re.compile(r"^command hook(\s+\d+)?$", re.IGNORECASE)
 _GUARD_ERROR_RE = re.compile(r"^\s*([A-Za-z]+(?::[\w.-]+)?) hook (?:blocking )?error:\s*(?:\[([^\]]*)\])?")
+_HOOK_FAIL_TEXT_RE = re.compile(
+    r"\b(?:pre-tool|post-tool|pretooluse|posttooluse|stop|session)\s+hook\b[^\n]*\b"
+    r"(?:failed|error|timed out|timeout|crashed|exited|exit status|no such file|not found)\b"
+    r"|\bhook\s+(?:timed out|timeout|failed to run|script[^\n]*not found|crashed)\b",
+    re.IGNORECASE,
+)
+_DENIED_BY_HOOK_RE = re.compile(r"\b(?:blocked|denied|rejected)\s+by\s+(?:[a-z_-]+\s+)?hook\b", re.IGNORECASE)
 REASON_LABELS = {
     "missing_script": "script missing",
     "output_too_large": "output over the size cap",
@@ -117,10 +134,38 @@ def classify_muse_hook(ev):
     return _failure_reason(ec, f"{err} {str(ev.get('stderr') or '').lower()}")
 
 
+def _extract_script_from_detail(detail):
+    """Extract the hook script basename from stderr/error text without grabbing target filenames."""
+    text = str(detail or "")
+    if not text:
+        return ""
+    m = _HOOK_DIR_SCRIPT_RE.search(text)
+    if m:
+        return m.group(1)
+    m = _LEADING_SCRIPT_RE.search(text)
+    if m:
+        return m.group(1)
+    m = _MISSING_SCRIPT_RE.search(text)
+    if m:
+        return m.group(1)
+    return ""
+
+
 def is_guard_block_text(text):
     """True when a tool error is a hook deliberately rejecting the call."""
-    s = str(text or "")
-    return bool(_GUARD_ERROR_RE.match(s)) or "blocked by hook" in s.lower()
+    head = str(text or "").lstrip()[:320]
+    low = head.lower()
+    return (
+        bool(_GUARD_ERROR_RE.match(head))
+        or bool(_DENIED_BY_HOOK_RE.search(head))
+        or "blocked (auto-hook)" in low
+        or "hook blocked" in low
+    )
+
+
+def is_hook_failure_text(text):
+    """True when a tool error describes a hook crashing, missing its script, or timing out."""
+    return bool(_HOOK_FAIL_TEXT_RE.search(str(text or "").lstrip()[:320]))
 
 
 class HookTracker:
@@ -138,6 +183,7 @@ class HookTracker:
         self._seen_samples = set()
         self._streak_hook = None
         self._streak = 0
+        self._streak_turn = None
 
     def _stamp(self, hook, kind, ep):
         """Remember when a hook outcome happened: [first, last] event epoch per kind."""
@@ -158,49 +204,74 @@ class HookTracker:
         self._stamp(hook, "timed_out", ep)
         self.timed_out[hook] += 1
 
-    def record_blocked(self, hook, ep=None):
+    def record_blocked(self, hook, ep=None, turn=None):
         self._stamp(hook, "blocked", ep)
         self.blocked[hook] += 1
         if hook == self._streak_hook:
+            # Parallel tool calls in one assistant turn count as a single blocked turn, not a retry loop.
+            if turn is not None and turn == self._streak_turn:
+                return
             self._streak += 1
+            self._streak_turn = turn
         else:
-            self._streak_hook, self._streak = hook, 1
+            self._streak_hook, self._streak, self._streak_turn = hook, 1, turn
         if self._streak == RETRY_LOOP_MIN:
             self._stamp(hook, "retry_loops", ep)
             self.retry_loops[hook] += 1
 
     def tool_ran(self):
         """A tool call got past the guards: any block streak is over."""
-        self._streak_hook, self._streak = None, 0
+        self._streak_hook, self._streak, self._streak_turn = None, 0, None
 
-    def muse_event(self, ev, ep=None):
+    def muse_event(self, ev, ep=None, turn=None):
         """Record one Muse ``hook_run_terminal`` event at epoch ``ep``; returns its kind."""
         kind, reason = classify_muse_hook(ev)
         if kind == "ok":
             return kind
         hook = hook_label(ev.get("hook_key") or "", fallback=str(ev.get("event") or ""))
         detail = str(ev.get("stderr") or ev.get("error") or ev.get("stdout") or "")
+        alias = _extract_script_from_detail(detail)
+        if alias and alias != hook:
+            self.aliases[hook] = alias
         if kind == "blocked":
-            self.record_blocked(hook, ep)
+            self.record_blocked(hook, ep, turn=turn)
         elif kind == "timed_out":
             self.record_timeout(hook, ep)
         else:
-            if reason == "missing_script":
-                names = _SCRIPT_RE.findall(detail)
-                if names and names[-1] != hook:
-                    self.aliases[hook] = names[-1]
             self.record_failed(hook, reason, detail, ep)
         return kind
 
-    def claude_tool_error(self, text, ep=None):
+    def tool_error(self, text, tool="", ep=None, turn=None):
+        """Classify a tool-result error across harnesses; returns True if it was a hook outcome."""
+        s = str(text or "")
+        if is_guard_block_text(s):
+            m = _GUARD_ERROR_RE.match(s)
+            raw = m.group(2) if (m and m.group(2)) else _extract_script_from_detail(s)
+            fb = m.group(1) if m else (f"PreToolUse:{tool}" if tool else "")
+            self.record_blocked(hook_label(raw, fallback=fb), ep, turn=turn)
+            return True
+        if is_hook_failure_text(s):
+            raw = _extract_script_from_detail(s)
+            fb = f"PreToolUse:{tool}" if tool else ""
+            hook = hook_label(raw, fallback=fb)
+            kind, reason = _failure_reason(None, s.lower())
+            if kind == "timed_out":
+                self.record_timeout(hook, ep)
+            else:
+                self.record_failed(hook, reason, s, ep)
+            return True
+        return False
+
+    def claude_tool_error(self, text, ep=None, turn=None):
         """Record a Claude tool error if it is a guard block; returns True if so."""
         if not is_guard_block_text(text):
             return False
         m = _GUARD_ERROR_RE.match(str(text or ""))
-        self.record_blocked(hook_label(m.group(2) if m else "", fallback=m.group(1) if m else ""), ep)
+        raw = m.group(2) if (m and m.group(2)) else _extract_script_from_detail(text)
+        self.record_blocked(hook_label(raw, fallback=m.group(1) if m else ""), ep, turn=turn)
         return True
 
-    def claude_attachment(self, att, ep=None):
+    def claude_attachment(self, att, ep=None, turn=None):
         """Record a Claude ``hook_*`` attachment (non-blocking error, timeout, block)."""
         atype = att.get("type")
         hook = hook_label(att.get("command") or "", fallback=str(att.get("hookName") or att.get("hookEvent") or ""))
@@ -214,7 +285,7 @@ class HookTracker:
         elif atype == "hook_cancelled" and str(att.get("timedOut")).lower() == "true":
             self.record_timeout(hook, ep)
         elif atype == "hook_blocking_error":
-            self.record_blocked(hook, ep)
+            self.record_blocked(hook, ep, turn=turn)
 
     def totals(self):
         return {k: sum(getattr(self, k).values()) for k in ("failed", "timed_out", "blocked", "retry_loops")}
@@ -277,7 +348,7 @@ def aggregate_hook_health(metas):
         ``{"totals": {...}, "hooks": [row, ...], "hooks_total": int}`` with rows
         ordered worst first (broken, friction, slow, flaky, guarding).
     """
-    from debrief_hook_report import build_hook_summary  # late import: the report module imports this one
+    from debrief_hook_report import build_hook_coaching_cards, build_hook_summary  # late import: report imports us
 
     metas = list(metas)
     aliases = {}
@@ -353,4 +424,5 @@ def aggregate_hook_health(metas):
         "hooks": out[:MAX_HOOK_ROWS],
         "hooks_total": len(out),
         "summary": build_hook_summary(out),
+        "coaching_cards": build_hook_coaching_cards(out),
     }

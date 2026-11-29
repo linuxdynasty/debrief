@@ -119,6 +119,7 @@ def extract_session(path, mtime=0.0):
     skill_first_model_turn = {}
     skill_first_asst = {}
     hooks = HookTracker()
+    batch_turn = 0
     msg_hours = Counter()
     fallback_hours = Counter()
     gaps = []
@@ -329,8 +330,9 @@ def extract_session(path, mtime=0.0):
                     skill_first_model_turn.setdefault(sk, max(1, model_turns))
                     skill_first_asst.setdefault(sk, assistants)
             elif ek == "hook_run_terminal":
-                hooks.muse_event(ev, ep)
+                hooks.muse_event(ev, ep, turn=batch_turn or None)
             elif ek == "assistant_tool_calls_committed":
+                batch_turn += 1
                 tcalls = ev.get("tool_calls")
                 for tc in (tcalls if isinstance(tcalls, list) else []):
                     if not isinstance(tc, dict):

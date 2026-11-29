@@ -21,6 +21,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_health import HookTracker
 
 _SESSION_FILE_RE = re.compile(
     r"^(?P<ts>[0-9T:.-]+Z)_(?P<id>[0-9a-zA-Z._-]+)\.jsonl$"
@@ -235,6 +236,7 @@ def extract_session(path, mtime=0.0):
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, error_samples = [], [], []
+    hooks = HookTracker()
     gaps = []
     git_commits = git_pushes = 0
 
@@ -340,9 +342,13 @@ def extract_session(path, mtime=0.0):
                             git_pushes += 1
             elif role == "toolResult":
                 if msg.get("isError") is not True:
+                    hooks.tool_ran()
                     continue
                 tool_name = str(msg.get("toolName") or "unknown")
                 text = _text_of(msg.get("content"))
+                if hooks.tool_error(text, tool=tool_name, ep=ep, turn=assistants or None):
+                    continue
+                hooks.tool_ran()
                 errors[tool_name] += 1
                 error_cats[categorize_error(tool_name, text)] += 1
                 if skill_loads:
@@ -355,6 +361,8 @@ def extract_session(path, mtime=0.0):
             for idx, val in enumerate(_usage_tuple(rec.get("usage"))):
                 tokens[idx] += val
 
+    error_cats.update(hooks.error_categories())
+    error_samples = hooks.samples + error_samples
     if not sess_id:
         sess_id = session_id_from_path(path)
     if not project:
@@ -401,7 +409,8 @@ def extract_session(path, mtime=0.0):
         "child_sessions": [],
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
-        "hook_blocks": {},
+        "hook_blocks": dict(hooks.blocked),
+        "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
         "tokens_in": tokens[0],
@@ -435,6 +444,7 @@ def extract_session(path, mtime=0.0):
         "languages": dict(languages.most_common(6)),
         "skill_loads": meta["skill_loads"],
         "error_categories": dict(error_cats),
+        "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
         "subagent_runs": [],
         "error_samples": error_samples[:8],

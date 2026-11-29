@@ -20,6 +20,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_health import HookTracker
 
 
 def default_roots():
@@ -194,6 +195,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
+    hooks = HookTracker()
     touched_files = []
     touched_seen = set()
 
@@ -275,15 +277,21 @@ def extract_session(path, mtime=0.0, db_cache=None):
             tname = pending[pending_idx] if pending_idx < len(pending) else "unknown"
             pending_idx += 1
             if rec.get("error") or rec.get("status") in ("ERROR", "INVALID"):
+                err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
+                # Guard blocks and hook failures/timeouts are tracked separately from tool errors.
+                if hooks.tool_error(err_txt, tool=tname, ep=ep, turn=assistants or None):
+                    continue
+                hooks.tool_ran()
                 errors[tname] += 1
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
                         post_err[sk] += share
-                err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
                 error_cats[categorize_error(tname, err_txt)] += 1
                 if len(error_samples) < 8:
                     error_samples.append(f"{tname}: {truncate_text(err_txt, 140)}")
+            else:
+                hooks.tool_ran()
         elif rtype == "USER_INPUT":
             prompts += 1
             pending = []
@@ -304,6 +312,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
             pending = []
             pending_idx = 0
 
+    error_cats.update(hooks.error_categories())
+    error_samples = hooks.samples + error_samples
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
     turns_after_skill_load = {
         sk: max(1, assistants - first_t + 1)
@@ -340,7 +350,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
         "child_sessions": [],
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
-        "hook_blocks": {},
+        "hook_blocks": dict(hooks.blocked),
+        "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
         "tokens_in": tokens_in,
@@ -373,6 +384,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         "languages": dict(languages.most_common(6)),
         "skill_loads": meta["skill_loads"],
         "error_categories": dict(error_cats),
+        "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
         "subagent_runs": subagent_runs[:8],
         "error_samples": error_samples[:8],
