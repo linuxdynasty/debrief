@@ -4,7 +4,7 @@ import html
 import math
 
 from debrief_common import safe_float, safe_int
-from debrief_hook_health import render_hook_health_card
+from debrief_hook_report import render_hook_health_card
 
 
 def _e(val):

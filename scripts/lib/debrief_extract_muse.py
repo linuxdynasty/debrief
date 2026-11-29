@@ -329,7 +329,7 @@ def extract_session(path, mtime=0.0):
                     skill_first_model_turn.setdefault(sk, max(1, model_turns))
                     skill_first_asst.setdefault(sk, assistants)
             elif ek == "hook_run_terminal":
-                hooks.muse_event(ev)
+                hooks.muse_event(ev, ep)
             elif ek == "assistant_tool_calls_committed":
                 tcalls = ev.get("tool_calls")
                 for tc in (tcalls if isinstance(tcalls, list) else []):

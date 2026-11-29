@@ -442,8 +442,10 @@
       {
         "blocked": 0,
         "failed": 6,
+        "failing": false,
         "first_seen": "2026-02-04",
         "hook": "doc-staleness.sh",
+        "last_failed": "2026-02-06",
         "last_seen": "2026-02-06",
         "ongoing": false,
         "retry_loops": 0,
@@ -455,8 +457,10 @@
       {
         "blocked": 23,
         "failed": 0,
+        "failing": null,
         "first_seen": "2026-02-02",
         "hook": "skill-nudge.sh",
+        "last_failed": null,
         "last_seen": "2026-02-16",
         "ongoing": true,
         "retry_loops": 2,
@@ -468,8 +472,10 @@
       {
         "blocked": 0,
         "failed": 0,
+        "failing": null,
         "first_seen": "2026-02-09",
         "hook": "context-guard.mjs",
+        "last_failed": null,
         "last_seen": "2026-02-10",
         "ongoing": false,
         "retry_loops": 0,
@@ -481,8 +487,10 @@
       {
         "blocked": 18,
         "failed": 0,
+        "failing": null,
         "first_seen": "2026-02-03",
         "hook": "branch-guard.sh",
+        "last_failed": null,
         "last_seen": "2026-02-15",
         "ongoing": null,
         "retry_loops": 0,

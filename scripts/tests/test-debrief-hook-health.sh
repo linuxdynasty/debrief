@@ -35,6 +35,9 @@ assert c({"status": "failed", "exit_code": None, "error": "output_too_large: hoo
 assert c({"status": "failed", "exit_code": 0, "error": "`hookSpecificOutput.hookEventName` must be `PreCompact`"}) == ("failed", "invalid_output")
 assert c({"status": "failed", "exit_code": 1, "stderr": "boom"}) == ("failed", "crashed")
 assert c({"status": "failed", "exit_code": None, "error": "hook timed out after 5000ms"}) == ("timed_out", "timeout")
+# A timeout status with no timeout text is still a timeout, not a crash.
+assert c({"status": "timed_out", "exit_code": None}) == ("timed_out", "timeout")
+assert c({"status": "timeout", "exit_code": 1, "stderr": "killed"}) == ("timed_out", "timeout")
 assert c({"status": "blocked", "exit_code": 2, "stderr": "BLOCKED: nope"}) == ("blocked", "")
 assert c({"status": "blocked", "exit_code": 0}) == ("blocked", "")
 # Older records carry no status: exit 2 is the block convention, other non-zero is a failure.
@@ -112,6 +115,11 @@ assert ec.get("Hook Failed") == 4 and "Hook Blocked" not in ec, ec
 assert meta["errors"] == {}, meta["errors"]
 assert meta["hook_blocks"] == {"pre_tool_use:def-7202dadb": 1, "pre_tool_use:def-b9d38e2f": 3}, meta["hook_blocks"]
 assert digest["hook_health"] == {"failed": 4, "timed_out": 0, "blocked": 4, "retry_loops": 1}, digest["hook_health"]
+# Problems are stamped with the hook event's own time, not the session's start and end.
+gt = hh["times"]["pre_tool_use:def-7202dadb"]
+assert meta["first_epoch"] < gt["failed"][0] < gt["failed"][1] < gt["blocked"][0] < meta["last_epoch"], (gt, meta["first_epoch"], meta["last_epoch"])
+lt = hh["times"]["pre_tool_use:def-b9d38e2f"]
+assert lt["retry_loops"][0] == lt["retry_loops"][1] == lt["blocked"][1], lt
 assert any(s.startswith("hook failed") and "missing_script" in s for s in digest["error_samples"]), digest["error_samples"]
 PY
 
@@ -167,6 +175,9 @@ assert "Hook Blocked" not in ec and ec.get("Hook Failed") == 2 and ec.get("Hook 
 # Only the genuine shell failure counts as a tool error.
 assert meta["errors"] == {"Bash": 1}, meta["errors"]
 assert digest["hook_health"] == {"failed": 2, "timed_out": 1, "blocked": 5, "retry_loops": 1}, digest["hook_health"]
+ct = hh["times"]
+assert meta["first_epoch"] < ct["skill-nudge.sh"]["blocked"][0] < ct["skill-nudge.sh"]["blocked"][1] < ct["git-ai"]["failed"][0] <= meta["last_epoch"], ct
+assert ct["context-guard-stop.mjs"]["timed_out"][0] > ct["git-ai"]["failed"][1], ct
 PY
 
 # --- 5. Aggregation: per-hook verdicts, alias merge, legacy fallback ---
@@ -219,6 +230,26 @@ still = aggregate_hook_health([{"first_epoch": D26, "last_epoch": D26, "hook_hea
                                {"first_epoch": D16, "last_epoch": D16, "hook_health": {"failed": {"c.sh": 5}}}])
 assert "2 are still failing at the end of the window: a.sh, b.sh" in " ".join(still["summary"]), still["summary"]
 assert aggregate_hook_health([{"first_epoch": D26}])["summary"] == []
+
+# A multi-day session: the hook failed only on the first day. Dates come from the hook events.
+long_sess = aggregate_hook_health([{"first_epoch": D16, "last_epoch": D26, "hook_health": {
+    "failed": {"x.sh": 5}, "times": {"x.sh": {"failed": [D16 + 60, D16 + 120]}}}}])
+x = long_sess["hooks"][0]
+assert x["last_seen"] == "2026-11-16" and x["last_failed"] == "2026-11-16" and x["ongoing"] is False and x["failing"] is False, x
+assert "None are still failing; the last failure was on 2026-11-16" in " ".join(long_sess["summary"]), long_sess["summary"]
+
+# A repaired hook that later loops (or times out) has a recent problem but is not still failing.
+mix = aggregate_hook_health([
+    {"first_epoch": D16, "last_epoch": D16, "hook_health": {"failed": {"mix.sh": 5}}},
+    {"first_epoch": D26, "last_epoch": D26, "hook_health": {"blocked": {"mix.sh": 6}, "retry_loops": {"mix.sh": 2}, "timed_out": {"mix.sh": 1}}},
+])
+m = mix["hooks"][0]
+assert m["verdict"] == "broken" and m["ongoing"] is True and m["last_seen"] == "2026-11-26", m
+assert m["failing"] is False and m["last_failed"] == "2026-11-16", m
+msum = " ".join(mix["summary"])
+assert "still failing" not in msum.replace("None are still failing", "") and "the last failure was on 2026-11-16" in msum, msum
+assert gate["failing"] is False and gate["last_failed"] == "2026-11-19" and rows["flaky.sh"]["failing"] is True, (gate, rows["flaky.sh"])
+assert rows["skill-nudge.sh"]["failing"] is None and rows["skill-nudge.sh"]["last_failed"] is None, rows["skill-nudge.sh"]
 PY
 
 # --- 6. Coaching: guard blocks alone are not friction; broken hooks and loops are named ---
@@ -246,6 +277,11 @@ assert "10,627" in fix[0]["evidence"] and "guard-live-gate.sh" in fix[0]["eviden
 assert "2026-11-16" in fix[0]["evidence"], fix
 assert "not protecting" in fix[0]["action"], fix
 assert "Still failing at the end of the window: guard-live-gate.sh, issue-capture.sh" in fix[0]["evidence"], fix
+# Later loops on a repaired hook must not make the coaching card say it is still failing.
+relooped = broken + [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health": {
+    "blocked": {"guard-live-gate.sh": 9}, "retry_loops": {"guard-live-gate.sh": 2}}}]
+fix = [c for c in cards(relooped) if c["title"] == "Repair hooks that are failing to run"]
+assert "None have failed since 2026-11-16" in fix[0]["evidence"] and "Still failing" not in fix[0]["evidence"], fix
 stopped = broken + [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0}]
 fix = [c for c in cards(stopped) if c["title"] == "Repair hooks that are failing to run"]
 assert "None have failed since 2026-11-16" in fix[0]["evidence"] and "Still failing" not in fix[0]["evidence"], fix
@@ -267,7 +303,8 @@ PY
 python3 -B - "${LIB}" <<'PY' && ok "report renders the Hook Health table and keeps guard blocks out of tool errors" || no "report renders the Hook Health table and keeps guard blocks out of tool errors"
 import sys
 sys.path.insert(0, sys.argv[1])
-from debrief_hook_health import aggregate_hook_health, render_hook_health_card, tool_error_chart
+from debrief_hook_health import aggregate_hook_health, tool_error_chart
+from debrief_hook_report import render_hook_health_card
 from debrief_render_skills import render_friction_cards
 
 metas = [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health": {
@@ -277,6 +314,7 @@ agg = {"hook_health": aggregate_hook_health(metas), "charts": {}}
 card = render_hook_health_card(agg)
 assert "Hook Health" in card and "BROKEN" in card and "GUARDING" in card and "script missing" in card, card
 assert "(ongoing)" in card and "still failing at the end of the window" in card, card
+assert "script missing, last 2026-11-26, still failing" in card, card
 assert "<img" not in card and "&lt;img src=x&gt;.sh" in card, card
 assert render_hook_health_card({"hook_health": {"hooks": []}}) == "" and render_hook_health_card({}) == ""
 _, fric_html = render_friction_cards(agg, {})

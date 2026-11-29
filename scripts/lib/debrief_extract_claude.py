@@ -229,7 +229,7 @@ def extract_session(path, mtime=0.0):
                 last_ep = ep
         rtype = rec.get("type") or ""
         if isinstance(rec.get("attachment"), dict):
-            hooks.claude_attachment(rec["attachment"])
+            hooks.claude_attachment(rec["attachment"], ep)
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             assistants += 1
@@ -325,7 +325,7 @@ def extract_session(path, mtime=0.0):
                         continue
                     etxt = _block_text(block.get("content")) if block.get("is_error") else ""
                     # A call rejected by a guard hook is the guard working, not a tool error.
-                    if block.get("is_error") and hooks.claude_tool_error(etxt):
+                    if block.get("is_error") and hooks.claude_tool_error(etxt, ep):
                         continue
                     hooks.tool_ran()
                     if block.get("is_error"):

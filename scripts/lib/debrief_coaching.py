@@ -4,7 +4,7 @@ import html
 from collections import Counter
 
 from debrief_common import safe_float, safe_int
-from debrief_hook_health import hook_coaching_cards
+from debrief_hook_report import hook_coaching_cards
 from debrief_insights import _SYNTHETIC_REPOS, normalize_repo_name
 
 
