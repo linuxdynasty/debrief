@@ -335,8 +335,33 @@ def render_html(agg, syn):
     <div class="masthead-top">
       <p class="eyebrow">Operational debrief</p>
       <div class="theme-control">
-        <span class="theme-label">Theme</span>
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Color theme: follow system">Auto</button>
+        <label class="theme-label" for="theme-select">Theme</label>
+        <span class="theme-swatches" aria-hidden="true">
+          <i style="background:var(--evidence)"></i>
+          <i style="background:var(--direction)"></i>
+          <i style="background:var(--adverse)"></i>
+        </span>
+        <select id="theme-select" class="theme-select" aria-label="Color theme">
+          <option value="auto">Auto (System)</option>
+          <optgroup label="Light Themes">
+            <option value="classic">Classic (Vibrant Slate)</option>
+            <option value="light">Editorial Paper</option>
+            <option value="github-light">GitHub Light</option>
+            <option value="catppuccin-latte">Catppuccin Latte</option>
+            <option value="solarized-light">Solarized Light</option>
+            <option value="gruvbox-light">Gruvbox Light</option>
+          </optgroup>
+          <optgroup label="Dark Themes">
+            <option value="dark">Editorial Dark</option>
+            <option value="tokyo-night">Tokyo Night</option>
+            <option value="catppuccin-mocha">Catppuccin Mocha</option>
+            <option value="dracula">Dracula</option>
+            <option value="nord">Nord</option>
+            <option value="one-dark">One Dark Pro</option>
+            <option value="gruvbox-dark">Gruvbox Dark</option>
+            <option value="github-dark">GitHub Dark</option>
+          </optgroup>
+        </select>
       </div>
     </div>
     <h1>Multi-Harness Agent Debrief</h1>

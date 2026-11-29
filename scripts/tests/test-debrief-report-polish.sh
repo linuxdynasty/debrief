@@ -27,6 +27,7 @@ from debrief_render import _label, _order_chart_data, render_html
 from debrief_render_skills import _fmt_tokens
 from debrief_pareto import render_pareto_card
 from debrief_hook_report import render_hook_health_card
+from debrief_insights import normalize_repo_name, repo_stats
 
 agg = {
     "meta": {
@@ -113,10 +114,14 @@ syn = {
 
 doc = render_html(agg, syn)
 
-# Theme toggle must NOT have duplicate inline onclick handler.
-assert 'id="theme-toggle"' in doc
-assert 'id="theme-toggle" class="theme-toggle" type="button" onclick="cycleTheme()"' not in doc
+# Theme picker exposes curated Light & Dark IDE/terminal themes and protects light themes under dark OS.
+assert 'id="theme-select"' in doc
+assert ':root:not([data-theme])' in doc
 assert "onclick=\"cycleTheme()\"" not in doc
+for theme_id in ("classic", "light", "github-light", "catppuccin-latte", "solarized-light", "gruvbox-light", "dark", "tokyo-night", "catppuccin-mocha", "dracula", "nord", "one-dark", "gruvbox-dark", "github-dark"):
+    assert f'value="{theme_id}"' in doc, f"missing theme option: {theme_id}"
+    if theme_id != "light":
+        assert f':root[data-theme="{theme_id}"]' in doc, f"missing CSS block for theme: {theme_id}"
 
 # Summary renders Key Insight banner + 2x2 briefing-grid + bullet list + XSS escaping.
 assert 'class="briefing-insight"' in doc
@@ -210,6 +215,32 @@ assert brief["scope_warnings"] == ["Scope mode differs: prev=session vs curr=all
 assert any(a["priority"] == "P0" and a["kind"] == "hook_repair" for a in brief["priority_actions"])
 assert any(a["kind"] == "rule_addition" and a["target"] == "AGENTS.md" for a in brief["priority_actions"])
 assert brief["review_escapes"]["real_p1"] == 1
+
+# Repository normalization strips .muse/worktrees subagent UUIDs, sibling -wt/ dirs, encoded -worktrees-, temp, and home dirs.
+assert normalize_repo_name("/Users/allen/personal-repos/eshu/.muse/worktrees/subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770-01a1bce5-3f8a-7441-82b8-685cbaf17a1d") == "eshu"
+assert normalize_repo_name("/Users/allen/personal-repos/eshu-wt/10656-downstream") == "eshu"
+assert normalize_repo_name("/Users/allen/personal-repos/eshu-mcp-wt/86-closed-world") == "eshu-mcp"
+assert normalize_repo_name("-Users-allen-repos-iac-terragrunt-core-infra--worktrees-feat-agentcore-spike-bg-qa") == "iac-terragrunt-core-infra"
+assert normalize_repo_name("-Users-allen-repos-boats-chatgpt-app-worktrees-bg-qa-match-prod-values") == "boats-chatgpt-app"
+assert normalize_repo_name("/private/tmp") == "(scratch workspace)"
+assert normalize_repo_name("/var/folders/22/abc/T/tmp.MqmCnKeE7n") == "(scratch workspace)"
+assert normalize_repo_name("/private/var/folders/22/abc/T/replay-iso-yv3yni9v/work") == "(scratch workspace)"
+assert normalize_repo_name("-Users-allen") == "(home directory)"
+assert normalize_repo_name("/Users/allen") == "(home directory)"
+assert normalize_repo_name("subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770") == "(subagent sandbox)"
+# Negative legs: real repo names with hyphens or numbers stay intact.
+assert normalize_repo_name("/Users/allen/personal-repos/eshu-collector-vulnerability-intelligence") == "eshu-collector-vulnerability-intelligence"
+assert normalize_repo_name("/Users/allen/repos/boats-chatgpt-app") == "boats-chatgpt-app"
+assert normalize_repo_name("/Users/allen/repos/agent-kit") == "agent-kit"
+# Child subagent with bare subagent ID inherits its parent's real repository in repo_stats.
+rs = repo_stats(
+    {
+        "muse__p1": {"id": "p1", "project": "/Users/allen/personal-repos/eshu", "prompts": 2, "tool_calls": 5, "errors": {}},
+        "muse__c1": {"id": "c1", "parent_id": "p1", "project": "subagent-v2-01a1bca5-a0d6-7c41-9515-66cc11384770", "prompts": 0, "tool_calls": 10, "errors": {}},
+    },
+    {"muse__c1"},
+)
+assert len(rs) == 1 and rs[0]["repo"] == "eshu" and rs[0]["total_sessions"] == 2 and rs[0]["main_sessions"] == 1, rs
 
 # Write fixtures for CLI summary tests below.
 json.dump(agg, open(os.path.join(sys.argv[2], "agg.json"), "w"))

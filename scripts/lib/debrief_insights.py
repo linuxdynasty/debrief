@@ -16,16 +16,37 @@ INTERJECTION_LABELS = {
     "clarification": "Clarifying / Giving Context",
 }
 
-_SYNTHETIC_REPOS = frozenset({"(no repo recorded)", "(workflow sandbox)", "(scratch workspace)"})
+_SYNTHETIC_REPOS = frozenset({
+    "(no repo recorded)",
+    "(workflow sandbox)",
+    "(scratch workspace)",
+    "(home directory)",
+    "(subagent sandbox)",
+})
 _REVIEW_DIAGNOSTIC_SKILLS = frozenset({"code-review", "diagnostic-rigor", "resolve-review-threads"}) | {
     canon_skill(x) for x in (os.environ.get("DEBRIEF_REVIEW_SKILLS") or "").split(",") if canon_skill(x)
 }
 _WF_RE = re.compile(r"^wf_[0-9a-f-]+$", re.IGNORECASE)
+_SUBAGENT_ID_RE = re.compile(
+    r"^(?:(?:subagent|agent|session|ses|conv)[-_](?:v\d+[-_])?[0-9a-f]{6,}[0-9a-f-]*|"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+    re.IGNORECASE,
+)
+_HOME_DIR_RE = re.compile(r"^(?:/(?:Users|home)/[^/]+|-(?:Users|home)-[^-]+)$", re.IGNORECASE)
+_TEMP_NAME_RE = re.compile(r"^tmp(?:\.[A-Za-z0-9_-]+)?$", re.IGNORECASE)
 _CLAUDE_PREFIX_RE = re.compile(
     r"^-(?:Users|home|Volumes)-[^-]+-(?:(?:personal-repos|repos|projects|src|code|dev|work|workspace|git|Documents|Desktop)-)?",
     re.IGNORECASE,
 )
-_WT_SUFFIX_RE = re.compile(r"(?:--claude(?:-worktrees-.*)?|-wt-[A-Za-z0-9._-]+)$")
+_SLASH_WT_DIR_RE = re.compile(
+    r"/(?:\.(?:claude|muse|codex|agy|opencode|pi|git|worktrees)|worktrees)(?:/.*)?$",
+    re.IGNORECASE,
+)
+_SLASH_SIBLING_WT_RE = re.compile(r"(?:-wt|-worktrees)/[^/]+.*$", re.IGNORECASE)
+_WT_SUFFIX_RE = re.compile(
+    r"(?:--?(?:claude|muse|codex|agy|opencode|pi)(?:-worktrees-.*)?|--?worktrees-.*|-wt-[A-Za-z0-9._-]+)$",
+    re.IGNORECASE,
+)
 
 
 def _e(val):
@@ -44,27 +65,49 @@ def _fmt_tok(val):
 
 
 def normalize_repo_name(raw):
-    """Collapse raw harness paths and worktree directories into a clean repo name."""
+    """Collapse raw harness paths, worktree folders, temp dirs, and agent IDs into a clean repo name."""
     s = str(raw or "").strip().rstrip("/")
     if not s:
         return "(no repo recorded)"
     low = s.lower()
     if _WF_RE.match(s):
         return "(workflow sandbox)"
-    if "scratch-workspaces" in low or "/tmp/" in low or low.startswith("-private-tmp-") or low.startswith("-tmp-"):
+    if (
+        "scratch-workspaces" in low
+        or low in ("/tmp", "/private/tmp")
+        or "/tmp/" in low
+        or "/var/folders/" in low
+        or low.startswith(("-private-tmp", "-tmp-", "-var-folders-", "-private-var-folders-"))
+    ):
         return "(scratch workspace)"
+    if _HOME_DIR_RE.match(s):
+        return "(home directory)"
     if "/" in s:
-        s = re.sub(r"/\.claude/worktrees/[^/]+.*$", "", s)
-        s = re.sub(r"/\.claude$", "", s)
+        s = _SLASH_WT_DIR_RE.sub("", s)
+        s = _SLASH_SIBLING_WT_RE.sub("", s)
+        if _HOME_DIR_RE.match(s):
+            return "(home directory)"
         base = os.path.basename(s.rstrip("/"))
         base = _WT_SUFFIX_RE.sub("", base).strip("-_")
-        return base or "(no repo recorded)"
+        if not base:
+            return "(no repo recorded)"
+        if _TEMP_NAME_RE.match(base):
+            return "(scratch workspace)"
+        if _SUBAGENT_ID_RE.match(base):
+            return "(subagent sandbox)"
+        return base
     cleaned = _WT_SUFFIX_RE.sub("", s)
     if cleaned.startswith(("-Users-", "-home-", "-Volumes-")):
         cleaned = _CLAUDE_PREFIX_RE.sub("", cleaned)
         cleaned = _WT_SUFFIX_RE.sub("", cleaned)
     cleaned = cleaned.strip("-_/")
-    return cleaned or "(no repo recorded)"
+    if not cleaned:
+        return "(no repo recorded)"
+    if _TEMP_NAME_RE.match(cleaned):
+        return "(scratch workspace)"
+    if _SUBAGENT_ID_RE.match(cleaned):
+        return "(subagent sandbox)"
+    return cleaned
 
 
 def repo_stats(metas, children):
@@ -81,8 +124,15 @@ def repo_stats(metas, children):
         "reasons": Counter(),
         "skills": Counter(),
     })
+    by_id = {str(m.get("id") or ""): m for m in metas.values() if m.get("id")}
     for k, m in metas.items():
         repo = normalize_repo_name(m.get("project") or "")
+        if repo in ("(subagent sandbox)", "(no repo recorded)") and m.get("parent_id"):
+            parent = by_id.get(str(m.get("parent_id")))
+            if parent:
+                parent_repo = normalize_repo_name(parent.get("project") or "")
+                if parent_repo not in _SYNTHETIC_REPOS:
+                    repo = parent_repo
         row = acc[repo]
         is_main = k not in children
         row["total_sessions"] += 1
