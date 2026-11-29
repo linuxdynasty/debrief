@@ -30,11 +30,8 @@ from debrief_hooks import (  # noqa: E402
     _read_hook_events,
     papercut_stats,
 )
-from debrief_changepoints import (  # noqa: E402
-    compute_changepoint_impact,
-    discover_changepoints,
-    latest_changepoint_epoch,
-)
+from debrief_changepoints import compute_changepoint_impact, discover_changepoints, latest_changepoint_epoch  # noqa: E402
+from debrief_hook_health import aggregate_hook_health, tool_error_chart  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
 from debrief_insights import (  # noqa: E402
     build_skill_recommendations,
@@ -42,11 +39,7 @@ from debrief_insights import (  # noqa: E402
     repo_stats,
 )
 from debrief_skill_costs import attribute_skill_costs, gap_stats, load_skill_sizes  # noqa: E402
-from debrief_diff import (  # noqa: E402
-    build_snapshot,
-    diff_snapshots,
-    find_previous_snapshot,
-)
+from debrief_diff import build_snapshot, diff_snapshots, find_previous_snapshot  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compute_radar_profile  # noqa: E402
 from debrief_scope import (  # noqa: E402
@@ -429,6 +422,7 @@ def cmd_aggregate(args):
         "sessions_detail": sess_details,
         "by_harness": dict(by_harness),
         "hooks": hooks_summary,
+        "hook_health": aggregate_hook_health(metas.values()),
         "charts": {
             "what_you_wanted": dict(goal_cats.most_common(8)),
             "top_tools": dict(tools.most_common(8)),
@@ -441,7 +435,7 @@ def cmd_aggregate(args):
             "median_response_gap_s_by_harness": med_gap_by_harness,
             "avg_response_gap_s": avg_gap,
             "hour_counts_utc": {str(h): hours[str(h)] for h in range(24)},
-            "tool_error_categories": dict(err_cats.most_common(8)),
+            "tool_error_categories": tool_error_chart(err_cats),
             "what_helped_most": dict(primary_success.most_common(8)),
             "outcomes": dict(outcomes.most_common(8)),
             "primary_friction_types": dict(friction_types.most_common(8)),

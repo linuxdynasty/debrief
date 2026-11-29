@@ -43,7 +43,7 @@ mkdir -p "${CACHE}/meta" "${CACHE}/facets"
 : >"${EMPTY_LOG}"
 
 # Seed pre-edit (5 days ago) and post-edit (1 day ago) sessions:
-#  - fixed-skill: 8 pre-edit sessions (4 errs/sess, 2 hook-blocked) -> 4 post-edit sessions (0 errs/sess, 0 hook-blocked) => IMPROVED, no MODIFY!
+#  - fixed-skill: 8 pre-edit sessions (4 errs/sess, 2 hook failures) -> 4 post-edit sessions (0 errs/sess, 0 hook failures) => IMPROVED, no MODIFY!
 #  - fresh-skill: 8 pre-edit sessions (4 errs/sess) -> 1 post-edit session (0 errs) => AWAITING DATA, no stale MODIFY!
 #  - still-bad:   6 pre-edit sessions (3 errs/sess) -> 4 post-edit sessions (4 errs/sess) => REGRESSED/UNCHANGED, MODIFY still fires with post-edit note!
 python3 -B - "${CACHE}/meta" "${T_EDIT}" <<'PY'
@@ -63,7 +63,7 @@ def emit(sk, tag, count, ep, errs, hblk):
                 "first_epoch": ep, "last_epoch": ep + 60, "source_mtime": ep + 60,
                 "prompts": 2, "tool_calls": 6,
                 "errors": {"Bash": errs} if errs else {},
-                "error_categories": {"Hook Blocked": hblk} if hblk else {},
+                "hook_health": {"failed": {"skill-nudge.sh": hblk}} if hblk else {},
                 "skill_loads": [sk],
             }, fh)
 
@@ -118,6 +118,7 @@ assert cp["skills"]["fixed-skill"]["verdict"] == "improved", cp["skills"]["fixed
 assert cp["skills"]["fresh-skill"]["verdict"] == "awaiting_data", cp["skills"]["fresh-skill"]
 assert cp["skills"]["still-bad"]["verdict"] in ("regressed", "unchanged"), cp["skills"]["still-bad"]
 assert cp["hooks"]["verdict"] == "improved", cp["hooks"]
+assert cp["hooks"]["pre"]["hook_problems_per_session"] > 0 and cp["hooks"]["post"]["hook_problems_per_session"] == 0, cp["hooks"]
 
 rec_targets_cp = {r["target"]: r for r in acp["skill_recommendations"]}
 assert "fixed-skill" not in rec_targets_cp, f"improved skill should not get stale MODIFY: {rec_targets_cp}"

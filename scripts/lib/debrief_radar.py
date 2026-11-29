@@ -328,7 +328,9 @@ def render_diff_accountability_card(agg):
     pills = []
     labels = {
         "errors_per_session": "Errors/Sess",
-        "hook_blocked": "Hook Blocked",
+        "hook_failed": "Hook Failures",
+        "hook_timed_out": "Hook Timeouts",
+        "hook_retry_loops": "Hook Retry Loops",
         "redirect_per_session": "Redirects/Sess",
         "cache_hit_pct": "Cache Hit %",
         "eval_mean_win_rate": "Eval Win Rate",

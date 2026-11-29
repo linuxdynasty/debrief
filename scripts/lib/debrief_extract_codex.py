@@ -20,6 +20,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
 
 _SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
 _FILE_PATH_RE = re.compile(r"(?:^|[\s'\"(=])(/[A-Za-z0-9._/-]+\.[A-Za-z0-9]{1,8})(?:[\s'\",:;)\]]|$)")
@@ -72,11 +73,7 @@ def discover(roots, since_epoch):
             continue
         for dp, _, fns in os.walk(root):
             for fn in fns:
-                if fn.endswith(".jsonl"):
-                    pass
-                elif fn.endswith(".jsonl.zst") and has_zstd:
-                    pass
-                else:
+                if not (fn.endswith(".jsonl") or (fn.endswith(".jsonl.zst") and has_zstd)):
                     continue
                 p = os.path.join(dp, fn)
                 if not _looks_like_codex(p, fn):
@@ -187,7 +184,10 @@ def _output_is_error(out_txt):
         except ValueError:
             pass
     low = s[:300].lower()
-    return low.startswith("error:") or "permission denied" in low or "blocked by hook" in low
+    return (
+        low.startswith("error:") or "permission denied" in low
+        or is_guard_block_text(s[:400]) or is_hook_failure_text(s[:400])
+    )
 
 
 def _parent_from_meta(pl):
@@ -226,7 +226,8 @@ def extract_session(path, mtime=0.0):
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles, session_models, msg_hours, interjection_reasons = Counter(), Counter(), Counter(), Counter()
     skill_loads, touched_seen = set(), set()
-    skill_first_turn, call_tools = {}, {}
+    skill_first_turn, call_tools, call_turns = {}, {}, {}
+    hooks, call_batch, in_call_batch = HookTracker(), 0, False
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     has_usage_rec = False
     ur_in = ur_out = ur_cr = ur_cw = tc_in = tc_out = tc_cr = tc_cw = 0
@@ -323,6 +324,7 @@ def extract_session(path, mtime=0.0):
                     user_prompts.append(short)
             elif role == "assistant":
                 assistants += 1
+                in_call_batch = False
                 if ep is not None:
                     last_assistant_ep = ep
                 short = truncate_text(txt, 280)
@@ -331,11 +333,15 @@ def extract_session(path, mtime=0.0):
                     if len(assistant_tail) > 3:
                         assistant_tail.pop(0)
         elif rtype == "response_item" and pt in ("function_call", "custom_tool_call"):
+            if not in_call_batch:
+                call_batch += 1
+                in_call_batch = True
             tname = str(pl.get("name") or "unknown")
             tools[tname] += 1
             cid = str(pl.get("call_id") or pl.get("id") or "")
             if cid:
                 call_tools[cid] = tname
+                call_turns[cid] = call_batch
             raw_arg = str(pl.get("arguments") or pl.get("input") or "")
             for m in _SKILL_PATH_RE.finditer(raw_arg):
                 sk = _skill_from_path(m.group(1))
@@ -377,10 +383,14 @@ def extract_session(path, mtime=0.0):
                 if len(subagent_runs) < 10:
                     subagent_runs.append({"role": role_s})
         elif rtype == "response_item" and pt in ("function_call_output", "custom_tool_call_output"):
+            in_call_batch = False
             cid = str(pl.get("call_id") or "")
             tname = call_tools.get(cid, "exec")
             out_txt = _output_text(pl.get("output"))
             if _output_is_error(out_txt):
+                if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=call_turns.get(cid) or assistants or None):
+                    continue
+                hooks.tool_ran()
                 errors[tname] += 1
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
@@ -389,6 +399,11 @@ def extract_session(path, mtime=0.0):
                 error_cats[categorize_error(tname, out_txt)] += 1
                 if len(error_samples) < 8:
                     error_samples.append(f"{tname}: {truncate_text(out_txt, 140)}")
+            else:
+                hooks.tool_ran()
+
+    error_cats.update(hooks.error_categories())
+    error_samples = hooks.samples + error_samples
 
     if not sess_id:
         sess_id = session_id_from_path(path)
@@ -435,7 +450,8 @@ def extract_session(path, mtime=0.0):
         "child_sessions": [],
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
-        "hook_blocks": {},
+        "hook_blocks": dict(hooks.blocked),
+        "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
         "tokens_in": tokens_in,
@@ -468,6 +484,7 @@ def extract_session(path, mtime=0.0):
         "languages": dict(languages.most_common(6)),
         "skill_loads": meta["skill_loads"],
         "error_categories": dict(error_cats),
+        "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
         "subagent_runs": subagent_runs[:8],
         "error_samples": error_samples[:8],
