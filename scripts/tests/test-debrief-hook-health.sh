@@ -2,7 +2,9 @@
 # scripts/tests/test-debrief-hook-health.sh — Verify hook outcomes are split into
 # broken hooks (could not run), slow hooks (timed out), and deliberate guard
 # blocks, and that only broken hooks, slow hooks, and retry loops are reported
-# as friction. A guard that blocks an action once is the hook working.
+# as friction. A guard that blocks an action once is the hook working. (Busy
+# guards do get a separate "Make X fire less" explanation card; that is covered
+# in test-debrief-hook-causes.sh.)
 set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

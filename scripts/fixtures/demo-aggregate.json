@@ -218,9 +218,9 @@
         "title": "Speed up hooks that time out"
       },
       {
-        "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and fix stale links with check-md-links.sh.",
-        "evidence": "12 File Not Found reads and 9 Edit Failed target mismatches.",
-        "title": "Stop blind path guesses and stale edits"
+        "action": "Put schema-migration, api-review in the brief of the subagent roles that do this work, so their first step complies without the guard. Skills loaded earlier in the session are being demanded again. Check what clears them: re-load skills and restate the goal right after compaction (a compaction hook or a standing instruction), and confirm the guard's own record of loaded skills survives the session.",
+        "evidence": "skill-nudge.sh blocked 23 actions. Of those, 61% were subagents that had not loaded the demanded skill when the guard fired, 26% demanded a skill that had already been loaded earlier in the session, 13% were the main agent, which had not loaded the demanded skill when the guard fired. The hook said: \"BLOCKED: <path> is governed by skill(s) not loaded in this context: <skills>\". Most demanded: schema-migration (15), api-review (8). 4 blocks came within 15 tool calls of a compaction. Triggered by: Edit (16), Write (7).",
+        "title": "Make skill-nudge.sh fire less"
       }
     ],
     "for_you": [
@@ -438,6 +438,10 @@
   },
   "facet_summaries": [],
   "hook_health": {
+    "compaction": {
+      "compactions": 9,
+      "failing_hooks": []
+    },
     "hooks": [
       {
         "blocked": 0,
@@ -467,7 +471,51 @@
         "sessions": 11,
         "timed_out": 0,
         "top_reason": null,
-        "verdict": "friction"
+        "verdict": "friction",
+        "why": {
+          "causes": [
+            {
+              "cause": "subagent_without_skill",
+              "count": 14,
+              "share": 0.61
+            },
+            {
+              "cause": "context_lost",
+              "count": 6,
+              "share": 0.26
+            },
+            {
+              "cause": "skill_not_triggered",
+              "count": 3,
+              "share": 0.13
+            }
+          ],
+          "demand_state": {
+            "never_loaded": 17,
+            "reload": 6
+          },
+          "demands": {
+            "api-review": 8,
+            "schema-migration": 15
+          },
+          "explained": 23,
+          "phase": {
+            "cold_start": 7,
+            "mid_session": 12,
+            "post_compaction": 4
+          },
+          "reason": {
+            "BLOCKED: <path> is governed by skill(s) not loaded in this context: <skills>": 23
+          },
+          "trigger": {
+            "Edit": 16,
+            "Write": 7
+          },
+          "where": {
+            "main": 9,
+            "subagent": 14
+          }
+        }
       },
       {
         "blocked": 0,

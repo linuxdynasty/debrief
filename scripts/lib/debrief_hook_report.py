@@ -7,6 +7,7 @@ both modules under the 500-line limit.
 import html
 
 from debrief_common import safe_int
+from debrief_hook_causes import POST_COMPACT_CALLS
 from debrief_hook_health import BROKEN_MIN, REASON_LABELS, RETRY_LOOP_MIN, SLOW_MIN
 
 
@@ -105,17 +106,144 @@ def build_hook_coaching_cards(hooks):
 
 
 def hook_coaching_cards(agg):
-    """Coaching cards for hooks that are actually causing friction.
+    """Coaching cards for hooks.
 
-    Guard blocks alone never produce a card: a hook that stops a bad action is
-    doing its job. Cards fire for broken hooks, retry loops, and slow hooks, and
-    each names the hooks involved. Prefers pre-computed untruncated cards from
-    ``aggregate_hook_health`` so hooks past ``MAX_HOOK_ROWS`` are never dropped.
+    Friction cards fire only for broken hooks, retry loops, and slow hooks, and
+    each names the hooks involved; a guard that blocks an action is doing its
+    job and is never reported as friction. Guard blocks alone do produce one
+    explanatory card, "Make X fire less", for the busiest guard with
+    ``MIN_EXPLAIN_BLOCKS`` or more explained blocks: it says why the guard
+    fired and what upstream change would reduce it. Prefers the cards and
+    explanations pre-computed by ``aggregate_hook_health`` from the untruncated
+    rows, so hooks past ``MAX_HOOK_ROWS`` are never dropped.
     """
     hh = agg.get("hook_health") if isinstance(agg.get("hook_health"), dict) else {}
     if isinstance(hh.get("coaching_cards"), list):
-        return list(hh["coaching_cards"])
-    return build_hook_coaching_cards(hh.get("hooks") or [])
+        cards = list(hh["coaching_cards"])
+    else:
+        cards = build_hook_coaching_cards(hh.get("hooks") or [])
+    explained = hook_explanations(hh)
+    if explained:
+        top = max(explained, key=lambda x: x["blocks"])
+        cards.append({
+            "title": f"Make {top['hook']} fire less",
+            "evidence": top["because"],
+            "action": " ".join(top["suggestions"][:2]),
+        })
+    return cards
+
+
+MIN_EXPLAIN_BLOCKS = 10
+CAUSE_MIN_SHARE = 0.2
+_CAUSE_PHRASES = {
+    "subagent_without_skill": "{p}% were subagents that had not loaded the demanded skill when the guard fired",
+    "skill_not_triggered": "{p}% were the main agent, which had not loaded the demanded skill when the guard fired",
+    "context_lost": "{p}% demanded a skill that had already been loaded earlier in the session",
+    "skill_demanded": "{p}% demanded a skill, and this harness does not record whether it had been loaded",
+    "subagent_cold_start": "{p}% were a subagent's first steps",
+    "post_compaction": "{p}% came soon after a compaction",
+    "main_cold_start": "{p}% were in the first steps of a main session",
+    "subagent_mid_session": "{p}% were later in a subagent's run",
+    "mid_session": "{p}% were mid-session in the main agent",
+}
+
+
+def _skill_list(demands, limit=3):
+    names = list(demands)[:limit]
+    return ", ".join(names) if names else "what the guard demands"
+
+
+def hook_explanations(hook_health, rows=None):
+    """Explain why each busy guard fired and what upstream change would make it fire less.
+
+    Args:
+        hook_health: The aggregate's ``hook_health`` section.
+        rows: Full per-hook rows to explain. When omitted, pre-computed
+            ``explanations`` are returned if present, else the (possibly
+            truncated) ``hooks`` rows are explained.
+
+    Returns:
+        A list of ``{"hook", "blocks", "because", "suggestions"}`` for guards
+        with at least ``MIN_EXPLAIN_BLOCKS`` explained blocks, busiest first.
+        ``because`` states where the blocks happened, what the hook said, what
+        it demanded, and what triggered it; ``suggestions`` are tied to those
+        causes.
+    """
+    # Prefer explanations pre-computed from the untruncated rows.
+    if rows is None and isinstance(hook_health.get("explanations"), list):
+        return list(hook_health["explanations"])
+    failing_compact = ((hook_health.get("compaction") or {}).get("failing_hooks")) or []
+    out = []
+    for r in (rows if rows is not None else hook_health.get("hooks") or []):
+        why = r.get("why")
+        if not isinstance(why, dict) or safe_int(why.get("explained"), 0) < MIN_EXPLAIN_BLOCKS:
+            continue
+        total = why["explained"]
+        shares = {c["cause"]: c["share"] for c in why.get("causes") or []}
+        parts = [
+            _CAUSE_PHRASES[c["cause"]].format(p=round(c["share"] * 100))
+            for c in (why.get("causes") or []) if c["cause"] in _CAUSE_PHRASES and c["share"] >= 0.05
+        ]
+        # State the hook's full block count; shares below are of the blocks that carry context.
+        blocked = max(safe_int(r.get("blocked"), 0), total)
+        because = f"{r['hook']} blocked {blocked:,} actions" + (f" (context recorded for {total:,})" if total < blocked else "") + "."
+        if parts:
+            because += " Of those, " + ", ".join(parts) + "."
+        reason = next(iter(why.get("reason") or {}), "")
+        if reason:
+            because += f' The hook said: "{reason}".'
+        demands = why.get("demands") or {}
+        if demands:
+            because += " Most demanded: " + ", ".join(f"{k} ({v:,})" for k, v in list(demands.items())[:3]) + "."
+        near_compact = safe_int((why.get("phase") or {}).get("post_compaction"), 0)
+        if near_compact:
+            because += f" {near_compact:,} block{'' if near_compact == 1 else 's'} came within {POST_COMPACT_CALLS} tool calls of a compaction."
+        trig = why.get("trigger") or {}
+        top_trig, top_n = next(iter(trig.items()), ("", 0))
+        trig_total = sum(trig.values()) or 1
+        dominant_cmd = bool(top_trig) and " " in top_trig and top_n / trig_total >= 0.5
+        if dominant_cmd:
+            because += f" {round(100 * top_n / trig_total)}% of blocks were triggered by `{top_trig}`."
+        elif trig:
+            because += " Triggered by: " + ", ".join(f"{k} ({v:,})" for k, v in list(trig.items())[:3]) + "."
+
+        sug = []
+        skills = _skill_list(demands)
+        if shares.get("subagent_without_skill", 0) >= CAUSE_MIN_SHARE:
+            sug.append(
+                f"Put {skills} in the brief of the subagent roles that do this work, so their first step complies"
+                " without the guard."
+            )
+        if shares.get("context_lost", 0) + shares.get("post_compaction", 0) >= CAUSE_MIN_SHARE:
+            note = (
+                "Skills loaded earlier in the session are being demanded again. Check what clears them: re-load"
+                " skills and restate the goal right after compaction (a compaction hook or a standing instruction),"
+                " and confirm the guard's own record of loaded skills survives the session."
+            )
+            if failing_compact:
+                note += f" The compaction hook {', '.join(failing_compact[:3])} is failing to run, which is the likely reason this is not happening."
+            sug.append(note)
+        if shares.get("skill_not_triggered", 0) >= CAUSE_MIN_SHARE:
+            sug.append(
+                f"{skills} did not load on their own in the main agent. Tighten the skill descriptions so they trigger"
+                " when this work starts, or point to them from AGENTS.md or a session-start hook."
+            )
+        if shares.get("skill_demanded", 0) >= CAUSE_MIN_SHARE:
+            sug.append(
+                f"Make sure {skills} load before this work starts: role or subagent briefs, AGENTS.md, or a"
+                " session-start hook."
+            )
+        if top_trig and " " in top_trig and top_n / trig_total >= 0.25:
+            sug.append(
+                f"`{top_trig}` appears to have triggered {round(100 * top_n / trig_total)}% of blocks. That is inferred"
+                " from the hook's message, so verify it in a few sessions; if the hook's matcher is not meant to"
+                " cover that command, narrow the matcher."
+            )
+        if not sug:
+            sug.append("No single cause dominates. Read the sessions with the most blocks before changing the hook or the briefs.")
+        out.append({"hook": r["hook"], "blocks": blocked, "because": because, "suggestions": sug})
+    out.sort(key=lambda x: -x["blocks"])
+    return out
 
 
 _VERDICT_STYLE = {
@@ -153,6 +281,18 @@ def render_hook_health_card(agg):
         )
     summ = "".join(f"<li>{e(line)}</li>" for line in (hh.get("summary") or []))
     summ_html = f'<ul style="margin:0 0 var(--s3)">{summ}</ul>' if summ else ""
+    why_html = "".join(
+        f"<p><strong>{e(x['hook'])}</strong>: {e(x['because'][len(x['hook']) + 1:])}</p>"
+        f"<ul>{''.join(f'<li>{e(sg)}</li>' for sg in x['suggestions'])}</ul>"
+        for x in hook_explanations(hh)
+    )
+    if why_html:
+        why_html = (
+            '<div class="chart-title" style="margin-top:var(--s3)">Why the guards fired</div>'
+            '<div style="color:var(--muted);margin:0 0 var(--s3)">'
+            "Each block is evidence of a gap upstream. Fix the cause and the hook fires less."
+            f"</div>{why_html}"
+        )
     more = safe_int(hh.get("hooks_total"), 0) - len(hooks)
     foot = f'<p class="chart-foot">Showing {len(hooks)} of {len(hooks) + more} hooks, worst first.</p>' if more > 0 else ""
     return (
@@ -168,5 +308,5 @@ def render_hook_health_card(agg):
         '<table class="skill-table" style="width:100%">'
         "<thead><tr><th>Hook</th><th>Verdict</th><th>Failed to Run</th><th>Timed Out</th>"
         "<th>Guard Blocks</th><th>Retry Loops</th><th>Sessions</th><th>Last Seen</th></tr></thead>"
-        f'<tbody>{"".join(rows)}</tbody></table>{foot}</div>'
+        f'<tbody>{"".join(rows)}</tbody></table>{foot}{why_html}</div>'
     )

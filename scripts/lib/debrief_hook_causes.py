@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Why a guard hook fired: the context around each block.
+
+Hooks usually exist to cover a gap in the harness: a skill that was not
+loaded, context lost at compaction, a subagent started without what it needs.
+Every block is evidence of one of those gaps. This module records, per block:
+
+* **phase** — in the session's first tool calls (``cold_start``), soon after a
+  compaction (``post_compaction``), or later (``mid_session``);
+* **reason** — the hook's own message with paths and skill names removed;
+* **demands** — skills the message asked for, and whether each had already
+  been loaded earlier in the session (``reload``) or never (``never_loaded``);
+* **trigger** — the tool, or for shell commands the command family
+  (``git merge-base``), that the hook stopped;
+* **kind** — the block's cause: the demanded skill had not been loaded in the
+  session when the guard fired (``never_loaded``; the session may load it
+  afterwards, which is the guard working), was loaded and then lost (``context_lost``), was
+  demanded on a harness that does not report loads (``skill_demanded``), or,
+  for guards that demand no skill, the phase.
+
+Aggregation adds whether the session was a subagent, so the report can say
+"67% were a subagent's first steps" and point at the upstream fix.
+"""
+import re
+from collections import Counter, defaultdict
+
+from debrief_common import canon_skill, safe_int
+
+COLD_START_CALLS = 10
+POST_COMPACT_CALLS = 15
+MAX_KEYS = 12
+REASON_MAX = 140
+CAUSE_KINDS = ("phase", "kind", "trigger", "reason", "demands", "demand_state")
+
+GUARD_ERROR_RE = re.compile(r"^\s*([A-Za-z]+(?::[\w.-]+)?) hook (?:blocking )?error:\s*(?:\[([^\]]*)\])?")
+_PATH_RE = re.compile(r"(?:(?<=\s)|^)(?:~|\.{1,2})?/[^\s'\"`,;)]+")
+_SKILL_LIST_RE = re.compile(r"(skill(?:\(s\)|s)?\b[^:]{0,60}:\s*)(\S.*)$", re.IGNORECASE)
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]+$")
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SUBCOMMAND_RE = re.compile(r"^[a-z][a-z0-9:_-]*$")
+_WRAPPERS = {"rtk", "proxy", "command", "env", "time", "sudo", "nohup", "exec"}
+_MULTI = {"git", "gh", "go", "npm", "pnpm", "yarn", "kubectl", "docker", "make", "cargo", "terraform", "helm", "aws", "uv", "pip"}
+_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "-n", "--namespace", "--context", "--profile", "--region"}
+
+
+def parse_block_message(text):
+    """Reduce a hook's block message to a reusable reason and the skills it demands.
+
+    Args:
+        text: The hook's block message, optionally with Claude's
+            ``<Event> hook error: [command]:`` prefix.
+
+    Returns:
+        ``(reason, demands)``. ``reason`` is the first paragraph (at most two
+        lines) with paths replaced by ``<path>`` and a skill list replaced by
+        ``<skills>``, so the same guard condition always yields the same text.
+        ``demands`` is the raw skill names the message listed.
+    """
+    s = str(text or "")
+    m = GUARD_ERROR_RE.match(s)
+    if m:
+        s = s[m.end():]
+    s = re.sub(r"^[^\w\[(<]+", "", s)
+    lines = []
+    for line in s.split("\n"):
+        line = line.strip()
+        if not line:
+            if lines:
+                break
+            continue
+        lines.append(line)
+        if len(lines) == 2:
+            break
+    demands = []
+    for i, line in enumerate(lines):
+        sm = _SKILL_LIST_RE.search(line)
+        if not sm:
+            continue
+        toks = [t for t in re.split(r"[,\s]+", sm.group(2).strip()) if t]
+        # A skill list is short and name-shaped; prose after a colon is not.
+        if toks and len(toks) <= 8 and all(_NAME_RE.match(t) for t in toks) and (len(toks) == 1 or any("-" in t for t in toks)):
+            demands = toks
+            lines[i] = line[:sm.start(2)] + "<skills>"
+    reason = _PATH_RE.sub("<path>", " ".join(lines))
+    return re.sub(r"\s+", " ", reason).strip()[:REASON_MAX], demands
+
+
+def command_family(command):
+    """Return a content-light name for a shell command: ``git merge-base``, ``go test``, ``python3``."""
+    line = next((ln for ln in str(command or "").split("\n") if ln.strip()), "")
+    toks = line.split()
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "cd":
+            while i < len(toks) and toks[i] not in ("&&", ";") and not toks[i].endswith(";"):
+                i += 1
+            i += 1
+        elif _ASSIGN_RE.match(t) or t in _WRAPPERS:
+            i += 1
+        else:
+            break
+    if i >= len(toks):
+        return ""
+    base = toks[i].strip("\"'").rsplit("/", 1)[-1]
+    if base in _MULTI:
+        j = i + 1
+        while j < len(toks) and toks[j].startswith("-"):
+            j += 2 if toks[j] in _VALUE_FLAGS else 1
+        if j < len(toks) and _SUBCOMMAND_RE.match(toks[j]):
+            return f"{base} {toks[j]}"
+    return base[:30]
+
+
+def command_families(command, limit=12):
+    """Return the family of every command in a shell line, in order, heredoc bodies excluded."""
+    out = []
+    for seg in re.split(r"&&|\|\||[;|\n]", str(command or "").split("<<", 1)[0]):
+        fam = command_family(seg)
+        if fam and fam not in out:
+            out.append(fam)
+    return out[:limit]
+
+
+def pick_trigger(trigger, reason):
+    """Choose the command a block is about.
+
+    A shell line runs several commands and the transcript does not say which one
+    the hook objected to. Prefer the one whose subcommand shares a word with the
+    hook's own message (``git merge-base`` for "Cannot commit/merge ..."); fall
+    back to the first command.
+    """
+    if not isinstance(trigger, (list, tuple)):
+        return str(trigger or "")
+    words = set(re.findall(r"[a-z]{4,}", str(reason or "").lower()))
+    for fam in trigger:
+        if " " in fam and fam.split()[-1].split("-")[0] in words:
+            return fam
+    return trigger[0] if trigger else ""
+
+
+def record_cause(tracker, hook, text="", trigger=""):
+    """Record the context of one guard block on a ``HookTracker``."""
+    c = tracker.causes[hook]
+    if tracker.compactions and tracker.since_compact <= POST_COMPACT_CALLS:
+        phase = "post_compaction"
+    elif tracker.tool_calls <= COLD_START_CALLS:
+        phase = "cold_start"
+    else:
+        phase = "mid_session"
+    c["phase"][phase] += 1
+    reason, demands = parse_block_message(text)
+    trig = pick_trigger(trigger, reason)
+    if trig:
+        c["trigger"][trig[:40]] += 1
+    if reason:
+        c["reason"][reason] += 1
+    never = 0
+    for raw in demands:
+        sk = canon_skill(raw) or raw
+        c["demands"][sk] += 1
+        if not tracker.tracks_skill_loads:
+            # This harness does not report confirmed loads: do not guess never-loaded vs. lost.
+            c["demand_state"]["unknown"] += 1
+            continue
+        # Confirmed loaded earlier this session but demanded again: it dropped out of context.
+        lost = sk in tracker.loaded_skills
+        never += 0 if lost else 1
+        c["demand_state"]["reload" if lost else "never_loaded"] += 1
+    # What the guard demanded says more than how far into the session the block came.
+    if not demands:
+        kind = phase
+    elif not tracker.tracks_skill_loads:
+        kind = "skill_demanded"
+    else:
+        kind = "never_loaded" if never else "context_lost"
+    c["kind"][kind] += 1
+
+
+def causes_to_meta(causes):
+    """Serialise a tracker's causes, keeping the top keys of each counter."""
+    return {h: {k: dict(c[k].most_common(MAX_KEYS)) for k in CAUSE_KINDS if c.get(k)} for h, c in causes.items()}
+
+
+def _ordered(counter, limit=MAX_KEYS):
+    return dict(sorted(counter.items(), key=lambda kv: (-kv[1], kv[0]))[:limit])
+
+
+def aggregate_causes(metas, aliases):
+    """Roll block context up per hook.
+
+    Args:
+        metas: Session meta dicts.
+        aliases: Hook id -> readable name map from ``aggregate_hook_health``.
+
+    Returns:
+        ``(why_by_hook, compaction_hooks, compactions)``: an explanation dict per
+        hook name, the names of hooks that run on compaction events, and the
+        number of compactions seen.
+    """
+    acc = defaultdict(lambda: defaultdict(Counter))
+    explained = Counter()
+    compaction_hooks = set()
+    compactions = 0
+    for m in metas:
+        hh = m.get("hook_health") if isinstance(m.get("hook_health"), dict) else {}
+        compactions += safe_int(hh.get("compactions"), 0)
+        for hook, evs in (hh.get("events") or {}).items():
+            if any("compact" in str(e).lower() for e in (evs or {})):
+                compaction_hooks.add(aliases.get(hook, hook))
+        where = "subagent" if m.get("parent_session") else "main"
+        for hook, c in (hh.get("causes") or {}).items():
+            name = aliases.get(hook, hook)
+            a = acc[name]
+            for kind in CAUSE_KINDS:
+                for key, n in ((c or {}).get(kind) or {}).items():
+                    a[kind][key] += safe_int(n, 0)
+            kinds = (c or {}).get("kind") or (c or {}).get("phase") or {}
+            for kind, n in kinds.items():
+                n = safe_int(n, 0)
+                explained[name] += n
+                a["where"][where] += n
+                if kind == "never_loaded":
+                    cause = "subagent_without_skill" if where == "subagent" else "skill_not_triggered"
+                elif kind in ("context_lost", "post_compaction", "skill_demanded"):
+                    cause = kind
+                elif kind == "cold_start":
+                    cause = "subagent_cold_start" if where == "subagent" else "main_cold_start"
+                else:
+                    cause = "subagent_mid_session" if where == "subagent" else "mid_session"
+                a["cause"][cause] += n
+    why = {}
+    for name, a in acc.items():
+        total = explained[name]
+        if not total:
+            continue
+        why[name] = {
+            "explained": total,
+            "where": _ordered(a["where"]),
+            "phase": _ordered(a["phase"]),
+            "causes": [
+                {"cause": k, "count": n, "share": round(n / total, 2)}
+                for k, n in sorted(a["cause"].items(), key=lambda kv: (-kv[1], kv[0]))
+            ],
+            "demands": _ordered(a["demands"], 6),
+            "demand_state": _ordered(a["demand_state"]),
+            "trigger": _ordered(a["trigger"], 6),
+            "reason": _ordered(a["reason"], 3),
+        }
+    return why, compaction_hooks, compactions
