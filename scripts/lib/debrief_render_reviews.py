@@ -38,11 +38,11 @@ def render_review_escapes_card(agg):
     joined = safe_int(rev.get("joined_prs"), 0)
 
     tiles = [
-        (f"{esc_pct}", f"Real Escape Rate ({prs_esc}/{prs_rev} PRs)"),
-        (f"{real_p1} P1 / {real_p2} P2", "Real Escaped Findings"),
-        (f"{timing_p1}", "CI-Timing / Sandbox Noise P1s"),
-        (f"{rep_pct}", f"Repeat-P1 Rate ({rep_prs}/{multi} multi-round)"),
-        (f"{unans_pct}", f"Unanswered Threads ({unans}/{th_tot}; {unres_m} open at merge)"),
+        (f"{esc_pct}", f"PRs With Missed Bugs ({prs_esc}/{prs_rev})"),
+        (f"{real_p1} P1 / {real_p2} P2", "Bugs Caught After Push"),
+        (f"{timing_p1}", "CI-Timing False Alarms"),
+        (f"{rep_pct}", f"Repeat-Blocker Rate ({rep_prs}/{multi} multi-round)"),
+        (f"{unans_pct}", f"Unanswered Comments ({unans}/{th_tot}; {unres_m} open at merge)"),
     ]
     tiles_html = "".join(
         f'<div class="stat"><div class="stat-value">{_e(v)}</div><div class="stat-label">{_e(lbl)}</div></div>'
@@ -66,10 +66,10 @@ def render_review_escapes_card(agg):
     cat_tbl = ""
     if cat_rows:
         cat_tbl = (
-            '<table><thead><tr><th>Escaped Defect Class</th>'
-            '<th class="num">P0/P1</th><th class="num">P2</th><th class="num">Repeats</th>'
+            '<div class="table-scroll"><table><thead><tr><th>Missed Bug Category</th>'
+            '<th class="num">Blocker (P0/P1)</th><th class="num">Minor (P2)</th><th class="num">Repeats</th>'
             '<th>PRs</th><th>Suggested Skill / Hook Fix</th></tr></thead>'
-            f'<tbody>{"".join(cat_rows)}</tbody></table>'
+            f'<tbody>{"".join(cat_rows)}</tbody></table></div>'
         )
 
     sk_rows = []

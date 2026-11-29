@@ -321,13 +321,13 @@ def render_changepoint_card(agg):
         # "prob/s" = hook failures + timeouts + retry loops per session; guard blocks are not counted.
         pre_blk = hooks["pre"].get("hook_problems_per_session")
         post_blk = hooks["post"].get("hook_problems_per_session")
-        pre_s = f'{hooks["pre"]["sessions"]} sess, {pre_blk} prob/s' if pre_blk is not None else f'{hooks["pre"]["sessions"]} sess'
-        post_s = f'{hooks["post"]["sessions"]} sess, {post_blk} prob/s' if post_blk is not None else f'{hooks["post"]["sessions"]} sess (none yet)'
+        pre_s = f'{hooks["pre"]["sessions"]:,} sessions · {pre_blk} hook issues/sess' if pre_blk is not None else f'{hooks["pre"]["sessions"]:,} sessions'
+        post_s = f'{hooks["post"]["sessions"]:,} sessions · {post_blk} hook issues/sess' if post_blk is not None else f'{hooks["post"]["sessions"]:,} sessions (none yet)'
         rows.append(
             f'<tr><td><strong>hooks/</strong></td>'
             f'<td><code>{_e(sha)}</code> ({_e(dt)})</td>'
-            f'<td style="font-family:monospace;">{pre_s}</td>'
-            f'<td style="font-family:monospace;">{post_s}</td>'
+            f'<td class="mono">{_e(pre_s)}</td>'
+            f'<td class="mono">{_e(post_s)}</td>'
             f'<td><span class="verdict" style="color:{fg}">{_e(lbl)}</span></td></tr>'
         )
     for sk, info in sorted(skills.items()):
@@ -335,22 +335,22 @@ def render_changepoint_card(agg):
         sha = info.get("edited_sha") or "mtime"
         dt = str(info.get("edited_at") or "")[:10]
         pr, po = info["pre"], info["post"]
-        pre_s = f"{pr['loads']} loads, {pr['errors_per_session']} err/s, {pr['redirects_per_session']} red/s"
-        post_s = f"{po['loads']} loads" + (f", {po['errors_per_session']} err/s, {po['redirects_per_session']} red/s" if po["loads"] else " (none yet)")
+        pre_s = f"{pr['loads']:,} loads · {pr['errors_per_session']} errors/sess · {pr['redirects_per_session']} redirects/sess"
+        post_s = f"{po['loads']:,} loads" + (f" · {po['errors_per_session']} errors/sess · {po['redirects_per_session']} redirects/sess" if po["loads"] else " (none yet)")
         rows.append(
             f'<tr><td><strong>{_e(sk)}</strong></td>'
             f'<td><code>{_e(sha)}</code> ({_e(dt)})</td>'
-            f'<td style="font-family:monospace;">{_e(pre_s)}</td>'
-            f'<td style="font-family:monospace;">{_e(post_s)}</td>'
+            f'<td class="mono">{_e(pre_s)}</td>'
+            f'<td class="mono">{_e(post_s)}</td>'
             f'<td><span class="verdict" style="color:{fg}">{_e(lbl)}</span></td></tr>'
         )
     return (
         '<div class="chart-card" id="section-changepoints">'
         '<div class="chart-title">Post-Edit Impact (Since Last Skill &amp; Hook Change)</div>'
-        '<div style="color:var(--muted);margin:0 0 var(--s3)">'
-        'Recommendations evaluate post-edit sessions only so pre-fix history does not trigger stale MODIFY nags.'
+        '<div class="card-hint">'
+        'Compares sessions before and after each skill or hook edit so already-fixed issues do not keep triggering warnings.'
         '</div>'
-        '<table class="skill-table" style="width:100%">'
-        '<thead><tr><th>Skill / Surface</th><th>Last Edit</th><th>Pre-Edit</th><th>Post-Edit</th><th>Verdict</th></tr></thead>'
-        f'<tbody>{"".join(rows)}</tbody></table></div>'
+        '<div class="table-scroll"><table class="skill-table">'
+        '<thead><tr><th>Skill / Surface</th><th>Last Edit</th><th>Before Edit</th><th>After Edit</th><th>Verdict</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div></div>'
     )

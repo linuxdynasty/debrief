@@ -461,7 +461,7 @@ def cmd_aggregate(args):
             "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
             *agy_hook_caveats(hooks_summary["agy"]),
             "Codex and OpenCode hook nudge telemetry when their skill hooks or v2 bridge are not installed (transcript sessions and SKILL.md / skill tool loads ARE mined).",
-            "Correlation is never causation: facet outcomes and satisfaction are model-estimated from bounded session digests.",
+            "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],
     }
     agg["coaching_playbook"] = build_coaching_playbook(agg, sess_health)

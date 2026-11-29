@@ -278,39 +278,59 @@ def render_hook_health_card(agg):
         rows.append(
             f"<tr><td><strong>{e(r.get('hook'))}</strong></td>"
             f'<td><span class="verdict" style="color:{fg}">{e(lbl)}</span></td>'
-            f"<td>{failed}</td><td>{safe_int(r.get('timed_out'), 0):,}</td>"
-            f"<td>{safe_int(r.get('blocked'), 0):,}</td><td>{safe_int(r.get('retry_loops'), 0):,}</td>"
-            f"<td>{safe_int(r.get('sessions'), 0):,}</td>"
-            f"<td>{e(r.get('last_seen') or '—')}{' (ongoing)' if r.get('ongoing') else ''}</td></tr>"
+            f"<td>{failed}</td><td class=\"num\">{safe_int(r.get('timed_out'), 0):,}</td>"
+            f'<td class="num">{safe_int(r.get("blocked"), 0):,}</td><td class="num">{safe_int(r.get("retry_loops"), 0):,}</td>'
+            f'<td class="num">{safe_int(r.get("sessions"), 0):,}</td>'
+            f'<td class="date">{e(r.get("last_seen") or "—")}{" (ongoing)" if r.get("ongoing") else ""}</td></tr>'
         )
     summ = "".join(f"<li>{e(line)}</li>" for line in (hh.get("summary") or []))
-    summ_html = f'<ul style="margin:0 0 var(--s3)">{summ}</ul>' if summ else ""
-    why_html = "".join(
-        f"<p><strong>{e(x['hook'])}</strong>: {e(x['because'].removeprefix(x['hook'] + ' '))}</p>"
-        f"<ul>{''.join(f'<li>{e(sg)}</li>' for sg in x['suggestions'])}</ul>"
-        for x in hook_explanations(hh)
-    )
-    if why_html:
+    summ_html = f'<ul class="hook-summary-list">{summ}</ul>' if summ else ""
+
+    def _guard_card(x):
+        desc = x["because"].removeprefix(x["hook"] + " ")
+        sugs = "".join(f"<li>{e(sg)}</li>" for sg in x["suggestions"])
+        return (
+            '<div class="guard-why">'
+            f'<div class="guard-why-head"><strong>{e(x["hook"])}</strong>'
+            f'<span class="guard-why-blocks">{safe_int(x.get("blocks"), 0):,} blocks</span></div>'
+            f'<p class="guard-why-desc">{e(desc)}</p>'
+            f'<ul class="guard-why-sugs">{sugs}</ul></div>'
+        )
+
+    explained = hook_explanations(hh)
+    why_html = ""
+    if explained:
+        top_cards = "".join(_guard_card(x) for x in explained[:3])
+        extra = explained[3:]
+        extra_html = ""
+        if extra:
+            extra_blocks = sum(safe_int(x.get("blocks"), 0) for x in extra)
+            extra_cards = "".join(_guard_card(x) for x in extra)
+            extra_html = (
+                '<details class="more-guards">'
+                f'<summary>Show {len(extra)} more guard{"" if len(extra) == 1 else "s"} ({extra_blocks:,} blocks)</summary>'
+                f'<div class="guard-why-list">{extra_cards}</div></details>'
+            )
         why_html = (
-            '<div class="chart-title" style="margin-top:var(--s3)">Why the guards fired</div>'
-            '<div style="color:var(--muted);margin:0 0 var(--s3)">'
+            '<div class="chart-title guard-why-heading">Why the guards fired</div>'
+            '<div class="card-hint">'
             "Each block is evidence of a gap upstream. Fix the cause and the hook fires less."
-            f"</div>{why_html}"
+            f'</div><div class="guard-why-list">{top_cards}</div>{extra_html}'
         )
     more = safe_int(hh.get("hooks_total"), 0) - len(hooks)
     foot = f'<p class="chart-foot">Showing {len(hooks)} of {len(hooks) + more} hooks, worst first.</p>' if more > 0 else ""
     return (
         '<div class="chart-card" id="section-hook-health">'
         '<div class="chart-title">Hook Health</div>'
-        '<div style="color:var(--muted);margin:0 0 var(--s3)">'
+        '<div class="card-hint">'
         "A block is a guard doing its job and is not counted as an error. "
         f"<strong>Broken</strong>: failed to run {BROKEN_MIN}+ times. "
         f"<strong>Friction</strong>: the same guard blocked {RETRY_LOOP_MIN}+ times in a row (a retry loop). "
         f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops."
         "</div>"
         f"{summ_html}"
-        '<table class="skill-table" style="width:100%">'
-        "<thead><tr><th>Hook</th><th>Verdict</th><th>Failed to Run</th><th>Timed Out</th>"
-        "<th>Guard Blocks</th><th>Retry Loops</th><th>Sessions</th><th>Last Seen</th></tr></thead>"
-        f'<tbody>{"".join(rows)}</tbody></table>{foot}{why_html}</div>'
+        '<div class="table-scroll"><table class="skill-table">'
+        '<thead><tr><th>Hook</th><th>Verdict</th><th>Failed to Run</th><th class="num">Timed Out</th>'
+        '<th class="num">Guard Blocks</th><th class="num">Retry Loops</th><th class="num">Sessions</th><th class="date">Last Seen</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>{foot}{why_html}</div>'
     )

@@ -12,7 +12,7 @@ def _e(val):
 
 
 def _fmt_tokens(val):
-    """Compact token figure: millions (1.2M), thousands (12.5k), or plain ints."""
+    """Compact token figure: billions (1.2B), millions (1.2M), thousands (12.5k), or plain ints."""
     if isinstance(val, bool) or val is None:
         return "—"
     try:
@@ -21,6 +21,8 @@ def _fmt_tokens(val):
         return "—"
     if not math.isfinite(num):
         return "—"
+    if num >= 1_000_000_000:
+        return f"{num / 1_000_000_000.0:.1f}B"
     if num >= 1_000_000:
         return f"{num / 1_000_000.0:.1f}M"
     if num >= 1000:
@@ -160,8 +162,8 @@ def render_harness_skill_section(agg):
         info = info if isinstance(info, dict) else {}
         h_rows.append(
             f'<tr><td><code>{_e(h)}</code></td>'
-            f'<td class="num">{safe_int(info.get("top_sessions"), 0)} / {safe_int(info.get("sessions"), 0)}</td>'
-            f'<td class="num">{safe_int(info.get("facets"), 0)}</td>'
+            f'<td class="num">{safe_int(info.get("top_sessions"), 0):,} / {safe_int(info.get("sessions"), 0):,}</td>'
+            f'<td class="num">{safe_int(info.get("facets"), 0):,}</td>'
             f'<td class="num">{safe_int(info.get("prompts"), 0):,}</td>'
             f'<td class="num">{safe_int(info.get("tool_calls"), 0):,}</td>'
             f'<td class="num">{safe_int(info.get("errors"), 0):,}</td>'
@@ -224,7 +226,7 @@ def render_harness_skill_section(agg):
         '<div class="table-scroll"><table><thead><tr>'
         '<th>Harness</th>'
         '<th class="num" title="Main user chats / total chats including subagents">Sessions (Main / Total)</th>'
-        '<th class="num" title="Sessions classified by semantic facets">Sessions Analyzed</th>'
+        '<th class="num" title="Sessions reviewed for goal, outcome, and friction">Sessions Reviewed</th>'
         '<th class="num" title="User prompts sent">User Prompts</th>'
         '<th class="num" title="Tool invocations executed">Tool Calls</th>'
         '<th class="num" title="Tool calls that returned an error">Tool Errors</th>'

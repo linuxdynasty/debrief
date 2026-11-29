@@ -304,30 +304,31 @@ def _render_portfolio_svg(front):
     pts = list(front.get("frontier") or []) + list(front.get("dominated") or [])
     if not pts:
         return ""
-    w, h, pad_l, pad_r, pad_t, pad_b = 820.0, 340.0, 58.0, 28.0, 24.0, 48.0
+    w, h, pad_l, pad_r, pad_t, pad_b = 820.0, 340.0, 62.0, 28.0, 26.0, 48.0
+    x_inset = 18.0
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
     max_ov = max(max((p["overhead_per_load"] for p in pts), default=1.0) * 1.12, 1000.0)
     min_eff = max(0.0, min((p["effectiveness"] for p in pts), default=0.0) - 0.08)
     max_eff = min(1.0, max((p["effectiveness"] for p in pts), default=1.0) + 0.06)
     eff_span = max(max_eff - min_eff, 0.1)
     max_loads = max((p["loads"] for p in pts), default=1)
-    sx = lambda ov: pad_l + (ov / max_ov) * pw
+    sx = lambda ov: pad_l + x_inset + (ov / max_ov) * max(pw - x_inset, 1.0)
     sy = lambda ef: pad_t + (1.0 - (ef - min_eff) / eff_span) * ph
 
-    svg = [f'<svg viewBox="0 0 {int(w)} {int(h)}" width="{int(w)}" height="{int(h)}" role="img" aria-label="Skill Portfolio Pareto Frontier" class="plot-frame" style="height:auto;display:block">']
+    svg = [f'<svg viewBox="0 0 {int(w)} {int(h)}" width="{int(w)}" height="{int(h)}" role="img" aria-label="Skill Portfolio Pareto Frontier" class="plot-frame" style="width:100%;max-width:{int(w)}px;height:auto;display:block">']
     for step in (0.0, 0.25, 0.5, 0.75, 1.0):
         gy, val = pad_t + (1.0 - step) * ph, min_eff + step * eff_span
-        gx, ov_val = pad_l + step * pw, step * max_ov
+        gx, ov_val = pad_l + x_inset + step * max(pw - x_inset, 1.0), step * max_ov
         svg.append(f'<line x1="{pad_l:.1f}" y1="{gy:.1f}" x2="{w - pad_r:.1f}" y2="{gy:.1f}" class="plot-grid" stroke-width="1"/>')
-        svg.append(f'<text x="{pad_l - 8:.1f}" y="{gy + 3.5:.1f}" text-anchor="end" class="plot-tick" font-size="16">{val:.2f}</text>')
+        svg.append(f'<text x="{pad_l - 8:.1f}" y="{gy + 3.5:.1f}" text-anchor="end" class="plot-tick" font-size="13">{val:.2f}</text>')
         svg.append(f'<line x1="{gx:.1f}" y1="{pad_t:.1f}" x2="{gx:.1f}" y2="{h - pad_b:.1f}" class="plot-grid" stroke-width="1"/>')
-        svg.append(f'<text x="{gx:.1f}" y="{h - pad_b + 16:.1f}" text-anchor="middle" class="plot-tick" font-size="16">{_e(_fmt_ov_tick(ov_val))}</text>')
+        svg.append(f'<text x="{gx:.1f}" y="{h - pad_b + 16:.1f}" text-anchor="middle" class="plot-tick" font-size="13">{_e(_fmt_ov_tick(ov_val))}</text>')
 
     svg.append(f'<line x1="{pad_l:.1f}" y1="{pad_t:.1f}" x2="{pad_l:.1f}" y2="{h - pad_b:.1f}" class="plot-axis" stroke-width="1.3"/>')
     svg.append(f'<line x1="{pad_l:.1f}" y1="{h - pad_b:.1f}" x2="{w - pad_r:.1f}" y2="{h - pad_b:.1f}" class="plot-axis" stroke-width="1.3"/>')
-    svg.append(f'<text x="{pad_l + pw / 2:.1f}" y="{h - 8:.1f}" text-anchor="middle" class="plot-label" font-size="16" font-weight="600">Overhead Tokens / Load (Lower is Better &larr;)</text>')
-    svg.append(f'<text x="16" y="{pad_t + ph / 2:.1f}" text-anchor="middle" class="plot-label" font-size="16" font-weight="600" transform="rotate(-90 16 {pad_t + ph / 2:.1f})">Effectiveness (&uarr;)</text>')
-    svg.append(f'<text x="{pad_l + 8:.1f}" y="{pad_t + 14:.1f}" class="plot-ideal" font-size="16" font-weight="600">&#9733; Ideal zone (high eff, low overhead)</text>')
+    svg.append(f'<text x="{pad_l + pw / 2:.1f}" y="{h - 8:.1f}" text-anchor="middle" class="plot-label" font-size="13" font-weight="600">Overhead Tokens / Load (Lower is Better &larr;)</text>')
+    svg.append(f'<text x="16" y="{pad_t + ph / 2:.1f}" text-anchor="middle" class="plot-label" font-size="13" font-weight="600" transform="rotate(-90 16 {pad_t + ph / 2:.1f})">Effectiveness (&uarr;)</text>')
+    svg.append(f'<text x="{pad_l + x_inset:.1f}" y="{pad_t + 14:.1f}" class="plot-ideal" font-size="13" font-weight="600">&#9733; Ideal zone (high eff, low overhead)</text>')
 
     f_pts = sorted(front.get("frontier") or [], key=lambda p: (p["overhead_per_load"], -p["effectiveness"]))
     if len(f_pts) >= 2:
@@ -350,17 +351,19 @@ def _render_portfolio_svg(front):
     label_order = sorted(placed_dots, key=lambda t: (0 if t[5] else (1 if t[4] else 2), -(t[0]["loads"] + (1000 if t[0]["overhead_per_load"] > max_ov * 0.6 else 0))))
     boxes = []
     for p, cx, cy, rad, is_front, is_knee in label_order:
-        lbl = ("★ " if is_knee else "") + str(p["skill"])[:22]
-        tw, th = max(48.0, len(lbl) * 8.8 + 8.0), 18.0
+        raw_name = str(p["skill"])
+        short_name = (raw_name[:23] + "…") if len(raw_name) > 24 else raw_name
+        lbl = ("★ " if is_knee else "") + short_name
+        tw, th = max(44.0, len(lbl) * 7.4 + 8.0), 16.0
         for lx, ly, anc in (
-            (cx + rad + 5, cy + 3.5, "start"), (cx - rad - 5, cy + 3.5, "end"),
-            (cx + rad + 4, cy - rad - 3, "start"), (cx - rad - 4, cy - rad - 3, "end"),
-            (cx + rad + 4, cy + rad + 11, "start"), (cx - rad - 4, cy + rad + 11, "end"),
+            (cx + rad + 6, cy + 4.0, "start"), (cx - rad - 6, cy + 4.0, "end"),
+            (cx + rad + 5, cy - rad - 3, "start"), (cx - rad - 5, cy - rad - 3, "end"),
+            (cx + rad + 5, cy + rad + 11, "start"), (cx - rad - 5, cy + rad + 11, "end"),
             (cx, cy - rad - 5, "middle"), (cx, cy + rad + 13, "middle"),
         ):
             x0 = lx if anc == "start" else (lx - tw if anc == "end" else lx - tw / 2.0)
             x1, y0, y1 = x0 + tw, ly - th + 2.0, ly + 2.0
-            if x0 < pad_l + 3 or x1 > w - pad_r - 3 or y0 < pad_t + 14 or y1 > h - pad_b - 3:
+            if x0 < pad_l + 3 or x1 > w - pad_r - 3 or y0 < pad_t + 16 or y1 > h - pad_b - 3:
                 continue
             cand_box = (x0 - 2, y0 - 2, x1 + 2, y1 + 2)
             if any(not (cand_box[2] < b[0] or cand_box[0] > b[2] or cand_box[3] < b[1] or cand_box[1] > b[3]) for b in boxes):
@@ -368,7 +371,7 @@ def _render_portfolio_svg(front):
             boxes.append(cand_box)
             col = "is-knee" if is_knee else ("is-front" if is_front else "is-dominated")
             wt = "700" if (is_front or is_knee) else "500"
-            svg.append(f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anc}" class="plot-label {col}" font-size="16" font-weight="{wt}" stroke="var(--surface)" stroke-width="3" paint-order="stroke">{_e(lbl)}</text>')
+            svg.append(f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anc}" class="plot-label {col}" font-size="13" font-weight="{wt}" stroke="var(--surface)" stroke-width="3" paint-order="stroke">{_e(lbl)}</text>')
             break
 
     svg.append("</svg>")
@@ -406,35 +409,56 @@ def render_pareto_card(agg):
             for d in f.get("dominated") or []:
                 all_dom.append((f, d))
         all_dom.sort(key=lambda t: (-t[1].get("loads", 0), -t[1].get("overhead_per_load", 0.0)))
+        stratum_labels = {
+            "execution": "Execution",
+            "review_diagnostic": "Review & diagnostic",
+            "coordination": "Coordination",
+            "other": "Other",
+        }
+        q_labels = {"operational": "live runs", "eval": "replay evals"}
         dom_rows = []
         for f, d in all_dom[:10]:
             peers = list(d.get("dominated_by") or [])
             shown = ", ".join(peers[:3]) + (f" (+{len(peers) - 3} more)" if len(peers) > 3 else "")
+            s_lbl = stratum_labels.get(f["stratum"], f["stratum"].replace("_", " ").capitalize())
+            q_lbl = q_labels.get(f["quality_source"], f["quality_source"])
             dom_rows.append(
                 f'<tr><td><strong>{_e(d["skill"])}</strong></td>'
-                f'<td class="card-hint">{_e(f["stratum"])} / {_e(f["quality_source"])}</td>'
-                f'<td class="mono">{d["effectiveness"]:.2f}</td>'
-                f'<td class="mono">{_e(_fmt_ov_tick(d["overhead_per_load"]))}</td>'
-                f'<td class="mono">{d["friction_per_load"]:.2f}</td>'
+                f'<td class="card-hint">{_e(s_lbl)} ({_e(q_lbl)})</td>'
+                f'<td class="num mono">{d["effectiveness"]:.2f}</td>'
+                f'<td class="num mono">{_e(_fmt_ov_tick(d["overhead_per_load"]))}</td>'
+                f'<td class="num mono">{d["friction_per_load"]:.2f}</td>'
                 f'<td class="delta-down" title="{_e(", ".join(peers))}">{_e(shown)}</td></tr>'
             )
         more_note = (
-            f'<div class="card-hint">Showing top 10 of {len(all_dom)} strictly dominated skills by load volume. Hover any bubble or cell for full peer list.</div>'
+            f'<div class="chart-foot">Showing top 10 of {len(all_dom)} outperformed skills by usage. Hover any dot or row for the full peer list.</div>'
             if len(all_dom) > 10 else ""
         )
+        all_pts = list(primary.get("frontier") or []) + list(primary.get("dominated") or [])
+        zero_ov_note = (
+            '<div class="chart-foot">Overhead is 0 because <code>--skills-dir</code> was not passed; skills stack on x = 0 until SKILL.md sizes are measured.</div>'
+            if all_pts and all(safe_float(p.get("overhead_per_load"), 0.0) <= 0.0 for p in all_pts) else ""
+        )
         dom_html = (
-            '<table class="skill-table">'
-            '<thead><tr><th>Dominated Skill</th><th>Stratum</th><th>Eff.</th><th>Ov/Load</th><th>Friction</th><th>Dominated By</th></tr></thead>'
-            f'<tbody>{"".join(dom_rows)}</tbody></table>{more_note}'
-        ) if dom_rows else '<div class="card-hint">All active skills in this stratum sit on the Pareto frontier (zero strictly dominated skills).</div>'
+            '<div class="table-scroll"><table class="skill-table">'
+            '<thead><tr><th>Skill to Tune</th><th>Group</th><th class="num">Effectiveness</th><th class="num">Overhead / Load</th><th class="num">Errors / Load</th><th>Outperformed By</th></tr></thead>'
+            f'<tbody>{"".join(dom_rows)}</tbody></table></div>{more_note}'
+        ) if dom_rows else '<div class="card-hint">Every active skill in this group is a top performer (none outperformed by a peer).</div>'
         hv_txt = f"{primary['hypervolume']:.3f}" if primary.get("hypervolume") is not None else "n/a"
+        p_s_lbl = stratum_labels.get(primary["stratum"], primary["stratum"].replace("_", " ").capitalize())
+        p_q_lbl = q_labels.get(primary["quality_source"], primary["quality_source"])
         parts.append(
             f'<div class="card-hint">'
-            f'Stratum: <strong>{_e(primary["stratum"])}</strong> ({_e(primary["quality_source"])}) &middot; '
-            f'Knee: <strong>{_e(primary.get("knee_skill") or "n/a")}</strong> &middot; Hypervolume: <code>{_e(hv_txt)}</code> '
-            f'&nbsp;|&nbsp; <span class="legend-key is-front">&#9679; Frontier</span> &nbsp;<span class="legend-key is-knee">&#9733; Knee</span> &nbsp;<span class="legend-key is-dominated">&#9679; Dominated</span> '
-            f'&nbsp;&middot;&nbsp; Bubble size = loads &middot; Hover any dot for full metrics</div>'
-            f'<div class="plot-scroll">{svg_html}</div>'
+            f'Group: <strong>{_e(p_s_lbl)}</strong> ({_e(p_q_lbl)}) &middot; '
+            f'Best balance: <strong>{_e(primary.get("knee_skill") or "n/a")}</strong> &middot; Coverage score: <code>{_e(hv_txt)}</code> '
+            f'&nbsp;|&nbsp; <span class="legend-key is-front">&#9679; Top performer</span> &nbsp;<span class="legend-key is-knee">&#9733; Best balance</span> &nbsp;<span class="legend-key is-dominated">&#9679; Outperformed</span> '
+            f'&nbsp;&middot;&nbsp; Dot size = usage &middot; Hover any dot for details</div>'
+            '<details class="note"><summary>How to read</summary><p>'
+            'Compares skills on effectiveness (higher is better) vs. context tokens spent per load (lower is better). '
+            '<strong>Top performers</strong> are not beaten by any peer; <strong>Best balance</strong> (star) is the strongest overall trade-off; '
+            '<strong>Outperformed</strong> skills have more errors or overhead than another skill in the same group.'
+            '</p></details>'
+            f'<div class="plot-scroll">{svg_html}</div>{zero_ov_note}'
             f'<div>{dom_html}</div>'
         )
 

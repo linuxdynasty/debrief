@@ -99,6 +99,12 @@ Write `$WORK/synthesis.json` grounded strictly in `aggregate.json`. When `aggreg
 
 Required `synthesis.json` keys: `at_a_glance` (`working`, `hindering`, `quick_wins`, `ambitious`), `project_areas`, `narrative_paragraphs`, `key_insight`, `wins_intro`, `big_wins`, `friction_intro`, `friction_categories` (each with `title`, `description`, `examples`, `remediation`), `agents_md_additions`, `features_to_try`, `usage_patterns`, `horizon_intro`, `horizon_workflows`.
 
+Keep `synthesis.json` crisp, plain-English, and scannable for both humans and downstream optimization agents:
+- **Plain language only (no internal schema jargon):** Most readers do not know debrief's internal pipeline names. In `synthesis.json` and your Step 5 chat reply, write **"reviewed sessions"** (never "facets" or "analyzed facets"), **"missing file reads"** (never `missing_path_probe`), **"comparison to the previous report"** (never `diff_from_prev`), **"outperformed by"** (never "strictly Pareto-dominated"), and **"hook failures"** (never `hook_health.failed`). Cite concrete numbers, hook/skill names, and short session IDs without dumping raw JSON field names.
+- **`key_insight`**: 1–2 punchy sentences (shown at the top of `01 Summary`).
+- **`at_a_glance` (`working`, `hindering`, `quick_wins`, `ambitious`)**: 1–2 crisp sentences **or** a list of 2–3 short bullet strings per card (`<= 240` chars per card when using prose). Never dump long multi-clause paragraphs into `at_a_glance`; put deeper evidence in `narrative_paragraphs` and `friction_categories`.
+- **`narrative_paragraphs`**: 2–4 short paragraphs (2–3 sentences each), leading with any prior-snapshot accountability or scope-mismatch note before diving into themes.
+
 Render the offline HTML report (and persist the scope-keyed content-free snapshot under `$DEBRIEF_DATA_DIR/debrief-reports/snapshots/`):
 
 ```bash
@@ -107,7 +113,7 @@ $DEBRIEF render \
   --synthesis "$WORK/synthesis.json"
 ```
 
-By default, `render` writes `$XDG_DATA_HOME/debrief/debrief-reports/report-YYYY-MM-DD-HHMMSS.html`, updates `report-latest.html`, and prints a human-legible terminal summary with the exact report/snapshot paths, coverage, 6-axis Trajectory Radar scores, post-edit change-point verdicts, Pareto stats, key insight, and top recommended actions (pass `--json` for compact machine JSON paths, or run `$DEBRIEF summary --aggregate "$WORK/aggregate.json" --synthesis "$WORK/synthesis.json"` anytime). Override output paths with `--out PATH`, `--snapshot-out PATH`, or `--no-snapshot`.
+By default, `render` writes `$XDG_DATA_HOME/debrief/debrief-reports/report-YYYY-MM-DD-HHMMSS.html`, updates `report-latest.html`, embeds a machine-readable `<script type="application/json" id="debrief-agent-brief">` workflow-optimization payload plus a one-click copyable Markdown Agent Optimization Brief inside `01 Summary`, and prints a human-legible terminal summary with the exact report/snapshot paths, coverage, 6-axis Trajectory Radar scores, post-edit change-point verdicts, Pareto stats, hook health, key insight, and top recommended actions. Pass `--json` for compact machine JSON paths, or run `$DEBRIEF summary --aggregate "$WORK/aggregate.json" --synthesis "$WORK/synthesis.json" [--format text|markdown|json]` anytime to emit a terminal summary or an agent-ready Markdown/JSON optimization brief. Override output paths with `--out PATH`, `--snapshot-out PATH`, or `--no-snapshot`.
 
 ### Step 5: Chat Summary
 

@@ -45,7 +45,7 @@ def compute_radar_profile(agg):
     elif tot_out > 0:
         ach = safe_int(outcomes.get("fully_achieved"), 0) + 0.7 * safe_int(outcomes.get("mostly_achieved"), 0) + 0.3 * safe_int(outcomes.get("partially_achieved"), 0)
         rate = ach / tot_out
-        axes["quality"] = {"score": _clamp01(rate), "raw": f"{rate * 100:.1f}% weighted achievement ({tot_out} facets)", "source": "facets"}
+        axes["quality"] = {"score": _clamp01(rate), "raw": f"{rate * 100:.1f}% goal completion ({tot_out:,} reviewed)", "source": "facets"}
     else:
         axes["quality"] = {"score": None, "raw": "n/a", "source": None}
 
@@ -70,7 +70,7 @@ def compute_radar_profile(agg):
     # 3. Reliability: 1 / (1 + errors_per_session / 2.0) — smooth, never saturates flat.
     if total_sess > 0:
         eps = total_errs / float(total_sess)
-        axes["reliability"] = {"score": _clamp01(1.0 / (1.0 + eps / 2.0)), "raw": f"{eps:.2f} errors/sess ({total_errs:,} errs / {total_sess:,} sess)", "source": "transcripts"}
+        axes["reliability"] = {"score": _clamp01(1.0 / (1.0 + eps / 2.0)), "raw": f"{eps:.2f} errors/session ({total_errs:,} / {total_sess:,})", "source": "transcripts"}
     else:
         axes["reliability"] = {"score": None, "raw": "n/a", "source": None}
 
@@ -78,7 +78,7 @@ def compute_radar_profile(agg):
     redirs = safe_int((charts.get("interjection_reasons") or {}).get("redirect_goal"), 0)
     if safe_int(meta.get("top_level_sessions"), 0) > 0:
         rr = redirs / float(top_sess)
-        axes["alignment"] = {"score": _clamp01(1.0 / (1.0 + rr)), "raw": f"{rr:.2f} redirects/sess ({redirs} / {top_sess})", "source": "interjections"}
+        axes["alignment"] = {"score": _clamp01(1.0 / (1.0 + rr)), "raw": f"{rr:.2f} redirects/session ({redirs:,} / {top_sess:,})", "source": "interjections"}
     else:
         axes["alignment"] = {"score": None, "raw": "n/a", "source": None}
 
@@ -208,7 +208,7 @@ def render_radar_card(agg):
     cx, cy, max_r = 190.0, 165.0, 112.0
     n = len(RADAR_AXES)
     svg = [
-        '<svg viewBox="-70 0 520 330" width="520" height="330" role="img" aria-label="Operational Trajectory Radar" style="height:auto;display:block">',
+        '<svg viewBox="-70 0 520 330" width="420" height="266" role="img" aria-label="Operational Trajectory Radar" style="width:100%;max-width:420px;height:auto;display:block">',
     ]
 
     # Concentric grid rings (25%, 50%, 75%, 100%)
@@ -278,15 +278,15 @@ def render_radar_card(agg):
                 badge = f'<span class="delta-down">{dv:+.2f} &darr;</span>'
             else:
                 badge = f'<span class="delta-flat">{dv:+.2f} &rarr;</span>'
-            delta_td = f'<td style="text-align:right;font-family:monospace">{_e(p_txt)}</td><td style="text-align:right;font-family:monospace">{badge}</td>'
+            delta_td = f'<td class="num mono">{_e(p_txt)}</td><td class="num mono">{badge}</td>'
         rows.append(
             f'<tr><td><strong>{_e(label)}</strong></td>'
-            f'<td class="num">{_e(c_txt)}</td>'
+            f'<td class="num mono">{_e(c_txt)}</td>'
             f'{delta_td}'
-            f'<td class="card-hint">{_e(raw_txt)}</td></tr>'
+            f'<td class="card-hint raw-signal">{_e(raw_txt)}</td></tr>'
         )
 
-    th_diff = '<th class="num">Prev</th><th class="num">Move</th>' if has_diff else ""
+    th_diff = '<th class="num">Previous</th><th class="num">Change</th>' if has_diff else ""
     legend = (
         '<div class="card-hint">'
         '<span class="legend-swatch"></span>Current '
@@ -298,7 +298,7 @@ def render_radar_card(agg):
         ad = radar_diff["area_delta_pct"]
         cls = "delta-up" if ad > 0 else ("delta-down" if ad < 0 else "delta-flat")
         verb = "Expanded" if ad > 0 else ("Contracted" if ad < 0 else "Unchanged")
-        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {ad:+.1f}% area</span>'
+        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {ad:+.1f}%</span>'
 
     return (
         '<div class="chart-card" id="section-radar">'
@@ -309,9 +309,12 @@ def render_radar_card(agg):
         f'<div class="plot-scroll">{"".join(svg)}</div></div>'
         '<div class="radar-table">'
         '<table class="skill-table">'
-        f'<thead><tr><th>Axis</th><th class="num">Curr</th>{th_diff}<th>Raw Signal</th></tr></thead>'
+        f'<thead><tr><th>Dimension</th><th class="num">Current</th>{th_diff}<th>Measured From</th></tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table>'
-        '</div></div></div>'
+        '</div></div>'
+        '<details class="note"><summary>How to read</summary><p>'
+        'Each score runs from 0 to 1 (higher is better): goal completion, skills loading on their own, low tool-error rate, low mid-task steering, lean skill context cost, and prompt cache reuse. A dashed outline shows the previous report when available.'
+        '</p></details></div>'
     )
 
 
