@@ -200,7 +200,8 @@ def hook_explanations(hook_health, rows=None):
             because += f" {near_compact:,} block{'' if near_compact == 1 else 's'} came within {POST_COMPACT_CALLS} tool calls of a compaction."
         trig = why.get("trigger") or {}
         top_trig, top_n = next(iter(trig.items()), ("", 0))
-        trig_total = sum(trig.values()) or 1
+        # Share of all explained blocks: the trigger counter only keeps the top few commands.
+        trig_total = max(total, sum(trig.values())) or 1
         dominant_cmd = bool(top_trig) and " " in top_trig and top_n / trig_total >= 0.5
         if dominant_cmd:
             because += f" {round(100 * top_n / trig_total)}% of blocks were triggered by `{top_trig}`."
@@ -221,7 +222,10 @@ def hook_explanations(hook_health, rows=None):
                 " and confirm the guard's own record of loaded skills survives the session."
             )
             if failing_compact:
-                note += f" The compaction hook {', '.join(failing_compact[:3])} is failing to run, which is the likely reason this is not happening."
+                note += (
+                    f" Compaction hooks failed to run in this window ({', '.join(failing_compact[:3])}); if they are meant"
+                    " to restore skills in the same harness as this guard, repairing them is the first thing to check."
+                )
             sug.append(note)
         if shares.get("skill_not_triggered", 0) >= CAUSE_MIN_SHARE:
             sug.append(

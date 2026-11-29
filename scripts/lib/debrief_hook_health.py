@@ -51,6 +51,7 @@ _HOOK_FAIL_TEXT_RE = re.compile(
 _DENIED_BY_HOOK_RE = re.compile(r"\b(?:blocked|denied|rejected)\s+by\s+(?:[a-z_-]+\s+)?hook\b", re.IGNORECASE)
 REASON_LABELS = {
     "missing_script": "script missing",
+    "not_executable": "script not executable",
     "output_too_large": "output over the size cap",
     "invalid_output": "invalid hook output",
     "crashed": "crashed",
@@ -98,7 +99,9 @@ def _exit_code(val):
 
 def _failure_reason(exit_code, text):
     """Classify a hook failure from its exit code and lower-cased error text."""
-    if exit_code in (126, 127) or "no such file" in text or "command not found" in text:
+    if exit_code == 126 or "permission denied" in text:
+        return ("failed", "not_executable")
+    if exit_code == 127 or "no such file" in text or "command not found" in text:
         return ("failed", "missing_script")
     if "timed out" in text or "timeout" in text:
         return ("timed_out", "timeout")

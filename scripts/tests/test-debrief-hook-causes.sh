@@ -295,7 +295,9 @@ assert "28% demanded a skill that had already been loaded earlier in the session
 assert "golang-engineering (15)" in n["because"] and "5 blocks came within 15 tool calls of a compaction" in n["because"], n["because"]
 sug = " ".join(n["suggestions"])
 assert "brief" in sug and "golang-engineering" in sug, sug
-assert "after compaction" in sug and "on-compact.sh" in sug and "failing to run" in sug, sug
+assert "after compaction" in sug and "on-compact.sh" in sug and "failed to run in this window" in sug, sug
+# A failed compaction hook is a lead to check, not a stated cause: it may run in another harness.
+assert "likely reason" not in sug and "first thing to check" in sug, sug
 u = ex["codex-nudge.sh"]
 assert "100% demanded a skill, and this harness does not record whether it had been loaded" in u["because"], u["because"]
 assert any("api-review" in s and "before this work starts" in s for s in u["suggestions"]), u["suggestions"]
@@ -309,6 +311,12 @@ mx = {e["hook"]: e for e in hook_explanations(mixed)}["skill-nudge.sh"]
 assert "blocked 20 actions (context recorded for 18)" in mx["because"], mx["because"]
 # A shell trigger is a best guess, and the suggestion says so.
 assert any("appears" in s and "verify" in s.lower() for s in b["suggestions"]), b["suggestions"]
+# Trigger shares are of all explained blocks, not of the few top triggers that are kept.
+row = {"hook": "g.sh", "blocked": 100, "why": {"explained": 100, "causes": [{"cause": "mid_session", "count": 100, "share": 1.0}],
+       "phase": {"mid_session": 100}, "trigger": {"git merge-base": 30, "cat": 10}, "reason": {"BLOCKED: no": 100}}}
+part = hook_explanations({}, rows=[row])[0]
+assert any("`git merge-base` appears to have triggered 30% of blocks" in s for s in part["suggestions"]), part["suggestions"]
+assert "% of blocks were triggered by" not in part["because"], part["because"]
 card = render_hook_health_card(agg)
 assert "Why the guards fired" in card and "67% were subagents that had not loaded" in card and "&lt;path&gt;" in card, card
 cards = build_coaching_playbook(agg, {})["for_agents"]
