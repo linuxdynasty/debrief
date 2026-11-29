@@ -311,7 +311,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
             if txt and len(user_prompts) < 8:
                 user_prompts.append(txt)
         elif rtype == "CHECKPOINT":
-            if "compaction" in str(rec.get("content") or "").lower():
+            # The harness writes "# Resuming from a compaction" at the top of a compaction checkpoint.
+            if str(rec.get("content") or "").lstrip("# \n").lower().startswith("resuming from a compaction"):
                 hooks.note_compaction()
             pending = []
             pending_idx = 0

@@ -63,6 +63,8 @@ out.append({"type": "USER_INPUT", "created_at": ts(), "text": "Edit the files"})
 plan([("view_file", {"AbsolutePath": "/r/.gemini/config/skills/golang-engineering/SKILL.md"}),
       ("view_file", {"AbsolutePath": "/r/.gemini/config/skills/api-review/SKILL.md"})])
 gen("DONE"); gen("ERROR", "no such file or directory")
+# Only the harness's resume template is a compaction; a checkpoint that merely mentions the word is not.
+out.append({"type": "CHECKPOINT", "created_at": ts(), "status": "DONE", "content": "# Progress note\n\nNo compaction has happened yet."})
 out.append({"type": "CHECKPOINT", "created_at": ts(), "status": "DONE", "content": "# Resuming from a compaction\n\nYou are continuing work"})
 plan([("edit_file", {})]); gen("ERROR", block("golang-engineering"))
 plan([("edit_file", {})]); gen("ERROR", block("api-review"))
@@ -203,6 +205,10 @@ msg("assistant", [{"type": "toolCall", "id": "c3", "name": "edit", "arguments": 
 msg("toolResult", [{"type": "text", "text": block("golang-engineering")}], toolCallId="c3", toolName="edit", isError=True)
 msg("assistant", [{"type": "toolCall", "id": "c4", "name": "edit", "arguments": {}}])
 msg("toolResult", [{"type": "text", "text": block("api-review")}], toolCallId="c4", toolName="edit", isError=True)
+# Typing a skill command is not a confirmed load: nothing in the transcript shows it succeeded.
+msg("user", [{"type": "text", "text": "/skill:postgres-rigor then continue"}])
+msg("assistant", [{"type": "toolCall", "id": "c5", "name": "edit", "arguments": {}}])
+msg("toolResult", [{"type": "text", "text": block("postgres-rigor")}], toolCallId="c5", toolName="edit", isError=True)
 open(sys.argv[1], "w").write("\n".join(json.dumps(r) for r in out) + "\n")
 PY
 python3 -B - "${LIB}" "${TMP}/pi/proj/pi-2.jsonl" "${CHECK}" <<'PY' && ok "pi confirms skill loads by toolCallId; compaction is not read from Pi sessions" || no "pi confirms skill loads by toolCallId; compaction is not read from Pi sessions"
@@ -211,7 +217,13 @@ sys.path.insert(0, sys.argv[1])
 exec(sys.argv[3])
 import debrief_extract_pi as P
 meta, _ = P.extract_session(sys.argv[2], 1.0)
-check(meta, "PreToolUse:edit hook", compactions=0)
+c = meta["hook_health"]["causes"]["PreToolUse:edit hook"]
+assert c["kind"] == {"context_lost": 1, "never_loaded": 2}, c
+assert c["demands"] == {"golang-engineering": 1, "api-review": 1, "postgres-rigor": 1}, c
+assert c["demand_state"] == {"reload": 1, "never_loaded": 2}, c
+assert meta["hook_health"]["compactions"] == 0
+# The mention still counts toward the session's skill-load attribution, as before.
+assert "postgres-rigor" in meta["skill_loads"], meta["skill_loads"]
 PY
 
 echo ""

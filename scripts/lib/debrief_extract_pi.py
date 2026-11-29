@@ -293,7 +293,6 @@ def extract_session(path, mtime=0.0):
                 for match in _SLASH_SKILL_RE.finditer(text):
                     name = canon_skill(match.group(1))
                     if name:
-                        hooks.skill_loaded(name)
                         skill_loads.add(name)
                         first_skill_turn.setdefault(name, max(1, assistants))
             elif role == "assistant":
