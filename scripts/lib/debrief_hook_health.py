@@ -184,6 +184,7 @@ class HookTracker:
         self._streak_hook = None
         self._streak = 0
         self._streak_turn = None
+        self._blocked_call_ids = set()
 
     def _stamp(self, hook, kind, ep):
         """Remember when a hook outcome happened: [first, last] event epoch per kind."""
@@ -262,10 +263,15 @@ class HookTracker:
             return True
         return False
 
-    def claude_tool_error(self, text, ep=None, turn=None):
+    def claude_tool_error(self, text, ep=None, turn=None, call_id=""):
         """Record a Claude tool error if it is a guard block; returns True if so."""
         if not is_guard_block_text(text):
             return False
+        cid = str(call_id or "")
+        if cid:
+            if cid in self._blocked_call_ids:
+                return True
+            self._blocked_call_ids.add(cid)
         m = _GUARD_ERROR_RE.match(str(text or ""))
         raw = m.group(2) if (m and m.group(2)) else _extract_script_from_detail(text)
         self.record_blocked(hook_label(raw, fallback=m.group(1) if m else ""), ep, turn=turn)
@@ -285,6 +291,11 @@ class HookTracker:
         elif atype == "hook_cancelled" and str(att.get("timedOut")).lower() == "true":
             self.record_timeout(hook, ep)
         elif atype == "hook_blocking_error":
+            cid = str(att.get("toolUseID") or "")
+            if cid:
+                if cid in self._blocked_call_ids:
+                    return
+                self._blocked_call_ids.add(cid)
             self.record_blocked(hook, ep, turn=turn)
 
     def totals(self):

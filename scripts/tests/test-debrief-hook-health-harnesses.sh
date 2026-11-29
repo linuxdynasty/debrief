@@ -259,12 +259,28 @@ PY
 mkdir -p "${TMP}/par"
 python3 -B - "${TMP}/par/claude.jsonl" "${TMP}/par/muse.jsonl" <<'PY'
 import json, sys
-# Claude: 3 parallel blocked tool_results in ONE user message (one assistant turn) -> 0 loops.
+# Claude: 3 pre-turn-1 blocking attachments (turn 0) + 3 streaming assistant records sharing
+# message.id with dual-represented attachment + tool_result blocks -> no false loops, no double-count.
 NUDGE = "PreToolUse:Edit hook error: [/r/.claude/hooks/skill-nudge.sh]: BLOCKED (auto-hook): /r/go/a.go"
 c_out = [
     {"type": "user", "sessionId": "cp1", "timestamp": "2026-11-26T10:00:00Z", "message": {"role": "user", "content": [{"type": "text", "text": "Edit 3 files"}]}},
-    {"type": "assistant", "sessionId": "cp1", "timestamp": "2026-11-26T10:00:05Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"e{i}", "name": "Edit", "input": {}} for i in range(3)]}},
-    {"type": "user", "sessionId": "cp1", "timestamp": "2026-11-26T10:00:06Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"e{i}", "is_error": True, "content": NUDGE} for i in range(3)]}},
+    *[
+        {"type": "attachment", "sessionId": "cp1", "timestamp": f"2026-11-26T10:00:0{i+1}Z",
+         "attachment": {"type": "hook_blocking_error", "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}}
+        for i in range(3)
+    ],
+    *[
+        {"type": "assistant", "sessionId": "cp1", "timestamp": f"2026-11-26T10:00:1{i}Z",
+         "message": {"id": "msg_par", "role": "assistant", "content": [{"type": "tool_use", "id": f"e{i}", "name": "Edit", "input": {}}]}}
+        for i in range(3)
+    ],
+    *[
+        {"type": "attachment", "sessionId": "cp1", "timestamp": f"2026-11-26T10:00:2{i}Z",
+         "attachment": {"type": "hook_blocking_error", "hookName": "PreToolUse:Edit", "hookEvent": "PreToolUse",
+                        "command": "/r/.claude/hooks/skill-nudge.sh", "toolUseID": f"e{i}"}}
+        for i in range(3)
+    ],
+    {"type": "user", "sessionId": "cp1", "timestamp": "2026-11-26T10:00:30Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"e{i}", "is_error": True, "content": NUDGE} for i in range(3)]}},
 ]
 open(sys.argv[1], "w").write("\n".join(json.dumps(r) for r in c_out) + "\n")
 
@@ -291,13 +307,15 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import debrief_extract_claude as C
 import debrief_extract_muse as M
-from debrief_diff import _extract_kpis
+from debrief_diff import _extract_kpis, diff_snapshots
 from debrief_hook_health import MAX_HOOK_ROWS, aggregate_hook_health
 from debrief_hook_report import hook_coaching_cards
+from debrief_radar import render_diff_accountability_card
 
 cm, _ = C.extract_session(sys.argv[2], 1.0)
-assert cm["hook_health"]["blocked"] == {"skill-nudge.sh": 3}, cm["hook_health"]
+assert cm["hook_health"]["blocked"] == {"UserPromptSubmit hook": 3, "skill-nudge.sh": 3}, cm["hook_health"]
 assert cm["hook_health"]["retry_loops"] == {}, cm["hook_health"]
+assert cm["errors"] == {}, cm["errors"]
 
 mm, _ = M.extract_session(sys.argv[3], 1.0)
 mhh = mm["hook_health"]
@@ -320,9 +338,16 @@ slow_card = [c for c in cards if c["title"] == "Speed up hooks that time out"]
 assert len(fix_card) == 1 and "160 hook runs failed" in fix_card[0]["evidence"] and "(+13 more)" in fix_card[0]["evidence"], fix_card
 assert len(slow_card) == 1 and "slow-tail.sh" in slow_card[0]["evidence"], slow_card
 
-# debrief_diff KPIs keep hook_failed separate from hook_timed_out.
+# debrief_diff KPIs keep hook_failed separate from hook_timed_out, diff it, and render its pill.
 kpis = _extract_kpis({"meta": {}, "charts": {}, "hook_health": {"totals": {"failed": 7, "timed_out": 3, "retry_loops": 2}}})
 assert kpis["hook_failed"] == 7 and kpis["hook_timed_out"] == 3 and kpis["hook_retry_loops"] == 2, kpis
+prev_s = {"snapshot_id": "s1", "recorded_at": "2026-11-20", "kpis": {"hook_failed": 9, "hook_timed_out": 5, "hook_retry_loops": 2}}
+curr_s = {"snapshot_id": "s2", "recorded_at": "2026-11-26", "kpis": {"hook_failed": 7, "hook_timed_out": 2, "hook_retry_loops": 1}}
+diff = diff_snapshots(prev_s, curr_s)
+kd_to = diff["kpi_deltas"]["hook_timed_out"]
+assert kd_to["prev"] == 5 and kd_to["curr"] == 2 and kd_to["delta"] == -3.0 and kd_to["improved"] is True, kd_to
+card_html = render_diff_accountability_card({"diff_from_prev": diff})
+assert "Hook Timeouts" in card_html and "Hook Failures" in card_html, card_html
 PY
 
 echo ""

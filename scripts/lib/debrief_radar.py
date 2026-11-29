@@ -329,6 +329,7 @@ def render_diff_accountability_card(agg):
     labels = {
         "errors_per_session": "Errors/Sess",
         "hook_failed": "Hook Failures",
+        "hook_timed_out": "Hook Timeouts",
         "hook_retry_loops": "Hook Retry Loops",
         "redirect_per_session": "Redirects/Sess",
         "cache_hit_pct": "Cache Hit %",

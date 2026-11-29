@@ -430,6 +430,7 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     kpi_specs = (
         ("errors_per_session", "min"),
         ("hook_failed", "min"),
+        ("hook_timed_out", "min"),
         ("hook_retry_loops", "min"),
         ("redirect_per_session", "min"),
         ("cache_hit_pct", "max"),
