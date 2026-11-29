@@ -207,6 +207,18 @@ assert rows["(unnamed hook)"]["blocked"] == 5 and rows["(unnamed hook)"]["verdic
 order = [r["verdict"] for r in h["hooks"]]
 assert order == sorted(order, key=["broken", "friction", "slow", "flaky", "guarding"].index), order
 assert aggregate_hook_health([{"first_epoch": D26}])["hooks"] == []
+# Ongoing = the problem was still happening within 2 days of the end of the window (the 26th).
+assert gate["ongoing"] is False and rows["flaky.sh"]["ongoing"] is True and rows["context-guard-stop.mjs"]["ongoing"] is True, rows
+assert rows["skill-nudge.sh"]["ongoing"] is False and rows["branch-guard.sh"]["ongoing"] is None, rows
+summ = " ".join(h["summary"])
+assert "1 hook failed to run 3+ times (50 failures): guard-live-gate.sh" in summ, summ
+assert "None are still failing; the last failure was on 2026-11-19" in summ, summ
+assert "skill-nudge.sh" in summ and "retry loop" in summ, summ
+assert "2 hooks only blocked actions and agents complied (35 blocks)" in summ, summ
+still = aggregate_hook_health([{"first_epoch": D26, "last_epoch": D26, "hook_health": {"failed": {"a.sh": 9, "b.sh": 4}}},
+                               {"first_epoch": D16, "last_epoch": D16, "hook_health": {"failed": {"c.sh": 5}}}])
+assert "2 are still failing at the end of the window: a.sh, b.sh" in " ".join(still["summary"]), still["summary"]
+assert aggregate_hook_health([{"first_epoch": D26}])["summary"] == []
 PY
 
 # --- 6. Coaching: guard blocks alone are not friction; broken hooks and loops are named ---
@@ -233,6 +245,10 @@ assert len(fix) == 1, got
 assert "10,627" in fix[0]["evidence"] and "guard-live-gate.sh" in fix[0]["evidence"] and "issue-capture.sh" in fix[0]["evidence"], fix
 assert "2026-11-16" in fix[0]["evidence"], fix
 assert "not protecting" in fix[0]["action"], fix
+assert "Still failing at the end of the window: guard-live-gate.sh, issue-capture.sh" in fix[0]["evidence"], fix
+stopped = broken + [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0}]
+fix = [c for c in cards(stopped) if c["title"] == "Repair hooks that are failing to run"]
+assert "None have failed since 2026-11-16" in fix[0]["evidence"] and "Still failing" not in fix[0]["evidence"], fix
 assert not any("retry" in c["title"].lower() for c in got), got
 
 looping = [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health": {
@@ -260,6 +276,7 @@ metas = [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health"
 agg = {"hook_health": aggregate_hook_health(metas), "charts": {}}
 card = render_hook_health_card(agg)
 assert "Hook Health" in card and "BROKEN" in card and "GUARDING" in card and "script missing" in card, card
+assert "(ongoing)" in card and "still failing at the end of the window" in card, card
 assert "<img" not in card and "&lt;img src=x&gt;.sh" in card, card
 assert render_hook_health_card({"hook_health": {"hooks": []}}) == "" and render_hook_health_card({}) == ""
 _, fric_html = render_friction_cards(agg, {})

@@ -204,7 +204,7 @@
     "for_agents": [
       {
         "action": "Restore the missing or crashing scripts, or remove their entries from the hook config. A hook that fails to run is not protecting anything, and every failure adds noise to the agent's context.",
-        "evidence": "6 hook runs failed instead of running: doc-staleness.sh (6, script missing). Seen 2026-02-04 to 2026-02-06.",
+        "evidence": "6 hook runs failed instead of running: doc-staleness.sh (6, script missing). First seen 2026-02-04. None have failed since 2026-02-06.",
         "title": "Repair hooks that are failing to run"
       },
       {
@@ -445,6 +445,7 @@
         "first_seen": "2026-02-04",
         "hook": "doc-staleness.sh",
         "last_seen": "2026-02-06",
+        "ongoing": false,
         "retry_loops": 0,
         "sessions": 3,
         "timed_out": 0,
@@ -457,6 +458,7 @@
         "first_seen": "2026-02-02",
         "hook": "skill-nudge.sh",
         "last_seen": "2026-02-16",
+        "ongoing": true,
         "retry_loops": 2,
         "sessions": 11,
         "timed_out": 0,
@@ -469,6 +471,7 @@
         "first_seen": "2026-02-09",
         "hook": "context-guard.mjs",
         "last_seen": "2026-02-10",
+        "ongoing": false,
         "retry_loops": 0,
         "sessions": 2,
         "timed_out": 4,
@@ -481,6 +484,7 @@
         "first_seen": "2026-02-03",
         "hook": "branch-guard.sh",
         "last_seen": "2026-02-15",
+        "ongoing": null,
         "retry_loops": 0,
         "sessions": 9,
         "timed_out": 0,
@@ -489,6 +493,12 @@
       }
     ],
     "hooks_total": 4,
+    "summary": [
+      "1 hook failed to run 3+ times (6 failures): doc-staleness.sh. None are still failing; the last failure was on 2026-02-06.",
+      "1 hook caused 2 retry loops (the same guard blocking 3+ times in a row): skill-nudge.sh.",
+      "1 hook timed out 3+ times (4 timeouts): context-guard.mjs.",
+      "1 hook only blocked actions and agents complied (18 blocks): working as intended."
+    ],
     "totals": {
       "blocked": 41,
       "failed": 6,

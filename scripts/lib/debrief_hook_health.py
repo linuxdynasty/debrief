@@ -25,6 +25,7 @@ RETRY_LOOP_MIN = 3
 BROKEN_MIN = 3
 SLOW_MIN = 3
 MAX_HOOK_ROWS = 15
+ONGOING_WINDOW_S = 2 * 86400
 UNNAMED_HOOK = "(unnamed hook)"
 VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "guarding")
 
@@ -298,6 +299,8 @@ def aggregate_hook_health(metas):
             flags["blocked"] |= int(bool(c["blocked"]))
             flags["looped"] |= int(bool(c["retry_loops"]))
         sess.update(flags)
+    ends = [e for m in metas for e in (m.get("last_epoch") or m.get("first_epoch"),) if e]
+    window_end = max(ends) if ends else 0.0
     out = []
     for hook, row in rows.items():
         row["verdict"] = _verdict(row)
@@ -306,6 +309,8 @@ def aggregate_hook_health(metas):
         days = seen_problem[hook] or seen[hook]
         row["first_seen"] = _day(min(days)) if days else None
         row["last_seen"] = _day(max(days)) if days else None
+        # Ongoing: the problem was still happening near the end of the window. None for hooks with no problem.
+        row["ongoing"] = (window_end - max(seen_problem[hook])) <= ONGOING_WINDOW_S if seen_problem[hook] else None
         out.append(row)
     out.sort(key=lambda r: (VERDICT_ORDER.index(r["verdict"]), -(r["failed"] + r["timed_out"] + r["retry_loops"]), -r["blocked"], r["hook"]))
     return {
@@ -320,15 +325,66 @@ def aggregate_hook_health(metas):
         },
         "hooks": out[:MAX_HOOK_ROWS],
         "hooks_total": len(out),
+        "summary": _summary(out),
     }
 
 
+def _names(rows, limit=3):
+    return ", ".join(r["hook"] for r in rows[:limit]) + (f" (+{len(rows) - limit} more)" if len(rows) > limit else "")
+
+
+def _s(n):
+    return "" if n == 1 else "s"
+
+
+def _ongoing_note(rows, still_fmt, stopped_fmt):
+    """Say whether a set of problem hooks is still happening or when it stopped."""
+    still = [r for r in rows if r.get("ongoing")]
+    if still:
+        return still_fmt.format(n=len(still), verb="is" if len(still) == 1 else "are", names=_names(still))
+    last = max((r.get("last_seen") or "" for r in rows), default="")
+    return stopped_fmt.format(date=last) if last else ""
+
+
+def _summary(rows):
+    """Plain-language read of hook health, worst first; empty when no hook activity."""
+    out = []
+    broken = [r for r in rows if r["verdict"] == "broken"]
+    if broken:
+        note = _ongoing_note(
+            broken, " {n} {verb} still failing at the end of the window: {names}.",
+            " None are still failing; the last failure was on {date}.")
+        out.append(
+            f"{len(broken)} hook{_s(len(broken))} failed to run {BROKEN_MIN}+ times "
+            f"({sum(r['failed'] for r in broken):,} failures): {_names(broken)}.{note}"
+        )
+    looping = sorted((r for r in rows if r["retry_loops"]), key=lambda r: -r["retry_loops"])
+    if looping:
+        loops = sum(r["retry_loops"] for r in looping)
+        out.append(
+            f"{len(looping)} hook{_s(len(looping))} caused {loops:,} retry loop{_s(loops)} "
+            f"(the same guard blocking {RETRY_LOOP_MIN}+ times in a row): {_names(looping)}."
+        )
+    slow = sorted((r for r in rows if r["timed_out"] >= SLOW_MIN), key=lambda r: -r["timed_out"])
+    if slow:
+        out.append(
+            f"{len(slow)} hook{_s(len(slow))} timed out {SLOW_MIN}+ times "
+            f"({sum(r['timed_out'] for r in slow):,} timeouts): {_names(slow)}."
+        )
+    guarding = [r for r in rows if r["verdict"] == "guarding"]
+    if guarding:
+        out.append(
+            f"{len(guarding)} hook{_s(len(guarding))} only blocked actions and agents complied "
+            f"({sum(r['blocked'] for r in guarding):,} blocks): working as intended."
+        )
+    return out
+
+
 def _span(rows):
-    days = [d for r in rows for d in (r.get("first_seen"), r.get("last_seen")) if d]
-    if not days:
-        return ""
-    lo, hi = min(days), max(days)
-    return f" Seen on {lo}." if lo == hi else f" Seen {lo} to {hi}."
+    first = min((r.get("first_seen") or "9999" for r in rows), default="9999")
+    note = _ongoing_note(
+        rows, " Still failing at the end of the window: {names}.", " None have failed since {date}.")
+    return (f" First seen {first}." if first != "9999" else "") + note
 
 
 def hook_coaching_cards(agg):
@@ -395,8 +451,11 @@ def render_hook_health_card(agg):
             f'<td><span class="verdict" style="color:{fg}">{e(lbl)}</span></td>'
             f"<td>{failed}</td><td>{safe_int(r.get('timed_out'), 0):,}</td>"
             f"<td>{safe_int(r.get('blocked'), 0):,}</td><td>{safe_int(r.get('retry_loops'), 0):,}</td>"
-            f"<td>{safe_int(r.get('sessions'), 0):,}</td><td>{e(r.get('last_seen') or '—')}</td></tr>"
+            f"<td>{safe_int(r.get('sessions'), 0):,}</td>"
+            f"<td>{e(r.get('last_seen') or '—')}{' (ongoing)' if r.get('ongoing') else ''}</td></tr>"
         )
+    summ = "".join(f"<li>{e(line)}</li>" for line in (hh.get("summary") or []))
+    summ_html = f'<ul style="margin:0 0 var(--s3)">{summ}</ul>' if summ else ""
     more = safe_int(hh.get("hooks_total"), 0) - len(hooks)
     foot = f'<p class="chart-foot">Showing {len(hooks)} of {len(hooks) + more} hooks, worst first.</p>' if more > 0 else ""
     return (
@@ -408,6 +467,7 @@ def render_hook_health_card(agg):
         f"<strong>Friction</strong>: the same guard blocked {RETRY_LOOP_MIN}+ times in a row (a retry loop). "
         f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops."
         "</div>"
+        f"{summ_html}"
         '<table class="skill-table" style="width:100%">'
         "<thead><tr><th>Hook</th><th>Verdict</th><th>Failed to Run</th><th>Timed Out</th>"
         "<th>Guard Blocks</th><th>Retry Loops</th><th>Sessions</th><th>Last Seen</th></tr></thead>"
