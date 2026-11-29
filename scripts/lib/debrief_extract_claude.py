@@ -351,9 +351,9 @@ def extract_session(path, mtime=0.0):
                         continue
                     hooks.tool_ran()
                     if not block.get("is_error"):
-                        hooks.skill_loaded(skill_uses.get(uid))
+                        hooks.skill_loaded(skill_uses.get(tuid))
                     if block.get("is_error"):
-                        tool = use_id_to_tool.get(str(block.get("tool_use_id") or ""), "unknown")
+                        tool = use_id_to_tool.get(tuid, "unknown")
                         errors[tool] += 1
                         if skill_loads:
                             share = 1.0 / float(len(skill_loads))

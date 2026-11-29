@@ -132,6 +132,34 @@ b = why["PreToolUse:Bash hook"]
 assert b["phase"] == {"mid_session": 1} and b["kind"] == {"mid_session": 1} and b["trigger"] == {"git merge-base": 1}, b
 assert "Cannot commit/merge directly" in list(b["reason"])[0], b
 assert meta["hook_health"]["compactions"] == 1, meta["hook_health"]
+
+# Parallel calls: a Read and a Skill go out in one assistant message. The Read result must not
+# confirm the Skill load, so a block that arrives before the Skill result is "never loaded".
+# A tool result with no matching tool call must not crash extraction.
+import json, os
+par = os.path.join(os.path.dirname(sys.argv[2]), "par.jsonl")
+NUDGE = ("PreToolUse:Edit hook error: [${CLAUDE_PROJECT_DIR}/.claude/hooks/skill-nudge.sh]: BLOCKED (auto-hook): /r/go/x.go\n"
+         "That surface is governed by project skill(s) not loaded in this context: golang-engineering")
+def ts(i):
+    return "2026-11-20T11:00:%02d.000Z" % i
+recs = [
+    {"type": "user", "sessionId": "par", "timestamp": ts(1), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "orphan", "content": "ok"}]}},
+    {"type": "user", "sessionId": "par", "timestamp": ts(2), "message": {"role": "user", "content": [{"type": "text", "text": "Fix it"}]}},
+    {"type": "assistant", "sessionId": "par", "timestamp": ts(3), "message": {"role": "assistant", "id": "m1", "content": [
+        {"type": "tool_use", "id": "r1", "name": "Read", "input": {}},
+        {"type": "tool_use", "id": "s1", "name": "Skill", "input": {"skill": "golang-engineering"}}]}},
+    {"type": "user", "sessionId": "par", "timestamp": ts(4), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "r1", "content": "ok"}]}},
+    {"type": "assistant", "sessionId": "par", "timestamp": ts(5), "message": {"role": "assistant", "id": "m2", "content": [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]}},
+    {"type": "user", "sessionId": "par", "timestamp": ts(6), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "e1", "content": NUDGE, "is_error": True}]}},
+    {"type": "user", "sessionId": "par", "timestamp": ts(7), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s1", "content": "loaded"}]}},
+    {"type": "assistant", "sessionId": "par", "timestamp": ts(8), "message": {"role": "assistant", "id": "m3", "content": [{"type": "tool_use", "id": "e2", "name": "Edit", "input": {}}]}},
+    {"type": "user", "sessionId": "par", "timestamp": ts(9), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "e2", "content": NUDGE, "is_error": True}]}},
+]
+open(par, "w").write("\n".join(json.dumps(r) for r in recs) + "\n")
+pm, _ = C.extract_session(par, 1.0)
+pk = pm["hook_health"]["causes"]["skill-nudge.sh"]
+# First block: the Skill result had not arrived. Second block: it had, so the skill was loaded and lost.
+assert pk["kind"] == {"never_loaded": 1, "context_lost": 1}, pk
 PY
 
 # --- 3. Muse extractor: compaction + tool that was held by the hook ---
