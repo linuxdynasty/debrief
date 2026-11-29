@@ -19,6 +19,7 @@ from debrief_common import (
     ts_to_epoch,
     validate_facet,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 
 
@@ -219,7 +220,8 @@ def extract_session(path, mtime=0.0):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
+    bash_family, skill_uses = {}, {}
     touched_files = []
     touched_seen = set()
 
@@ -231,10 +233,15 @@ def extract_session(path, mtime=0.0):
             if last_ep is None or ep > last_ep:
                 last_ep = ep
         rtype = rec.get("type") or ""
+        if rtype == "system" and rec.get("subtype") == "compact_boundary":
+            hooks.note_compaction()
         if isinstance(rec.get("attachment"), dict):
             att = rec["attachment"]
             att_uid = str(att.get("toolUseID") or "")
-            hooks.claude_attachment(att, ep, turn=use_id_to_turn.get(att_uid, assistant_turn))
+            hooks.claude_attachment(
+                att, ep, turn=use_id_to_turn.get(att_uid, assistant_turn),
+                trigger=bash_family.get(att_uid) or use_id_to_tool.get(att_uid, ""),
+            )
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             assistants += 1
@@ -268,8 +275,8 @@ def extract_session(path, mtime=0.0):
                 elif btype == "tool_use" and block.get("name"):
                     tname = str(block["name"])
                     tools[tname] += 1
-                    if block.get("id"):
-                        uid = str(block["id"])
+                    uid = str(block.get("id") or "")
+                    if uid:
                         use_id_to_tool[uid] = tname
                         use_id_to_turn[uid] = assistant_turn
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -285,6 +292,8 @@ def extract_session(path, mtime=0.0):
                     elif tname == "Skill":
                         sk = canon_skill(inp.get("skill") or "")
                         if sk:
+                            if uid:
+                                skill_uses[uid] = sk
                             skill_loads.add(sk)
                             skill_first_turn.setdefault(sk, assistants)
                     elif tname in ("Read", "Edit", "Write", "MultiEdit"):
@@ -298,6 +307,8 @@ def extract_session(path, mtime=0.0):
                                 touched_files.append(fp[-120:])
                     elif tname == "Bash":
                         cmd = str(inp.get("command") or "")
+                        if uid:
+                            bash_family[uid] = command_families(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -338,12 +349,15 @@ def extract_session(path, mtime=0.0):
                     etxt = _block_text(block.get("content")) if block.get("is_error") else ""
                     # A call rejected by a guard hook is the guard working, not a tool error.
                     if block.get("is_error") and hooks.claude_tool_error(
-                        etxt, ep, turn=use_id_to_turn.get(tuid, assistant_turn), call_id=tuid
+                        etxt, ep, turn=use_id_to_turn.get(tuid, assistant_turn), call_id=tuid,
+                        trigger=bash_family.get(tuid) or use_id_to_tool.get(tuid, ""),
                     ):
                         continue
                     hooks.tool_ran()
+                    if not block.get("is_error"):
+                        hooks.skill_loaded(skill_uses.get(tuid))
                     if block.get("is_error"):
-                        tool = use_id_to_tool.get(str(block.get("tool_use_id") or ""), "unknown")
+                        tool = use_id_to_tool.get(tuid, "unknown")
                         errors[tool] += 1
                         if skill_loads:
                             share = 1.0 / float(len(skill_loads))

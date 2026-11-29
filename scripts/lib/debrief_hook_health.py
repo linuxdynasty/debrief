@@ -19,6 +19,7 @@ import re
 from collections import Counter, defaultdict
 
 from debrief_common import safe_int, truncate_text
+from debrief_hook_causes import GUARD_ERROR_RE as _GUARD_ERROR_RE, aggregate_causes, causes_to_meta, record_cause
 
 RETRY_LOOP_MIN = 3
 BROKEN_MIN = 3
@@ -41,7 +42,6 @@ _MISSING_SCRIPT_RE = re.compile(
 )
 _MUSE_KEY_RE = re.compile(r":([a-z_]+):def-([0-9a-f]{8})[0-9a-f]*$")
 _GENERIC_CMD_RE = re.compile(r"^command hook(\s+\d+)?$", re.IGNORECASE)
-_GUARD_ERROR_RE = re.compile(r"^\s*([A-Za-z]+(?::[\w.-]+)?) hook (?:blocking )?error:\s*(?:\[([^\]]*)\])?")
 _HOOK_FAIL_TEXT_RE = re.compile(
     r"\b(?:pre-tool|post-tool|pretooluse|posttooluse|stop|session)\s+hook\b[^\n]*\b"
     r"(?:failed|error|timed out|timeout|crashed|exited|exit status|no such file|not found)\b"
@@ -51,6 +51,7 @@ _HOOK_FAIL_TEXT_RE = re.compile(
 _DENIED_BY_HOOK_RE = re.compile(r"\b(?:blocked|denied|rejected)\s+by\s+(?:[a-z_-]+\s+)?hook\b", re.IGNORECASE)
 REASON_LABELS = {
     "missing_script": "script missing",
+    "not_executable": "script not executable",
     "output_too_large": "output over the size cap",
     "invalid_output": "invalid hook output",
     "crashed": "crashed",
@@ -98,7 +99,9 @@ def _exit_code(val):
 
 def _failure_reason(exit_code, text):
     """Classify a hook failure from its exit code and lower-cased error text."""
-    if exit_code in (126, 127) or "no such file" in text or "command not found" in text:
+    if exit_code == 126 or "permission denied" in text:
+        return ("failed", "not_executable")
+    if exit_code == 127 or "no such file" in text or "command not found" in text:
         return ("failed", "missing_script")
     if "timed out" in text or "timeout" in text:
         return ("timed_out", "timeout")
@@ -171,7 +174,17 @@ def is_hook_failure_text(text):
 class HookTracker:
     """Accumulates hook outcomes for one session, in transcript order."""
 
-    def __init__(self):
+    def __init__(self, tracks_skill_loads=False):
+        # Skills confirmed loaded so far this session. A load attempt that errored is not a load.
+        self.loaded_skills = set()
+        self._pending_skills = {}
+        # True for extractors that report confirmed loads; without it a demand's load state is unknown.
+        self.tracks_skill_loads = tracks_skill_loads
+        self.tool_calls = 0
+        self.compactions = 0
+        self.since_compact = 0
+        self.causes = defaultdict(lambda: defaultdict(Counter))
+        self.events = defaultdict(Counter)
         self.failed = Counter()
         self.timed_out = Counter()
         self.blocked = Counter()
@@ -205,9 +218,10 @@ class HookTracker:
         self._stamp(hook, "timed_out", ep)
         self.timed_out[hook] += 1
 
-    def record_blocked(self, hook, ep=None, turn=None):
+    def record_blocked(self, hook, ep=None, turn=None, text="", trigger=""):
         self._stamp(hook, "blocked", ep)
         self.blocked[hook] += 1
+        record_cause(self, hook, text, trigger)
         if hook == self._streak_hook:
             # Parallel tool calls in one assistant turn count as a single blocked turn, not a retry loop.
             if turn is not None and turn == self._streak_turn:
@@ -223,8 +237,31 @@ class HookTracker:
     def tool_ran(self):
         """A tool call got past the guards: any block streak is over."""
         self._streak_hook, self._streak, self._streak_turn = None, 0, None
+        self.tool_calls += 1
+        self.since_compact += 1
 
-    def muse_event(self, ev, ep=None, turn=None):
+    def skill_loaded(self, skill):
+        """A skill load completed successfully."""
+        if skill:
+            self.loaded_skills.add(skill)
+
+    def skill_attempt(self, key, skill):
+        """A skill load was requested by the tool call ``key``; ``call_result`` confirms it."""
+        if key and skill:
+            self._pending_skills.setdefault(key, []).append(skill)
+
+    def call_result(self, key, ok):
+        """The tool call ``key`` returned; its pending skill loads count only if it succeeded."""
+        for skill in (self._pending_skills.pop(key, ()) if key else ()):
+            if ok:
+                self.loaded_skills.add(skill)
+
+    def note_compaction(self):
+        """The harness compacted context; blocks soon after are attributed to it."""
+        self.compactions += 1
+        self.since_compact = 0
+
+    def muse_event(self, ev, ep=None, turn=None, trigger=""):
         """Record one Muse ``hook_run_terminal`` event at epoch ``ep``; returns its kind."""
         kind, reason = classify_muse_hook(ev)
         if kind == "ok":
@@ -234,22 +271,24 @@ class HookTracker:
         alias = _extract_script_from_detail(detail)
         if alias and alias != hook:
             self.aliases[hook] = alias
+        if kind != "blocked" and ev.get("event"):
+            self.events[hook][str(ev["event"])[:40]] += 1
         if kind == "blocked":
-            self.record_blocked(hook, ep, turn=turn)
+            self.record_blocked(hook, ep, turn=turn, text=detail, trigger=trigger)
         elif kind == "timed_out":
             self.record_timeout(hook, ep)
         else:
             self.record_failed(hook, reason, detail, ep)
         return kind
 
-    def tool_error(self, text, tool="", ep=None, turn=None):
+    def tool_error(self, text, tool="", ep=None, turn=None, trigger=""):
         """Classify a tool-result error across harnesses; returns True if it was a hook outcome."""
         s = str(text or "")
         if is_guard_block_text(s):
             m = _GUARD_ERROR_RE.match(s)
             raw = m.group(2) if (m and m.group(2)) else _extract_script_from_detail(s)
             fb = m.group(1) if m else (f"PreToolUse:{tool}" if tool else "")
-            self.record_blocked(hook_label(raw, fallback=fb), ep, turn=turn)
+            self.record_blocked(hook_label(raw, fallback=fb), ep, turn=turn, text=s, trigger=trigger or tool)
             return True
         if is_hook_failure_text(s):
             raw = _extract_script_from_detail(s)
@@ -263,7 +302,7 @@ class HookTracker:
             return True
         return False
 
-    def claude_tool_error(self, text, ep=None, turn=None, call_id=""):
+    def claude_tool_error(self, text, ep=None, turn=None, call_id="", trigger=""):
         """Record a Claude tool error if it is a guard block; returns True if so."""
         if not is_guard_block_text(text):
             return False
@@ -274,13 +313,15 @@ class HookTracker:
             self._blocked_call_ids.add(cid)
         m = _GUARD_ERROR_RE.match(str(text or ""))
         raw = m.group(2) if (m and m.group(2)) else _extract_script_from_detail(text)
-        self.record_blocked(hook_label(raw, fallback=m.group(1) if m else ""), ep, turn=turn)
+        self.record_blocked(hook_label(raw, fallback=m.group(1) if m else ""), ep, turn=turn, text=text, trigger=trigger)
         return True
 
-    def claude_attachment(self, att, ep=None, turn=None):
+    def claude_attachment(self, att, ep=None, turn=None, trigger=""):
         """Record a Claude ``hook_*`` attachment (non-blocking error, timeout, block)."""
         atype = att.get("type")
         hook = hook_label(att.get("command") or "", fallback=str(att.get("hookName") or att.get("hookEvent") or ""))
+        if atype in ("hook_non_blocking_error", "hook_cancelled") and att.get("hookEvent"):
+            self.events[hook][str(att["hookEvent"])[:40]] += 1
         if atype == "hook_non_blocking_error":
             detail = str(att.get("stderr") or "")
             kind, reason = _failure_reason(_exit_code(att.get("exitCode")), detail.lower())
@@ -296,7 +337,9 @@ class HookTracker:
                 if cid in self._blocked_call_ids:
                     return
                 self._blocked_call_ids.add(cid)
-            self.record_blocked(hook, ep, turn=turn)
+            msg = att.get("blockingError")
+            msg = msg.get("blockingError") if isinstance(msg, dict) else msg
+            self.record_blocked(hook, ep, turn=turn, text=str(msg or ""), trigger=trigger or str(att.get("hookEvent") or ""))
 
     def totals(self):
         return {k: sum(getattr(self, k).values()) for k in ("failed", "timed_out", "blocked", "retry_loops")}
@@ -315,6 +358,9 @@ class HookTracker:
             "reasons": {h: dict(c) for h, c in self.reasons.items()},
             "aliases": dict(self.aliases),
             "times": {h: dict(k) for h, k in self.times.items()},
+            "causes": causes_to_meta(self.causes),
+            "events": {h: dict(c) for h, c in self.events.items()},
+            "compactions": self.compactions,
         }
 
 
@@ -359,7 +405,7 @@ def aggregate_hook_health(metas):
         ``{"totals": {...}, "hooks": [row, ...], "hooks_total": int}`` with rows
         ordered worst first (broken, friction, slow, flaky, guarding).
     """
-    from debrief_hook_report import build_hook_coaching_cards, build_hook_summary  # late import: report imports us
+    from debrief_hook_report import build_hook_coaching_cards, build_hook_summary, hook_explanations  # late import: report imports us
 
     metas = list(metas)
     aliases = {}
@@ -402,6 +448,7 @@ def aggregate_hook_health(metas):
             flags["blocked"] |= int(bool(c["blocked"]))
             flags["looped"] |= int(bool(c["retry_loops"]))
         sess.update(flags)
+    why, compaction_hooks, compactions = aggregate_causes(metas, aliases)
     ends = [e for m in metas for e in (m.get("last_epoch") or m.get("first_epoch"),) if e]
     window_end = max(ends) if ends else 0.0
     out = []
@@ -420,8 +467,14 @@ def aggregate_hook_health(metas):
         row["ongoing"] = (window_end - max(problem)) <= ONGOING_WINDOW_S if problem else None
         row["last_failed"] = _day(max(t["failed"])) if t["failed"] else None
         row["failing"] = (window_end - max(t["failed"])) <= ONGOING_WINDOW_S if t["failed"] else None
+        # Why the guard fired (None when it never blocked or the sessions carry no block context).
+        row["why"] = why.get(hook)
         out.append(row)
     out.sort(key=lambda r: (VERDICT_ORDER.index(r["verdict"]), -(r["failed"] + r["timed_out"] + r["retry_loops"]), -r["blocked"], r["hook"]))
+    compaction = {
+        "compactions": compactions,
+        "failing_hooks": sorted(r["hook"] for r in out if r["failed"] and r["hook"] in compaction_hooks),
+    }
     return {
         "totals": {
             "failed": sum(r["failed"] for r in out),
@@ -433,6 +486,9 @@ def aggregate_hook_health(metas):
             "sessions_looped": sess["looped"],
         },
         "hooks": out[:MAX_HOOK_ROWS],
+        "compaction": compaction,
+        # Built from the untruncated rows, like coaching_cards, so a busy guard past MAX_HOOK_ROWS is kept.
+        "explanations": hook_explanations({"compaction": compaction}, rows=out),
         "hooks_total": len(out),
         "summary": build_hook_summary(out),
         "coaching_cards": build_hook_coaching_cards(out),

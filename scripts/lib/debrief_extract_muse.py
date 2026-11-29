@@ -18,6 +18,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text
 
 
@@ -118,8 +119,9 @@ def extract_session(path, mtime=0.0):
     skill_loads = set()
     skill_first_model_turn = {}
     skill_first_asst = {}
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
     batch_turn = 0
+    call_tools, hook_tools, skill_calls = {}, {}, {}
     msg_hours = Counter()
     fallback_hours = Counter()
     gaps = []
@@ -264,6 +266,7 @@ def extract_session(path, mtime=0.0):
             err_txt = str(outcome) if outcome else str(kind)
             if kind == "completed":
                 hooks.tool_ran()
+                hooks.skill_loaded(skill_calls.get(str(inner.get("call_id") or "")))
             elif not is_guard_block_text(err_txt):
                 # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
                 hooks.tool_ran()
@@ -326,11 +329,21 @@ def extract_session(path, mtime=0.0):
             elif ek == "skill_read_observed":
                 sk = canon_skill(ev.get("skill_id") or "")
                 if sk:
+                    hooks.skill_loaded(sk)
                     skill_loads.add(sk)
                     skill_first_model_turn.setdefault(sk, max(1, model_turns))
                     skill_first_asst.setdefault(sk, assistants)
+            elif ek == "hook_run_started":
+                held = ev.get("held_call") if isinstance(ev.get("held_call"), dict) else {}
+                run_id = str(ev.get("run_id") or "")
+                held_id = str(held.get("tool_call_id") or "")
+                if run_id and held_id:
+                    hook_tools[run_id] = call_tools.get(held_id, "")
             elif ek == "hook_run_terminal":
-                hooks.muse_event(ev, ep, turn=batch_turn or None)
+                run_id = str(ev.get("run_id") or "")
+                hooks.muse_event(ev, ep, turn=batch_turn or None, trigger=hook_tools.get(run_id, "") if run_id else "")
+            elif ek == "context_compaction_installed":
+                hooks.note_compaction()
             elif ek == "assistant_tool_calls_committed":
                 batch_turn += 1
                 tcalls = ev.get("tool_calls")
@@ -340,12 +353,16 @@ def extract_session(path, mtime=0.0):
                     tname = str(tc.get("name") or "")
                     cid = str(tc.get("call_id") or "")
                     args = tc.get("args")
+                    if cid:
+                        call_tools[cid] = (command_families(_extract_cmd_from_args(args)) or tname) if tname in ("bash", "run_command", "shell") else tname
                     if tname == "read_skill":
                         if not cid or cid not in read_seen:
                             if cid:
                                 read_seen.add(cid)
                             sk = _skill_from_read_skill(args)
                             if sk:
+                                if cid:
+                                    skill_calls[cid] = sk
                                 skill_loads.add(sk)
                                 skill_first_model_turn.setdefault(sk, max(1, model_turns))
                                 skill_first_asst.setdefault(sk, assistants)

@@ -21,6 +21,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 
 _SESSION_FILE_RE = re.compile(
@@ -236,7 +237,8 @@ def extract_session(path, mtime=0.0):
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, error_samples = [], [], []
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
+    call_triggers = {}
     gaps = []
     git_commits = git_pushes = 0
 
@@ -326,6 +328,7 @@ def extract_session(path, mtime=0.0):
                     if tool_path:
                         skill = _skill_from_path(tool_path)
                         if skill:
+                            hooks.skill_attempt(str(block.get("id") or ""), skill)
                             skill_loads.add(skill)
                             first_skill_turn.setdefault(skill, max(1, assistants))
                         lang = lang_from_path(tool_path)
@@ -336,17 +339,22 @@ def extract_session(path, mtime=0.0):
                             touched_files.append(tool_path[-120:])
                     command = args.get("command")
                     if isinstance(command, str):
+                        call_id = str(block.get("id") or "")
+                        if call_id and command:
+                            call_triggers[call_id] = command_families(command) or tool_name
                         if _GIT_COMMIT_RE.search(command):
                             git_commits += 1
                         if _GIT_PUSH_RE.search(command):
                             git_pushes += 1
             elif role == "toolResult":
+                tcid = str(msg.get("toolCallId") or "")
+                hooks.call_result(tcid, msg.get("isError") is not True)
                 if msg.get("isError") is not True:
                     hooks.tool_ran()
                     continue
                 tool_name = str(msg.get("toolName") or "unknown")
                 text = _text_of(msg.get("content"))
-                if hooks.tool_error(text, tool=tool_name, ep=ep, turn=assistants or None):
+                if hooks.tool_error(text, tool=tool_name, ep=ep, turn=assistants or None, trigger=call_triggers.get(tcid, tool_name)):
                     continue
                 hooks.tool_ran()
                 errors[tool_name] += 1
@@ -357,6 +365,8 @@ def extract_session(path, mtime=0.0):
                         post_err[name] += share
                 if len(error_samples) < 8:
                     error_samples.append(f"{tool_name}: {truncate_text(text, 140)}")
+        elif etype == "compaction":
+            hooks.note_compaction()
         elif etype == "usage":
             for idx, val in enumerate(_usage_tuple(rec.get("usage"))):
                 tokens[idx] += val

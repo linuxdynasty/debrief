@@ -19,6 +19,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 
 _SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
@@ -147,11 +148,14 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     st["tools"][tname] += 1
     inp = state.get("input") if isinstance(state.get("input"), dict) else {}
     low_t = tname.lower()
+    done = str(state.get("status") or "").lower() == "completed"
 
     if low_t in ("skill", "read_skill"):
         raw_sk = inp.get("id") or inp.get("name") or inp.get("skill") or ""
         sk = canon_skill(raw_sk)
         if sk:
+            if done:
+                st["hooks"].skill_loaded(sk)
             st["skill_loads"].add(sk)
             st["skill_first_turn"].setdefault(sk, max(1, st["assistants"]))
 
@@ -160,6 +164,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
         if isinstance(fp, str) and fp.strip():
             sk = _skill_from_path(fp)
             if sk:
+                if done:
+                    st["hooks"].skill_loaded(sk)
                 st["skill_loads"].add(sk)
                 st["skill_first_turn"].setdefault(sk, max(1, st["assistants"]))
             lang = lang_from_path(fp)
@@ -187,7 +193,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     err_val = state.get("error")
     if status == "error" or err_val:
         err_txt = str(err_val or state.get("output") or status)
-        if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn):
+        trig = (command_families(cmd) or tname) if isinstance(cmd, str) and cmd else tname
+        if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn, trigger=trig):
             return
         st["hooks"].tool_ran()
         st["errors"][tname] += 1
@@ -273,6 +280,8 @@ def _extract_v2(con, sid, st):
             txt = obj.get("text") or ""
             if isinstance(txt, str) and txt.strip():
                 _record_user_prompt(txt, ep, st)
+        elif mtype == "compaction":
+            st["hooks"].note_compaction()
         elif mtype == "assistant":
             st["assistants"] += 1
             if ep is not None:
@@ -380,6 +389,8 @@ def _extract_v1(con, sid, st):
             tname = str(obj.get("tool") or obj.get("name") or "unknown")
             state = obj.get("state") if isinstance(obj.get("state"), dict) else {}
             _handle_tool_call(tname, state, st, ep=ep, turn=mid or None)
+        elif ptype == "compaction":
+            st["hooks"].note_compaction()
         elif ptype == "step-finish":
             t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
             if t_in or t_out or t_cr or t_cw:
@@ -404,7 +415,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_in": defaultdict(float), "post_out": defaultdict(float),
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
-        "hooks": HookTracker(),
+        "hooks": HookTracker(tracks_skill_loads=True),
     }
     con = None
     close_con = False

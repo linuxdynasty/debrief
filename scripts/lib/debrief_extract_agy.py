@@ -20,6 +20,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 
 
@@ -195,7 +196,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
     touched_files = []
     touched_seen = set()
 
@@ -236,13 +237,18 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     continue
                 tname = str(tc["name"])
                 tools[tname] += 1
-                pending.append(tname)
                 args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                trig = tname
+                if tname == "run_command":
+                    cmd = _unquote(args.get("CommandLine") or "")
+                    trig = command_families(cmd) or tname
+                pending.append((tname, trig))
                 if tname in ("read_file", "view_file", "edit_file", "write_file"):
                     fp = _unquote(args.get("Path") or args.get("AbsolutePath") or "")
                     if fp:
                         sk = _skill_from_path(fp)
                         if sk:
+                            hooks.skill_attempt((assistants, len(pending) - 1), sk)
                             skill_loads.add(sk)
                             skill_first_turn.setdefault(sk, assistants)
                         lang = lang_from_path(fp)
@@ -252,7 +258,6 @@ def extract_session(path, mtime=0.0, db_cache=None):
                             touched_seen.add(fp)
                             touched_files.append(fp[-120:])
                 elif tname == "run_command":
-                    cmd = _unquote(args.get("CommandLine") or "")
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -274,12 +279,13 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     post_out[sk] += out_tok / n_sk
                     post_cr[sk] += cr_tok / n_sk
         elif rtype == "GENERIC":
-            tname = pending[pending_idx] if pending_idx < len(pending) else "unknown"
+            tname, trig = pending[pending_idx] if pending_idx < len(pending) else ("unknown", "unknown")
             pending_idx += 1
+            hooks.call_result((assistants, pending_idx - 1), not (rec.get("error") or rec.get("status") in ("ERROR", "INVALID")))
             if rec.get("error") or rec.get("status") in ("ERROR", "INVALID"):
                 err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
                 # Guard blocks and hook failures/timeouts are tracked separately from tool errors.
-                if hooks.tool_error(err_txt, tool=tname, ep=ep, turn=assistants or None):
+                if hooks.tool_error(err_txt, tool=tname, ep=ep, turn=assistants or None, trigger=trig):
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
@@ -309,6 +315,9 @@ def extract_session(path, mtime=0.0, db_cache=None):
             if txt and len(user_prompts) < 8:
                 user_prompts.append(txt)
         elif rtype == "CHECKPOINT":
+            # The harness writes "# Resuming from a compaction" at the top of a compaction checkpoint.
+            if str(rec.get("content") or "").lstrip("# \n").lower().startswith("resuming from a compaction"):
+                hooks.note_compaction()
             pending = []
             pending_idx = 0
 

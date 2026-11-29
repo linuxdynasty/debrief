@@ -2,7 +2,9 @@
 # scripts/tests/test-debrief-hook-health.sh — Verify hook outcomes are split into
 # broken hooks (could not run), slow hooks (timed out), and deliberate guard
 # blocks, and that only broken hooks, slow hooks, and retry loops are reported
-# as friction. A guard that blocks an action once is the hook working.
+# as friction. A guard that blocks an action once is the hook working. (Busy
+# guards do get a separate "Make X fire less" explanation card; that is covered
+# in test-debrief-hook-causes.sh.)
 set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,7 +32,9 @@ from debrief_hook_health import classify_muse_hook as c
 
 assert c({"status": "completed", "exit_code": 0}) == ("ok", "")
 assert c({"status": "failed", "exit_code": 127, "stderr": "zsh:1: no such file or directory: /r/.muse/hooks/guard-live-gate.sh"}) == ("failed", "missing_script")
-assert c({"status": "failed", "exit_code": 126}) == ("failed", "missing_script")
+# Exit 126 / permission denied means the script exists but cannot be executed.
+assert c({"status": "failed", "exit_code": 126}) == ("failed", "not_executable")
+assert c({"status": "failed", "exit_code": 1, "stderr": "zsh:1: permission denied: /r/.muse/hooks/stop-failure.sh"}) == ("failed", "not_executable")
 assert c({"status": "failed", "exit_code": None, "error": "output_too_large: hook stderr exceeded its 16384-byte cap"}) == ("failed", "output_too_large")
 assert c({"status": "failed", "exit_code": 0, "error": "`hookSpecificOutput.hookEventName` must be `PreCompact`"}) == ("failed", "invalid_output")
 assert c({"status": "failed", "exit_code": 1, "stderr": "boom"}) == ("failed", "crashed")

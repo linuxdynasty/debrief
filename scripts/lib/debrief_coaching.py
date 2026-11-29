@@ -178,7 +178,8 @@ def build_coaching_playbook(agg, health):
         })
 
     # --- FOR YOUR AGENTS (skills, rules & hooks to fix) ---
-    # Guard blocks alone are the hooks working; only broken, looping, or slow hooks get a card.
+    # Guard blocks are the hooks working, never friction: friction cards need a broken, looping, or slow
+    # hook. The busiest guard also gets one "Make X fire less" card explaining why it fired.
     for_agents.extend(hook_coaching_cards(agg))
 
     fnf = safe_int(err_cats.get("File Not Found"), 0)
