@@ -236,7 +236,7 @@ def extract_session(path, mtime=0.0):
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, error_samples = [], [], []
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
     gaps = []
     git_commits = git_pushes = 0
 
@@ -293,6 +293,7 @@ def extract_session(path, mtime=0.0):
                 for match in _SLASH_SKILL_RE.finditer(text):
                     name = canon_skill(match.group(1))
                     if name:
+                        hooks.skill_loaded(name)
                         skill_loads.add(name)
                         first_skill_turn.setdefault(name, max(1, assistants))
             elif role == "assistant":
@@ -326,6 +327,7 @@ def extract_session(path, mtime=0.0):
                     if tool_path:
                         skill = _skill_from_path(tool_path)
                         if skill:
+                            hooks.skill_attempt(str(block.get("id") or ""), skill)
                             skill_loads.add(skill)
                             first_skill_turn.setdefault(skill, max(1, assistants))
                         lang = lang_from_path(tool_path)
@@ -341,6 +343,7 @@ def extract_session(path, mtime=0.0):
                         if _GIT_PUSH_RE.search(command):
                             git_pushes += 1
             elif role == "toolResult":
+                hooks.call_result(str(msg.get("toolCallId") or ""), msg.get("isError") is not True)
                 if msg.get("isError") is not True:
                     hooks.tool_ran()
                     continue

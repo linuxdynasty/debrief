@@ -171,11 +171,12 @@ def is_hook_failure_text(text):
 class HookTracker:
     """Accumulates hook outcomes for one session, in transcript order."""
 
-    def __init__(self):
+    def __init__(self, tracks_skill_loads=False):
         # Skills confirmed loaded so far this session. A load attempt that errored is not a load.
         self.loaded_skills = set()
-        # Set by extractors that report confirmed loads; without it a demand's load state is unknown.
-        self.tracks_skill_loads = False
+        self._pending_skills = {}
+        # True for extractors that report confirmed loads; without it a demand's load state is unknown.
+        self.tracks_skill_loads = tracks_skill_loads
         self.tool_calls = 0
         self.compactions = 0
         self.since_compact = 0
@@ -240,6 +241,17 @@ class HookTracker:
         """A skill load completed successfully."""
         if skill:
             self.loaded_skills.add(skill)
+
+    def skill_attempt(self, key, skill):
+        """A skill load was requested by the tool call ``key``; ``call_result`` confirms it."""
+        if skill:
+            self._pending_skills.setdefault(key, []).append(skill)
+
+    def call_result(self, key, ok):
+        """The tool call ``key`` returned; its pending skill loads count only if it succeeded."""
+        for skill in self._pending_skills.pop(key, ()):
+            if ok:
+                self.loaded_skills.add(skill)
 
     def note_compaction(self):
         """The harness compacted context; blocks soon after are attributed to it."""

@@ -220,8 +220,7 @@ def extract_session(path, mtime=0.0):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
-    hooks = HookTracker()
-    hooks.tracks_skill_loads = True
+    hooks = HookTracker(tracks_skill_loads=True)
     bash_family, skill_uses = {}, {}
     touched_files = []
     touched_seen = set()

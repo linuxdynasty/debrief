@@ -227,7 +227,7 @@ def extract_session(path, mtime=0.0):
     subagent_roles, session_models, msg_hours, interjection_reasons = Counter(), Counter(), Counter(), Counter()
     skill_loads, touched_seen = set(), set()
     skill_first_turn, call_tools, call_turns = {}, {}, {}
-    hooks, call_batch, in_call_batch = HookTracker(), 0, False
+    hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     has_usage_rec = False
     ur_in = ur_out = ur_cr = ur_cw = tc_in = tc_out = tc_cr = tc_cw = 0
@@ -346,6 +346,7 @@ def extract_session(path, mtime=0.0):
             for m in _SKILL_PATH_RE.finditer(raw_arg):
                 sk = _skill_from_path(m.group(1))
                 if sk:
+                    hooks.skill_attempt(cid, sk)
                     skill_loads.add(sk)
                     skill_first_turn.setdefault(sk, max(1, assistants))
             if tname.lower() in ("skill", "read_skill"):
@@ -356,6 +357,7 @@ def extract_session(path, mtime=0.0):
                 if isinstance(parsed, dict):
                     sk = canon_skill(parsed.get("skill") or parsed.get("name") or parsed.get("id") or "")
                     if sk:
+                        hooks.skill_attempt(cid, sk)
                         skill_loads.add(sk)
                         skill_first_turn.setdefault(sk, max(1, assistants))
             if re.search(r"\bgit\s+commit\b", raw_arg):
@@ -382,11 +384,14 @@ def extract_session(path, mtime=0.0):
                 subagent_roles[role_s] += 1
                 if len(subagent_runs) < 10:
                     subagent_runs.append({"role": role_s})
+        elif rtype == "compacted":
+            hooks.note_compaction()
         elif rtype == "response_item" and pt in ("function_call_output", "custom_tool_call_output"):
             in_call_batch = False
             cid = str(pl.get("call_id") or "")
             tname = call_tools.get(cid, "exec")
             out_txt = _output_text(pl.get("output"))
+            hooks.call_result(cid, not _output_is_error(out_txt))
             if _output_is_error(out_txt):
                 if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=call_turns.get(cid) or assistants or None):
                     continue

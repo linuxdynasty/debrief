@@ -195,7 +195,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     assistant_tail = []
     subagent_runs = []
     error_samples = []
-    hooks = HookTracker()
+    hooks = HookTracker(tracks_skill_loads=True)
     touched_files = []
     touched_seen = set()
 
@@ -243,6 +243,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     if fp:
                         sk = _skill_from_path(fp)
                         if sk:
+                            hooks.skill_attempt((assistants, len(pending) - 1), sk)
                             skill_loads.add(sk)
                             skill_first_turn.setdefault(sk, assistants)
                         lang = lang_from_path(fp)
@@ -276,6 +277,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         elif rtype == "GENERIC":
             tname = pending[pending_idx] if pending_idx < len(pending) else "unknown"
             pending_idx += 1
+            hooks.call_result((assistants, pending_idx - 1), not (rec.get("error") or rec.get("status") in ("ERROR", "INVALID")))
             if rec.get("error") or rec.get("status") in ("ERROR", "INVALID"):
                 err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
                 # Guard blocks and hook failures/timeouts are tracked separately from tool errors.
@@ -309,6 +311,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
             if txt and len(user_prompts) < 8:
                 user_prompts.append(txt)
         elif rtype == "CHECKPOINT":
+            if "compaction" in str(rec.get("content") or "").lower():
+                hooks.note_compaction()
             pending = []
             pending_idx = 0
 

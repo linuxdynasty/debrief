@@ -119,8 +119,7 @@ def extract_session(path, mtime=0.0):
     skill_loads = set()
     skill_first_model_turn = {}
     skill_first_asst = {}
-    hooks = HookTracker()
-    hooks.tracks_skill_loads = True
+    hooks = HookTracker(tracks_skill_loads=True)
     batch_turn = 0
     call_tools, hook_tools, skill_calls = {}, {}, {}
     msg_hours = Counter()

@@ -29,12 +29,13 @@ from debrief_common import canon_skill, safe_int
 COLD_START_CALLS = 10
 POST_COMPACT_CALLS = 15
 MAX_KEYS = 12
-REASON_MAX = 140
+REASON_MAX = 200
 CAUSE_KINDS = ("phase", "kind", "trigger", "reason", "demands", "demand_state")
 
 GUARD_ERROR_RE = re.compile(r"^\s*([A-Za-z]+(?::[\w.-]+)?) hook (?:blocking )?error:\s*(?:\[([^\]]*)\])?")
 _PATH_RE = re.compile(r"(?:(?<=\s)|^)(?:~|\.{1,2})?/[^\s'\"`,;)]+")
-_SKILL_LIST_RE = re.compile(r"(skill(?:\(s\)|s)?\b[^:]{0,60}:\s*)(\S.*)$", re.IGNORECASE)
+_SKILL_WORD_RE = re.compile(r"skill(?:\(s\)|s)?\b", re.IGNORECASE)
+_SKILL_TAIL_RE = re.compile(r"[^:]{0,60}:\s*(\S.*)$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]+$")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SUBCOMMAND_RE = re.compile(r"^[a-z][a-z0-9:_-]*$")
@@ -73,14 +74,17 @@ def parse_block_message(text):
             break
     demands = []
     for i, line in enumerate(lines):
-        sm = _SKILL_LIST_RE.search(line)
-        if not sm:
-            continue
-        toks = [t for t in re.split(r"[,\s]+", sm.group(2).strip()) if t]
-        # A skill list is short and name-shaped; prose after a colon is not.
-        if toks and len(toks) <= 8 and all(_NAME_RE.match(t) for t in toks) and (len(toks) == 1 or any("-" in t for t in toks)):
-            demands = toks
-            lines[i] = line[:sm.start(2)] + "<skills>"
+        # Try each "skill" on the line: an earlier one may sit inside the hook's own path.
+        for wm in _SKILL_WORD_RE.finditer(line):
+            sm = _SKILL_TAIL_RE.match(line, wm.end())
+            if not sm:
+                continue
+            toks = [t for t in re.split(r"[,\s]+", sm.group(1).strip()) if t]
+            # A skill list is short and name-shaped; prose after a colon is not.
+            if toks and len(toks) <= 8 and all(_NAME_RE.match(t) for t in toks) and (len(toks) == 1 or any("-" in t for t in toks)):
+                demands = toks
+                lines[i] = line[:sm.start(1)] + "<skills>"
+                break
     reason = _PATH_RE.sub("<path>", " ".join(lines))
     return re.sub(r"\s+", " ", reason).strip()[:REASON_MAX], demands
 
