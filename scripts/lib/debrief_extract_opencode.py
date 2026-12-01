@@ -16,13 +16,12 @@ from debrief_common import (
     epoch_to_utc_hour,
     lang_from_path,
     safe_int,
+    skill_from_read_path,
     truncate_text,
     ts_to_epoch,
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
-
-_SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
 
 
 def default_roots():
@@ -109,13 +108,6 @@ def discover(roots, since_epoch):
     return out
 
 
-def _skill_from_path(raw_path):
-    parts = [seg for seg in str(raw_path or "").replace("\\", "/").split("/") if seg]
-    if len(parts) < 3 or parts[-1] != "SKILL.md" or "skills" not in parts[:-2]:
-        return ""
-    return canon_skill(parts[-2])
-
-
 def _extract_model_name(raw_model):
     if isinstance(raw_model, dict):
         return str(raw_model.get("id") or raw_model.get("modelID") or "")[:60]
@@ -162,7 +154,7 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     for key in ("filePath", "file_path", "path", "Path", "target_file"):
         fp = inp.get(key)
         if isinstance(fp, str) and fp.strip():
-            sk = _skill_from_path(fp)
+            sk = skill_from_read_path(tname, fp, read_tools=("read", "read_file", "view_file"))
             if sk:
                 if done:
                     st["hooks"].skill_loaded(sk)

@@ -15,6 +15,7 @@ from debrief_common import (
     lang_from_path,
     load_json_lines,
     safe_int,
+    skill_from_read_path,
     truncate_text,
     ts_to_epoch,
 )
@@ -369,6 +370,13 @@ def extract_session(path, mtime=0.0):
                     elif tname in ("read_file", "edit_file", "write_file"):
                         fp = _extract_path_from_args(args)
                         if fp:
+                            sk = skill_from_read_path(tname, fp, read_tools=("read_file",))
+                            if sk:
+                                if cid:
+                                    skill_calls[cid] = sk
+                                skill_loads.add(sk)
+                                skill_first_model_turn.setdefault(sk, max(1, model_turns))
+                                skill_first_asst.setdefault(sk, assistants)
                             lang = lang_from_path(fp)
                             if lang:
                                 languages[lang] += 1

@@ -99,6 +99,22 @@ def _fmt_eval_win(row):
     return f"{wr} (±{nb})" if nb is not None else wr
 
 
+def _fmt_sessions_used(row):
+    """Render mined session loads with a main/subagent split when subagents loaded it."""
+    mined = safe_int(row.get("mined_loads"), 0)
+    if "main_loads" in row or "subagent_loads" in row:
+        main_l = safe_int(row.get("main_loads"), mined)
+        sub_l = safe_int(row.get("subagent_loads"), 0)
+        title = f"{main_l} main / {sub_l} subagent"
+        if sub_l > 0:
+            return (
+                f'<td class="num" title="{_e(title)}">'
+                f'{mined} <span class="meta-sub">({main_l} main / {sub_l} sub)</span></td>'
+            )
+        return f'<td class="num" title="{_e(title)}">{mined}</td>'
+    return f'<td class="num">{mined}</td>'
+
+
 def _render_flywheel_summary(agg):
     skill_costs = agg.get("skill_costs") or {}
     per_skill = skill_costs.get("per_skill") or []
@@ -194,7 +210,7 @@ def render_harness_skill_section(agg):
         evw = _fmt_eval_win(row)
         s_rows.append(
             f'<tr><td><code>{_e(row["skill"])}</code></td>'
-            f'<td class="num">{_e(row["mined_loads"])}</td>'
+            f'{_fmt_sessions_used(row)}'
             f'<td class="num">{_e(row["hook_loads"])}</td>'
             f'<td class="num">{_e(fp)}</td>'
             f'<td class="num">{_e(cost)}</td>'
@@ -208,7 +224,7 @@ def render_harness_skill_section(agg):
         '<details class="col-guide note">'
         '<summary>How to read this scorecard</summary>'
         '<ul>'
-        '<li><strong>Sessions Used</strong>: Chats that loaded this skill in transcripts (higher = more impact if you improve it).</li>'
+        '<li><strong>Sessions Used</strong>: Chats that loaded this skill in transcripts, with a <code>(main / sub)</code> split when subagents loaded it (higher = more impact if you improve it).</li>'
         '<li><strong>Hook Loads / Nudged %</strong>: Loads caught by live hooks, and how often a hook had to remind the agent to load it (lower Nudged % is better; high % means the skill description is not triggering naturally).</li>'
         '<li><strong>Total Tokens</strong>: This skill\'s equal share of all tokens spent in sessions that loaded it.</li>'
         '<li><strong>Skill Overhead (tok)</strong>: Estimated extra tokens spent keeping the <code>SKILL.md</code> text in context across turns (high overhead = good candidate to trim or split into <code>references/</code>).</li>'
@@ -238,7 +254,7 @@ def render_harness_skill_section(agg):
         '<div class="chart-title">Top Skills (Flywheel Scorecard)</div>'
         '<div class="table-scroll"><table><thead><tr>'
         '<th>Skill</th>'
-        '<th class="num" title="Chats that loaded this skill in transcripts">Sessions Used</th>'
+        '<th class="num" title="Chats that loaded this skill in transcripts (main / subagent split shown when subagents loaded it)">Sessions Used</th>'
         '<th class="num" title="Loads captured by live hooks">Hook Loads</th>'
         '<th class="num" title="Percent of hook loads forced after a nudge block (lower is better)">Nudged %</th>'
         '<th class="num" title="Equal share of total session tokens">Total Tokens</th>'

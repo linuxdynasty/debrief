@@ -39,11 +39,20 @@ def _read_hook_events(log_paths, since_str):
     return events, dropped
 
 
-def _aggregate_hooks(hook_events, mined_skills, skill_costs_by_skill=None, metas=None):
+def _aggregate_hooks(
+    hook_events,
+    mined_skills,
+    skill_costs_by_skill=None,
+    metas=None,
+    main_loads=None,
+    subagent_loads=None,
+):
     """Join hook loads with mined loads; each row also carries cost fields.
 
     ``mined_skills`` maps canonical skill to mined load count (Counter or
-    dict). ``skill_costs_by_skill`` maps canonical skill to its
+    dict). ``main_loads`` and ``subagent_loads`` partition ``mined_skills``
+    across top-level vs child/subagent sessions (defaulting to all main when
+    omitted). ``skill_costs_by_skill`` maps canonical skill to its
     ``attribute_skill_costs`` per-skill row (attributed_tokens_in/out/total,
     attributed_errors, token_bearing_sessions); skills absent from it report
     zeros. ``metas`` (session metas) feeds ``hooks_summary["agy"]``. Returns
@@ -101,6 +110,12 @@ def _aggregate_hooks(hook_events, mined_skills, skill_costs_by_skill=None, metas
         mined_counts = mined_skills
     else:
         mined_counts = Counter(dict(mined_skills or {}))
+    if main_loads is None and subagent_loads is None:
+        main_counts = mined_counts
+        sub_counts = Counter()
+    else:
+        main_counts = main_loads if isinstance(main_loads, Counter) else Counter(dict(main_loads or {}))
+        sub_counts = subagent_loads if isinstance(subagent_loads, Counter) else Counter(dict(subagent_loads or {}))
     costs = skill_costs_by_skill or {}
     all_sk = sorted(set(hook_loads) | set(mined_counts),
                     key=lambda s: (-(mined_counts[s] + hook_loads[s]), s))
@@ -115,6 +130,8 @@ def _aggregate_hooks(hook_events, mined_skills, skill_costs_by_skill=None, metas
             "forced": hook_forced[s],
             "forced_pct": round(100 * hook_forced[s] / hook_loads[s]) if hook_loads[s] else None,
             "mined_loads": mined_counts[s],
+            "main_loads": main_counts[s],
+            "subagent_loads": sub_counts[s],
             "goal_sessions": len(goal_s),
             "no_progress_share_pct": round(100 * no_prog / len(goal_s)) if goal_s else None,
             "attributed_tokens_in": cost.get("attributed_tokens_in", 0.0),
@@ -164,7 +181,8 @@ def agy_hook_caveats(join):
         return []
     return [
         "Antigravity (agy) hook telemetry is absent from this window (agy hooks are opt-in: "
-        "./install.sh --hooks --repo, or --hooks --global agy); agy skill loads come from transcript mining."
+        "debrief install --harness agy --with-hooks, or ./install.sh --harness agy --with-hooks); "
+        "agy skill loads come from transcript mining."
     ]
 
 

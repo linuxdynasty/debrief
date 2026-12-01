@@ -8,6 +8,7 @@ import sys
 import time
 
 from debrief_common import VALID_HARNESSES, resolve_since, safe_int
+from debrief_topology import build_session_tree, rollup_skills_for_root
 
 
 def _fail(msg, code=2):
@@ -159,18 +160,15 @@ def resolve_current_session(metas_by_key, harnesses, cwd=None, env=None, now_epo
     now = float(now_epoch) if now_epoch is not None else time.time()
     cwd_norm = _norm_path(cwd or os.getcwd())
     cwd_base = os.path.basename(cwd_norm)
-    child_ids = set()
-    for m in metas_by_key.values():
-        h = m.get("harness")
-        for cid in m.get("child_sessions") or []:
-            child_ids.add((h, cid))
+    tree = build_session_tree(metas_by_key)
+    child_keys = tree["children"]
 
     recent = []
-    for m in metas_by_key.values():
+    for k, m in metas_by_key.items():
         h = m.get("harness")
         if h not in harnesses:
             continue
-        if m.get("parent_session") or (h, m.get("id")) in child_ids:
+        if k in child_keys or m.get("parent_session"):
             continue
         ep = _meta_epoch(m)
         if ep <= 0 or (now - ep) > CURRENT_RECENCY_WINDOW_S:
@@ -242,24 +240,9 @@ def filter_metas_by_sessions(metas_by_key, specs, include_children=True):
 
     selected = set(matched_roots)
     if include_children:
-        by_id = {(m["harness"], m["id"]): k for k, m in metas_by_key.items()}
-        parent_to_kids = {}
-        for k, m in metas_by_key.items():
-            h = m["harness"]
-            pid = m.get("parent_session")
-            if pid and (h, pid) in by_id:
-                parent_to_kids.setdefault(by_id[(h, pid)], set()).add(k)
-            for cid in m.get("child_sessions") or []:
-                ck = by_id.get((h, cid))
-                if ck:
-                    parent_to_kids.setdefault(k, set()).add(ck)
-        frontier = list(matched_roots)
-        while frontier:
-            cur = frontier.pop()
-            for ck in parent_to_kids.get(cur, ()):
-                if ck not in selected:
-                    selected.add(ck)
-                    frontier.append(ck)
+        tree = build_session_tree(metas_by_key)
+        for rk in matched_roots:
+            selected.update(tree["descendants_of"].get(rk) or ())
 
     filtered = {k: metas_by_key[k] for k in selected}
     return filtered, matched_roots, missing
@@ -321,12 +304,15 @@ def build_scope_meta(harnesses, project, since_str, days, all_time, session_ids=
 
 def session_detail_rows(metas_by_key, children_keys, facets_by_key, limit=25):
     """Build compact per-session detail rows for explicit-session or single-session reports."""
+    tree = build_session_tree(metas_by_key)
+    skip_children = tree["children"] if children_keys is None else set(children_keys)
     rows = []
     for k, m in metas_by_key.items():
-        if k in children_keys:
+        if k in skip_children:
             continue
         f = facets_by_key.get(k) or {}
         errs = sum((m.get("errors") or {}).values())
+        rollup = rollup_skills_for_root(k, metas_by_key, tree=tree)
         rows.append({
             "session_id": str(m.get("id") or ""),
             "harness": str(m.get("harness") or ""),
@@ -336,8 +322,10 @@ def session_detail_rows(metas_by_key, children_keys, facets_by_key, limit=25):
             "prompts": safe_int(m.get("prompts"), 0),
             "tool_calls": safe_int(m.get("tool_calls"), 0),
             "errors": safe_int(errs, 0),
-            "skills": sorted(set(m.get("skill_loads") or [])),
-            "child_count": len(m.get("child_sessions") or []),
+            "skills": rollup["main_skills"],
+            "subagent_skills": rollup["subagent_skills"],
+            "all_skills": rollup["all_skills"],
+            "child_count": rollup["child_count"],
             "outcome": f.get("outcome") or None,
             "goal": f.get("underlying_goal") or None,
             "friction_detail": f.get("friction_detail") or None,
@@ -357,7 +345,16 @@ def render_single_session_banner(agg):
         return ""
     d = details[0]
     esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
-    skills = ", ".join(d.get("skills") or []) or "none"
+    main_skills = list(d.get("skills") or [])
+    sub_skills = list(d.get("subagent_skills") or [])
+    if main_skills and sub_skills:
+        skills = f"main: {', '.join(main_skills)} · subagents: {', '.join(sub_skills)}"
+    elif main_skills:
+        skills = ", ".join(main_skills)
+    elif sub_skills:
+        skills = f"subagents: {', '.join(sub_skills)}"
+    else:
+        skills = "none"
     goal = d.get("goal") or "Not yet reviewed (run prepare + session review step for goal and outcome)."
     outcome = d.get("outcome") or "unclassified"
     fric = d.get("friction_detail") or ""

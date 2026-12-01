@@ -12,11 +12,12 @@ import os
 from debrief_common import canon_skill
 
 # A live router beats a custom decider, which beats the lexical rubric proxy.
-DECIDER_RANK = {"rubric": 0, "cmd": 1, "claude": 2, "agy": 2, "muse": 2, "codex": 2, "opencode": 2}
+_LIVE_DECIDERS = frozenset({"claude", "agy", "muse", "codex", "opencode", "pi"})
+DECIDER_RANK = {"rubric": 0, "cmd": 1, **{h: 2 for h in _LIVE_DECIDERS}}
 DECIDER_NOTES = {
     "rubric": "rubric = offline lexical overlap between the prompt and name+description (a proxy).",
     "cmd": "cmd = a custom decider command.",
-    "live": "claude/agy/muse/codex/opencode = router-prompt mode over the name+description catalog, not the native skill trigger rate.",
+    "live": "claude/agy/muse/codex/opencode/pi = router-prompt mode over the name+description catalog, not the native skill trigger rate.",
 }
 _METRICS = ("precision", "recall", "f1", "trigger_rate", "false_trigger_rate")
 
@@ -121,7 +122,7 @@ def render_trigger_card(agg):
     ) or "<tr><td colspan=7>No labelled trigger results.</td></tr>"
     seen = {e["decider"] for by in (stats.get("per_skill") or {}).values() for e in by.values()}
     notes = [DECIDER_NOTES["rubric"]] * ("rubric" in seen) + [DECIDER_NOTES["cmd"]] * ("cmd" in seen)
-    notes += [DECIDER_NOTES["live"]] * bool(seen & {"claude", "agy", "muse", "codex", "opencode"})
+    notes += [DECIDER_NOTES["live"]] * bool(seen & _LIVE_DECIDERS)
     return (
         '<div class="chart-card" style="overflow-x:auto">'
         '<div class="chart-title">Trigger Precision / Recall</div>'
