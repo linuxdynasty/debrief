@@ -393,13 +393,13 @@ def render_pareto_card(agg):
         '<div class="card-hint" style="margin-bottom:10px">'
         'Plots every skill across <strong>quality</strong>, <strong>context tokens burned</strong>, and <strong>friction</strong> (errors, redirects, nudges, or latency). '
         'The <strong>Pareto frontier</strong> (green line) marks your best trade-off skills — no peer matches them on every metric while beating them on at least one. '
-        'Red dots are outperformed by a peer and worth trimming, tuning, or reverting to a stronger commit.'
+        'Red dots are outperformed by a peer and worth trimming or tuning; when a HEAD regression is flagged below, revert or fix that commit.'
         '</div>'
     ]
     if regs:
         reg_li = "".join(
             f'<li><strong>{_e(r["skill"])} ({_e(r["harness"])})</strong>: latest commit <code>{_e(r["head_sha"])}</code> '
-            f'performed no better on quality, token cost, or friction — and worse on at least one — than earlier commit(s) <code>{_e(", ".join(r["dominated_by"]))}</code> — revert or fix before keeping this edit.</li>'
+            f'performed no better on the metrics recorded for both commits — and worse on at least one — than earlier commit(s) <code>{_e(", ".join(r["dominated_by"]))}</code> — revert or fix before keeping this edit.</li>'
             for r in regs
         )
         parts.append(
@@ -447,7 +447,7 @@ def render_pareto_card(agg):
         )
         dom_html = (
             '<div class="table-scroll"><table class="skill-table">'
-            '<thead><tr><th>Skill to Tune</th><th>Group</th><th class="num">Effectiveness</th><th class="num">Overhead / Load</th><th class="num">Errors / Load</th><th>Outperformed By</th></tr></thead>'
+            '<thead><tr><th>Skill to Tune</th><th>Group</th><th class="num">Effectiveness</th><th class="num">Overhead / Load</th><th class="num">Friction / Load</th><th>Outperformed By</th></tr></thead>'
             f'<tbody>{"".join(dom_rows)}</tbody></table></div>{more_note}'
         ) if dom_rows else '<div class="card-hint">Every active skill in this group is a top performer (none outperformed by a peer).</div>'
         hv_txt = f"{primary['hypervolume']:.3f}" if primary.get("hypervolume") is not None else "n/a"
@@ -462,7 +462,7 @@ def render_pareto_card(agg):
             '<details class="note"><summary>How to read</summary><p>'
             'Compares skills on effectiveness (higher is better) vs. context tokens spent per load (lower is better). '
             '<strong>Top performers</strong> are not beaten by any peer; <strong>Best balance</strong> (star) is the strongest overall trade-off; '
-            '<strong>Outperformed</strong> skills have more errors or overhead than another skill in the same group.'
+            '<strong>Outperformed</strong> skills are no better on effectiveness, overhead, or friction — and worse on at least one — than another skill in the same group.'
             '</p></details>'
             f'<div class="plot-scroll">{svg_html}</div>{zero_ov_note}'
             f'<div>{dom_html}</div>'

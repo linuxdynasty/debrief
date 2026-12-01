@@ -65,6 +65,31 @@ assert pf["dominated"][0]["skill"] == "bloated-lag"
 assert "lean-star" in pf["dominated"][0]["dominated_by"]
 assert pf["knee_skill"] in ("lean-star", "heavy-ace")
 assert pf["hypervolume"] > 0.0
+
+# 1d. Rendered copy accurately describes friction axis, weak dominance, portfolio vs commit scope, and missing cost axis
+card_p = dp.render_pareto_card({"pareto": res_p})
+assert "Friction / Load" in card_p, "portfolio table header must label friction_per_load as Friction / Load"
+assert "Errors / Load" not in card_p, "stale Errors / Load header must not appear"
+assert "more errors or overhead" not in card_p, "How-to-read must describe friction, not just errors"
+assert "trimming or tuning; when a HEAD regression is flagged below, revert or fix that commit." in card_p, (
+    "portfolio intro must not tell readers to revert a commit for cross-skill dots"
+)
+
+eval_trends_nocost = {
+    "per_skill": {
+        "quality-only": [
+            {"harness": "claude", "skill_sha": "1111aaaa", "sha_short": "1111aaaa", "win_rate": 0.90, "noise_band": 0.05, "tool_errors_delta": 0.0, "last_recorded_at": "2026-11-01T00:00:00Z"},
+            {"harness": "claude", "skill_sha": "2222bbbb", "sha_short": "2222bbbb", "win_rate": 0.65, "noise_band": 0.05, "tool_errors_delta": 0.0, "last_recorded_at": "2026-11-02T00:00:00Z"},
+        ]
+    }
+}
+res_nc = dp.compute_pareto_analysis([], eval_trends_nocost)
+assert len(res_nc["head_regressions"]) == 1
+assert res_nc["head_regressions"][0]["head_cost_delta"] is None
+card_nc = dp.render_pareto_card({"pareto": res_nc})
+assert "performed no better on the metrics recorded for both commits" in card_nc
+alert_html = card_nc.split("Pareto HEAD Regression Alert", 1)[1].split("</div>", 1)[0]
+assert "token cost" not in alert_html, f"HEAD alert must not claim token cost was compared when cost_delta is None: {alert_html}"
 PY
 echo "ok - noise-aware Pareto dominance, knee point, HEAD regression, and portfolio stratification"
 
