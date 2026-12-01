@@ -389,11 +389,17 @@ def render_pareto_card(agg):
     if not p_fronts and not v_fronts:
         return ""
 
-    parts = []
+    parts = [
+        '<div class="card-hint" style="margin-bottom:10px">'
+        'Plots every skill across <strong>quality</strong>, <strong>context tokens burned</strong>, and <strong>errors</strong>. '
+        'The <strong>Pareto frontier</strong> (green line) marks your best trade-off skills — no peer beats them on all three. '
+        'Red dots are outperformed across the board and worth trimming, tuning, or reverting to a stronger commit.'
+        '</div>'
+    ]
     if regs:
         reg_li = "".join(
-            f'<li><strong>{_e(r["skill"])} ({_e(r["harness"])})</strong>: current HEAD <code>{_e(r["head_sha"])}</code> '
-            f'is strictly Pareto-dominated by prior version(s) <code>{_e(", ".join(r["dominated_by"]))}</code> — revert or beat them.</li>'
+            f'<li><strong>{_e(r["skill"])} ({_e(r["harness"])})</strong>: latest commit <code>{_e(r["head_sha"])}</code> '
+            f'performed worse on quality, token cost, and errors than earlier commit(s) <code>{_e(", ".join(r["dominated_by"]))}</code> — revert or fix before keeping this edit.</li>'
             for r in regs
         )
         parts.append(
@@ -474,9 +480,10 @@ def render_pareto_card(agg):
                 f'<td>{st}</td><td><code>{_e(f_shas)}</code></td><td><code>{_e(d_shas)}</code></td><td class="mono">{_e(hv_s)}</td></tr>'
             )
         parts.append(
-            '<h4>Per-Skill Version Pareto Fronts (* = Knee)</h4>'
+            '<h4>Per-Skill Git Version History (* = Best Balance)</h4>'
+            '<div class="card-hint" style="margin-bottom:6px">Compares your latest skill commit (<code>HEAD</code>) against earlier commits on quality, token cost, and errors.</div>'
             '<table class="skill-table">'
-            '<thead><tr><th>Skill (Harness)</th><th>HEAD Status</th><th>Frontier SHAs</th><th>Dominated SHAs</th><th>HV</th></tr></thead>'
+            '<thead><tr><th>Skill (Harness)</th><th>Latest Commit (HEAD)</th><th>Best Commits</th><th>Outperformed Commits</th><th>Score (HV)</th></tr></thead>'
             f'<tbody>{"".join(v_rows)}</tbody></table>'
         )
 

@@ -78,9 +78,12 @@ Installing 25 skills feels productive until half of them never trigger and three
 
 ![Top Skills Flywheel Scorecard showing sessions used, hook loads, nudged percentage, tokens, context overhead, errors, and win rate](examples/screenshots/03-skills.jpeg)
 
-Every run distills the scorecard into a **Multi-Objective Pareto Front** (spotting skills that are outperformed on quality, overhead, and errors — plus `HEAD` regression alerts when a newer commit makes a skill worse) and an explicit **Create / Modify / Remove** action list:
+Every run also plots your skills on a **Pareto Front** alongside an explicit **Create / Modify / Remove** action list:
 
-![Multi-Objective Pareto Front scatter plot with HEAD regression alerts and Create/Modify/Remove skill recommendations](examples/screenshots/07-skill-actions-pareto.jpeg)
+- **What the Pareto Front shows:** Every skill is plotted across three things you care about at once — **quality** (higher is better), **context tokens burned per load** (lower is better), and **errors** (lower is better). The green line (the *Pareto frontier*) marks your best trade-off skills; red dots below it are outperformed across the board — meaning another skill gets better results with less token bloat and fewer errors — so you know exactly which skills to trim or rework.
+- **What `HEAD` Regression Alerts catch:** `HEAD` is your latest git commit of a skill. When you edit a `SKILL.md` and the newest commit performs worse on quality, token cost, and errors than an earlier commit you already had, `debrief` flags it and tells you which commit to roll back to (or beat) before keeping the change.
+
+![Multi-Objective Pareto Front scatter plot explaining quality vs. token overhead, HEAD regression alerts, and Create/Modify/Remove skill recommendations](examples/screenshots/07-skill-actions-pareto.jpeg)
 
 ---
 
