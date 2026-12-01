@@ -175,7 +175,7 @@ PARETO FRONT & DIFF ACCOUNTABILITY
 | **Codex** | `~/.codex/sessions/**/*.jsonl` + `archived_sessions/*.jsonl.zst` (when `zstd` is on `PATH`) | `~/.codex/skills/debrief` | `PostToolUse` merged into `~/.codex/hooks.json` (run `/hooks` in Codex CLI to trust) |
 | **OpenCode** | SQLite v2 + legacy v1 stores | `~/.config/opencode/skill/debrief` | Zero-dep V2 plugin `~/.config/opencode/plugins/debrief-telemetry.js` |
 | **Antigravity (`agy`)** | `~/.gemini/antigravity*/brain/**/transcript.jsonl` + workflows & swarms | `~/.gemini/config/skills/debrief` | Dedicated `"debrief"` block in `~/.gemini/config/hooks.json` |
-| **Muse** | `~/.local/share/muse/sessions/**/*.jsonl` | `~/.agents/skills/debrief` | Managed hooks file (never clobbers existing `managed_hooks_path`) |
+| **Muse** | `~/.local/share/muse/sessions/**/*.jsonl` | `~/.agents/skills/debrief` | Managed hooks file (never clobbers existing `managed_hooks_path`; pass `--merge-muse-hooks` to safely merge into an existing file) |
 | **Cursor** | `~/.cursor/projects/**/agent-transcripts/*.jsonl` (`CURSOR_PROJECTS_DIR`, guarded against `state.vscdb`) | `~/.cursor/skills/debrief` | `postToolUse` (v1) merged into `~/.cursor/hooks.json` |
 | **Pi** | `~/.pi/agent/sessions/**/<timestamp>_<session-id>.jsonl` (`sessionDir` / `PI_CODING_AGENT_SESSION_DIR`) | `~/.pi/agent/skills/debrief` | Global extension `~/.pi/agent/extensions/debrief-telemetry.ts` (`/reload` after install) |
 

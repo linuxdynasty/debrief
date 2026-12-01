@@ -14,16 +14,51 @@ payload="$(cat)"
 if [ -n "${payload}" ]; then
 	normalized="$(printf '%s' "${payload}" | python3 -B -c '
 import json, re, sys
+
+def unquote(val):
+    if not isinstance(val, str):
+        return ""
+    s = val.strip()
+    if len(s) >= 2 and s[0] == "\"" and s[-1] == "\"":
+        try:
+            dec = json.loads(s)
+            if isinstance(dec, str):
+                return dec.strip()
+        except ValueError:
+            return s[1:-1].strip()
+    return s
+
 try:
     d = json.load(sys.stdin)
 except Exception:
     raise SystemExit(0)
 if not isinstance(d, dict):
     raise SystemExit(0)
-sid = str(d.get("sessionId") or d.get("conversationId") or d.get("session_id") or "").strip()
+if d.get("error"):
+    raise SystemExit(0)
+tc = d.get("toolCall") if isinstance(d.get("toolCall"), dict) else {}
+if tc.get("error"):
+    raise SystemExit(0)
+tname_raw = tc.get("name") or d.get("toolName") or d.get("tool_name") or ""
+tname = tname_raw.strip().lower() if isinstance(tname_raw, str) else ""
+if tname and tname not in ("read_file", "view_file"):
+    raise SystemExit(0)
+sid = re.sub(
+    r"[\t\r\n]+",
+    "-",
+    str(d.get("sessionId") or d.get("conversationId") or d.get("session_id") or "").strip(),
+)
 if not sid:
     raise SystemExit(0)
-ti = d.get("toolInput") or d.get("tool_input") or d.get("arguments") or {}
+ti = (
+    tc.get("args")
+    or tc.get("arguments")
+    or tc.get("toolInput")
+    or d.get("toolInput")
+    or d.get("tool_input")
+    or d.get("arguments")
+    or {}
+)
 if isinstance(ti, str):
     try:
         ti = json.loads(ti)
@@ -33,12 +68,12 @@ if not isinstance(ti, dict):
     ti = {}
 path = ""
 for key in ("Path", "path", "filePath", "file_path", "AbsolutePath"):
-    v = ti.get(key)
-    if isinstance(v, str) and v.strip():
-        path = v.strip()
+    v = unquote(ti.get(key))
+    if v:
+        path = v
         break
 m = re.search(r"(?:^|[/\\])([A-Za-z0-9._-]+)[/\\]SKILL\.md$", path)
-if not m:
+if not m or m.group(1).lower() in ("skill", "skills", ".", ".."):
     raise SystemExit(0)
 print(json.dumps({
     "hook_event_name": "PostToolUse",
