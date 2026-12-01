@@ -149,6 +149,62 @@ def _unquote(val):
     return s
 
 
+def _parse_json_list(val):
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str):
+        s = _unquote(val)
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    return parsed
+            except ValueError:
+                return []
+    return []
+
+
+def _swarm_add_runs(args):
+    """Return (count, [(role, objective), ...]) for agy swarm action=='add'."""
+    action = _unquote(args.get("action") or args.get("Action") or "").lower()
+    if action != "add":
+        return 0, []
+    default_role = (
+        _unquote(args.get("role") or args.get("Role") or args.get("agent") or args.get("Agent") or "")
+        or "swarm"
+    )[:80]
+    tasks = _parse_json_list(args.get("tasks") if "tasks" in args else args.get("Tasks"))
+    if tasks:
+        runs = []
+        for item in tasks:
+            if isinstance(item, dict):
+                r = (
+                    _unquote(item.get("role") or item.get("Role") or item.get("agent") or item.get("Agent") or "")
+                    or default_role
+                )[:80]
+                obj = _unquote(
+                    item.get("prompt") or item.get("Prompt") or item.get("task") or item.get("Task")
+                    or item.get("description") or item.get("objective") or ""
+                )
+            else:
+                r = default_role
+                obj = _unquote(item) if isinstance(item, str) else str(item or "")
+            runs.append((r, truncate_text(obj, 160)))
+        return len(tasks), runs
+    n_raw = args.get("n") if "n" in args else args.get("N")
+    n_val = safe_int(_unquote(n_raw) if isinstance(n_raw, str) else n_raw, 0)
+    count = n_val if n_val > 0 else 1
+    obj = truncate_text(
+        _unquote(
+            args.get("prompt") or args.get("Prompt") or args.get("task") or args.get("Task")
+            or args.get("description") or args.get("Description") or args.get("objective")
+            or args.get("title") or ""
+        ),
+        160,
+    )
+    return count, [(default_role, obj)]
+
+
 def extract_session(path, mtime=0.0, db_cache=None):
     """Return (meta_dict, digest_dict) for one agy transcript.jsonl."""
     cid = conversation_id(path)
@@ -274,6 +330,43 @@ def extract_session(path, mtime=0.0, db_cache=None):
                         subagent_runs.append({
                             "role": role[:60],
                             "objective": truncate_text(_unquote(args.get("Prompt") or ""), 160),
+                        })
+                elif tname == "swarm":
+                    sw_count, sw_runs = _swarm_add_runs(args)
+                    if sw_count > 0:
+                        subagents += sw_count
+                        max_depth = max(max_depth, nesting + 1)
+                        if len(sw_runs) == sw_count:
+                            for sw_role, _ in sw_runs:
+                                subagent_roles[sw_role] += 1
+                        else:
+                            subagent_roles[sw_runs[0][0]] += sw_count
+                        for sw_role, sw_obj in sw_runs:
+                            if len(subagent_runs) < 10:
+                                subagent_runs.append({"role": sw_role[:60], "objective": sw_obj})
+                elif tname == "run_workflow":
+                    subagents += 1
+                    max_depth = max(max_depth, nesting + 1)
+                    role = (
+                        _unquote(
+                            args.get("workflow") or args.get("Workflow")
+                            or args.get("name") or args.get("Name")
+                            or args.get("workflow_name") or args.get("WorkflowName") or ""
+                        )
+                        or "workflow"
+                    )
+                    subagent_roles[role[:80]] += 1
+                    if len(subagent_runs) < 10:
+                        subagent_runs.append({
+                            "role": role[:60],
+                            "objective": truncate_text(
+                                _unquote(
+                                    args.get("Prompt") or args.get("prompt")
+                                    or args.get("Input") or args.get("input")
+                                    or args.get("description") or args.get("Description") or ""
+                                ),
+                                160,
+                            ),
                         })
             if skill_loads and ((inp_tok + cr_tok) or out_tok):
                 n_sk = float(len(skill_loads))

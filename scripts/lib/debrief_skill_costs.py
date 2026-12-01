@@ -24,8 +24,52 @@ from collections import Counter, defaultdict
 from debrief_common import canon_skill, gap_bucket, safe_int  # noqa: E402
 
 
-def load_skill_sizes(kit_root=None, skills_dirs=None):
-    """Map canonical skill name -> SKILL.md byte size across flat or layered skill dirs."""
+def default_skill_dirs(repo_paths=None, kit_root=None):
+    """Auto-discover existing global harness and repo-local skill directories."""
+    xdg_cfg = (os.environ.get("XDG_CONFIG_HOME") or "").strip() or os.path.expanduser("~/.config")
+    candidates = [
+        os.path.expanduser("~/.claude/skills"),
+        os.path.expanduser("~/.codex/skills"),
+        os.path.join(os.path.expanduser(xdg_cfg), "opencode", "skill"),
+        os.path.expanduser("~/.gemini/config/skills"),
+        os.path.expanduser("~/.agents/skills"),
+        os.path.expanduser("~/.cursor/skills"),
+        os.path.expanduser("~/.pi/agent/skills"),
+    ]
+    for rp in repo_paths or []:
+        rp_s = str(rp or "").strip()
+        if not rp_s:
+            continue
+        base = os.path.expanduser(rp_s)
+        for rel in (".claude/skills", ".agents/skills", ".cursor/skills", "skills"):
+            candidates.append(os.path.join(base, rel))
+    if kit_root:
+        candidates.append(os.path.join(os.path.expanduser(str(kit_root)), "skills"))
+
+    roots, seen = [], set()
+    for d in candidates:
+        if not os.path.isdir(d):
+            continue
+        real = os.path.realpath(d)
+        if real in seen:
+            continue
+        seen.add(real)
+        roots.append(d)
+    if not roots:
+        fallback = os.path.join(
+            os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")),
+            "skills",
+        )
+        if os.path.isdir(fallback):
+            roots.append(fallback)
+    return roots
+
+
+def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None):
+    """Map canonical skill name -> SKILL.md byte size across flat or layered skill dirs.
+
+    Explicit ``skills_dirs`` or ``DEBRIEF_SKILLS_DIRS`` strictly override auto-discovery.
+    """
     roots = []
     if skills_dirs:
         roots.extend(os.path.expanduser(str(d)) for d in skills_dirs if str(d).strip())
@@ -34,10 +78,7 @@ def load_skill_sizes(kit_root=None, skills_dirs=None):
         if env_dirs:
             roots.extend(os.path.expanduser(d) for d in env_dirs.split(os.pathsep) if d.strip())
     if not roots:
-        root = kit_root or os.path.abspath(
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        )
-        roots.append(os.path.join(root, "skills"))
+        roots = default_skill_dirs(repo_paths=repo_paths, kit_root=kit_root)
 
     sizes = {}
     for sroot in roots:

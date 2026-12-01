@@ -42,6 +42,7 @@ from debrief_topology import (  # noqa: E402
 import debrief_extract_agy as EX_AGY  # noqa: E402
 import debrief_extract_claude as EX_CLAUDE  # noqa: E402
 import debrief_extract_codex as EX_CODEX  # noqa: E402
+import debrief_extract_cursor as EX_CURSOR  # noqa: E402
 import debrief_extract_muse as EX_MUSE  # noqa: E402
 import debrief_extract_opencode as EX_OPENCODE  # noqa: E402
 import debrief_extract_pi as EX_PI  # noqa: E402
@@ -63,6 +64,8 @@ def _load_or_extract(harness, path, mtime, cache_dir, agy_db_cache, opencode_db_
         cand_id = EX_OPENCODE.session_id_from_ref(path)
     elif harness == "pi":
         cand_id = EX_PI.session_id_from_path(path)
+    elif harness == "cursor":
+        cand_id = EX_CURSOR.session_id_from_path(path)
 
     if cand_id:
         key = safe_key(harness, cand_id)
@@ -85,6 +88,8 @@ def _load_or_extract(harness, path, mtime, cache_dir, agy_db_cache, opencode_db_
         meta, dig = EX_OPENCODE.extract_session(path, mtime, opencode_db_cache)
     elif harness == "pi":
         meta, dig = EX_PI.extract_session(path, mtime)
+    elif harness == "cursor":
+        meta, dig = EX_CURSOR.extract_session(path, mtime)
     else:
         meta, dig = EX_CLAUDE.extract_session(path, mtime)
 
@@ -127,6 +132,10 @@ def _discover_all(harnesses, since_epoch, roots_override=None):
         roots = valid_dirs if valid_dirs is not None else EX_PI.default_roots()
         for p, mt in EX_PI.discover(roots, since_epoch):
             items.append(("pi", p, mt))
+    if "cursor" in harnesses:
+        roots = valid_dirs if valid_dirs is not None else EX_CURSOR.default_roots()
+        for p, mt in EX_CURSOR.discover(roots, since_epoch):
+            items.append(("cursor", p, mt))
     items.sort(key=lambda x: x[2], reverse=True)
     return items
 
@@ -412,7 +421,7 @@ def _add_scope_args(parser):
     parser.add_argument("--days", type=int, default=None)
     parser.add_argument("--all-time", action="store_true", help="Include all available sessions with no time cutoff")
     parser.add_argument("--project", default="")
-    parser.add_argument("--harness", default="", help="Comma-separated harnesses (muse,agy,claude,codex,opencode,pi) or all")
+    parser.add_argument("--harness", default="", help="Comma-separated harnesses (muse,agy,claude,codex,opencode,pi,cursor) or all")
     parser.add_argument("--current", action="store_true", help="Scope to the active session (env var or CWD recency)")
     parser.add_argument("--current-cwd", default="", help="Workspace path override for --current fallback resolution")
     parser.add_argument("--session", action="append", default=[], help="Target session ID or prefix (repeatable, comma-separated, optional harness:id)")
@@ -468,7 +477,7 @@ def main(argv=None):
     p_agg.add_argument("--repo", action="append", default=[])
     p_agg.add_argument("--aliases", default="", help="Optional TSV skill alias map (default: kit overlay or none)")
     p_agg.add_argument("--skills-dir", action="append", default=[],
-                       help="Skill directory to scan for SKILL.md byte sizes (repeatable; flat or layered)")
+                       help="Skill directory to scan for SKILL.md byte sizes (repeatable; strictly overrides auto-discovery)")
     p_agg.add_argument("--papercuts", default="",
                        help="JSON snapshot of papercut issues (array or {\"issues\": [...]}) joined on the skill: body line; no live gh calls")
     p_agg.add_argument("--pr-reviews", action="append", default=[],

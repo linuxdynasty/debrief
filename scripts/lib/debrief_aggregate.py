@@ -25,6 +25,7 @@ from debrief_evals import (  # noqa: E402,F401
 from debrief_hooks import (  # noqa: E402
     _aggregate_hooks,
     agy_hook_caveats,
+    harness_hook_caveats,
     _collect_git_stats,
     _compute_overlap,
     _read_hook_events,
@@ -276,7 +277,7 @@ def cmd_aggregate(args):
     prompt_dist, interjections = interjection_stats(top_metas)
     ij_reasons, ij_by_skill, ij_unattr = interjection_reason_stats(top_metas, metas.values())
     interjections["reasons"] = ij_reasons
-    skill_sizes = load_skill_sizes(skills_dirs=getattr(args, "skills_dir", None) or None)
+    skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths)
     skill_costs = attribute_skill_costs(metas.values(), skill_sizes=skill_sizes)
     mined_skills = Counter(skill_costs["mined_skills"])
     repositories = repo_stats(metas, children)
@@ -451,8 +452,7 @@ def cmd_aggregate(args):
         "facet_summaries": facet_summaries,
         "not_tracked": [
             "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
-            *agy_hook_caveats(hooks_summary["agy"]),
-            "Codex and OpenCode hook nudge telemetry when their skill hooks or v2 bridge are not installed (transcript sessions and SKILL.md / skill tool loads ARE mined).",
+            *harness_hook_caveats(hooks_summary),
             "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],
     }

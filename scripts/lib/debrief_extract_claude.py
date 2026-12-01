@@ -26,12 +26,53 @@ from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
+def _claude_config_dir():
+    override = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.expanduser("~/.claude")
+
+
 def default_roots():
-    return [os.path.expanduser("~/.claude/projects")]
+    return [os.path.join(_claude_config_dir(), "projects")]
 
 
 def default_claude_facets_dir():
-    return os.path.expanduser("~/.claude/usage-data/facets")
+    return os.path.join(_claude_config_dir(), "usage-data", "facets")
+
+
+def _load_team_config(team_id):
+    """Safely read ~/.claude/teams/<team>/config.json with path-traversal protection."""
+    tid = str(team_id or "").strip()
+    if not tid or tid in (".", "..") or "/" in tid or "\\" in tid or "\x00" in tid:
+        return None
+    teams_dir = os.path.realpath(os.path.join(_claude_config_dir(), "teams"))
+    cfg_path = os.path.realpath(os.path.join(teams_dir, tid, "config.json"))
+    if not cfg_path.startswith(teams_dir + os.sep):
+        return None
+    return read_json(cfg_path)
+
+
+def _resolve_team_lead(cfg):
+    """Extract lead session ID from a Claude team config.json dict, if present."""
+    if not isinstance(cfg, dict):
+        return ""
+    for key in ("leadSessionId", "lead_session_id", "lead_session", "teamLeadSessionId"):
+        val = cfg.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:120]
+    lead_agent = str(cfg.get("leadAgentId") or cfg.get("lead_agent_id") or "").strip()
+    for mem in (cfg.get("members") if isinstance(cfg.get("members"), list) else []):
+        if not isinstance(mem, dict):
+            continue
+        role = str(mem.get("role") or mem.get("agentType") or "").strip().lower()
+        aid = str(mem.get("agentId") or mem.get("id") or "").strip()
+        if mem.get("isLead") is True or role in ("lead", "leader", "coordinator", "team-lead") or (lead_agent and aid == lead_agent):
+            for key in ("sessionId", "session_id"):
+                val = mem.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()[:120]
+    return ""
 
 
 def discover(roots, since_epoch):
@@ -42,7 +83,7 @@ def discover(roots, since_epoch):
             continue
         for dp, _, fns in os.walk(root):
             norm_dp = dp.replace("\\", "/")
-            if "/.system_generated" in norm_dp or "/subagent/" in norm_dp:
+            if "/.system_generated" in norm_dp or "/subagent/" in norm_dp or "/agent-transcripts" in norm_dp:
                 continue
             for fn in fns:
                 if not fn.endswith(".jsonl") or fn.startswith("rollout-") or fn in (
@@ -271,8 +312,14 @@ def extract_session(path, mtime=0.0):
     bash_family, skill_uses = {}, {}
     touched_files = []
     touched_seen = set()
+    team_id = ""
+    created_team = False
 
     for rec in load_json_lines(path):
+        if not team_id:
+            tn = rec.get("teamName") or rec.get("team_name")
+            if isinstance(tn, str) and tn.strip():
+                team_id = tn.strip()[:80]
         gb = rec.get("gitBranch")
         if isinstance(gb, str) and gb.strip():
             gb_s = gb.strip()[:120]
@@ -342,11 +389,20 @@ def extract_session(path, mtime=0.0):
                         subagents += 1
                         role = str(inp.get("subagent_type") or "subagent")[:80]
                         subagent_roles[role] += 1
+                        if not team_id:
+                            tn = inp.get("team_name") or inp.get("teamName")
+                            if isinstance(tn, str) and tn.strip():
+                                team_id = tn.strip()[:80]
                         if len(subagent_runs) < 10:
                             subagent_runs.append({
                                 "role": role,
                                 "objective": truncate_text(inp.get("description") or inp.get("prompt") or "", 160),
                             })
+                    elif tname == "TeamCreate":
+                        tn = inp.get("team_name") or inp.get("teamName") or inp.get("name")
+                        if isinstance(tn, str) and tn.strip():
+                            team_id = tn.strip()[:80]
+                        created_team = True
                     elif tname == "Skill":
                         sk = canon_skill(inp.get("skill") or "")
                         if sk:
@@ -453,6 +509,20 @@ def extract_session(path, mtime=0.0):
                 if len(user_prompts) < 8:
                     user_prompts.append(clean_u)
 
+    team_lead = ""
+    is_team_lead = False
+    if team_id:
+        lead_sid = _resolve_team_lead(_load_team_config(team_id))
+        if lead_sid:
+            team_lead = lead_sid
+            if lead_sid == sess_id:
+                is_team_lead = True
+            elif not parent_id:
+                parent_id = lead_sid
+        elif created_team:
+            is_team_lead = True
+            team_lead = sess_id
+
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
@@ -488,6 +558,9 @@ def extract_session(path, mtime=0.0):
         "max_depth": 1 if (subagents or parent_id) else 0,
         "parent_session": parent_id,
         "child_sessions": [],
+        "team_id": team_id,
+        "team_lead": team_lead,
+        "is_team_lead": is_team_lead,
         "response_gaps": gaps,
         "message_hours": dict(msg_hours),
         "hook_blocks": dict(hooks.blocked),

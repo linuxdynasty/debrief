@@ -147,6 +147,7 @@ def _aggregate_hooks(
             "estimated_context_tax_tokens": cost.get("estimated_context_tax_tokens", 0.0),
         })
 
+    by_h = by_harness_hook_joins(metas or {}, hook_events)
     hooks_summary = {
         "events": len(hook_events),
         "sessions": len(sessions),
@@ -155,9 +156,67 @@ def _aggregate_hooks(
         "goal_blocked_watcher": goal_blocked_watcher,
         "nudge_blocked": dict(nudge_blocked.most_common(12)),
         "model_failures": dict(model_failures.most_common(12)),
-        "agy": agy_hook_join(metas or {}, hook_events),
+        "agy": by_h.get("agy") or agy_hook_join(metas or {}, hook_events),
+        "by_harness": by_h,
     }
     return skill_table, hooks_summary
+
+
+_HARNESS_LABELS = {
+    "agy": "Antigravity (agy)",
+    "claude": "Claude Code (claude)",
+    "codex": "Codex (codex)",
+    "cursor": "Cursor (cursor)",
+    "muse": "Muse (muse)",
+    "opencode": "OpenCode (opencode)",
+    "pi": "Pi (pi)",
+}
+
+
+def _hook_sid_key(sid):
+    return re.sub(r"[^A-Za-z0-9._-]", "-", str(sid or ""))[:12]
+
+
+def harness_hook_join(metas, hook_events, harness):
+    """Join hook telemetry events to mined sessions for a single harness."""
+    h = str(harness or "").strip().lower()
+    if not h:
+        return {"sessions": 0, "hook_events": 0, "sessions_with_hook_events": 0}
+    sess_ids = {
+        _hook_sid_key(m.get("id"))
+        for m in (metas or {}).values()
+        if isinstance(m, dict) and str(m.get("harness") or "").strip().lower() == h
+    }
+    h_events = []
+    for ev in hook_events or []:
+        if not isinstance(ev, dict):
+            continue
+        raw_h = str(ev.get("harness") or "").strip().lower()
+        ev_h = raw_h or ("claude" if h == "claude" else "")
+        if ev_h == h:
+            h_events.append(ev)
+    joined = sess_ids & {_hook_sid_key(e.get("session")) for e in h_events}
+    return {
+        "sessions": len(sess_ids),
+        "hook_events": len(h_events),
+        "sessions_with_hook_events": len(joined),
+    }
+
+
+def by_harness_hook_joins(metas, hook_events):
+    """Compute per-harness hook-to-session join stats for all observed harnesses."""
+    seen = set()
+    for m in (metas or {}).values():
+        if isinstance(m, dict):
+            h = str(m.get("harness") or "").strip().lower()
+            if h:
+                seen.add(h)
+    for ev in hook_events or []:
+        if isinstance(ev, dict):
+            h = str(ev.get("harness") or "").strip().lower()
+            if h:
+                seen.add(h)
+    return {h: harness_hook_join(metas, hook_events, h) for h in sorted(seen)}
 
 
 def agy_hook_join(metas, hook_events):
@@ -166,24 +225,47 @@ def agy_hook_join(metas, hook_events):
     A hook event's ``session`` is the conversationId sanitized and cut to 12
     characters (``si_event``), so an agy meta ``id`` is reduced the same way.
     """
-    def key(sid):
-        return re.sub(r"[^A-Za-z0-9._-]", "-", str(sid or ""))[:12]
-
-    agy_ids = {key(m.get("id")) for m in metas.values() if m.get("harness") == "agy"}
-    agy_events = [e for e in hook_events if str(e.get("harness") or "") == "agy"]
-    joined = agy_ids & {key(e.get("session")) for e in agy_events}
-    return {"sessions": len(agy_ids), "hook_events": len(agy_events), "sessions_with_hook_events": len(joined)}
+    return harness_hook_join(metas, hook_events, "agy")
 
 
 def agy_hook_caveats(join):
     """``not_tracked`` line when agy sessions exist but no agy hook event does."""
-    if not join["sessions"] or join["hook_events"]:
+    if not isinstance(join, dict) or not join.get("sessions") or join.get("hook_events"):
         return []
     return [
         "Antigravity (agy) hook telemetry is absent from this window (agy hooks are opt-in: "
         "debrief install --harness agy --with-hooks, or ./install.sh --harness agy --with-hooks); "
         "agy skill loads come from transcript mining."
     ]
+
+
+def harness_hook_caveats(by_harness_or_summary):
+    """``not_tracked`` caveats for every harness with mined sessions but zero hook events."""
+    if not isinstance(by_harness_or_summary, dict):
+        return []
+    if isinstance(by_harness_or_summary.get("by_harness"), dict):
+        joins = by_harness_or_summary["by_harness"]
+    elif "sessions" in by_harness_or_summary and "hook_events" in by_harness_or_summary:
+        joins = {"agy": by_harness_or_summary}
+    else:
+        joins = by_harness_or_summary
+    caveats = []
+    for h in sorted(joins):
+        join = joins.get(h)
+        if not isinstance(join, dict):
+            continue
+        if not safe_int(join.get("sessions"), 0) or safe_int(join.get("hook_events"), 0):
+            continue
+        if h == "agy":
+            caveats.extend(agy_hook_caveats(join))
+            continue
+        label = _HARNESS_LABELS.get(h, h)
+        caveats.append(
+            f"{label} hook telemetry is absent from this window ({h} hooks are opt-in: "
+            f"debrief install --harness {h} --with-hooks, or ./install.sh --harness {h} --with-hooks); "
+            f"{h} skill loads come from transcript mining."
+        )
+    return caveats
 
 
 PAPERCUT_SKILL_RE = re.compile(r"^\s*skill\s*:\s*[`'\"]?([A-Za-z0-9_.:-]+)", re.IGNORECASE | re.MULTILINE)
