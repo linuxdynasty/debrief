@@ -4,7 +4,7 @@
 
 `debrief` turns your local coding-agent sessions across **Claude Code**, **Codex**, **OpenCode**, **Antigravity (`agy`)**, **Muse**, **Pi**, and **Cursor** into a single, 100% offline interactive report. See which hooks are protecting you vs. trapping agents in loops, which skills actually load vs. sit unused, whether your latest edits really fixed the problem, and copy a ready-made brief straight back into your agent to apply the fixes.
 
-> **7 Harnesses** · **100% Local & Offline** · **Zero External Dependencies** · **14 IDE Themes** · **MIT Licensed**
+> **7 Mining Harnesses** · **100% Local & Offline** · **Zero External Dependencies** · **14 IDE Themes** · **MIT Licensed** · [Harness Support Matrix](docs/harness-support-matrix.md) · [Changelog](CHANGELOG.md)
 
 ![Debrief executive summary showing Key Insight, 2x2 briefing cards, Agent Optimization Brief, and 14-theme IDE picker](examples/screenshots/01-summary.jpeg)
 
@@ -70,8 +70,8 @@ Better yet, for every busy guard `debrief` diagnoses **why it fired** — whethe
 
 Installing 25 skills feels productive until half of them never trigger and three of them burn your context budget every turn.
 
-`debrief` scans your skill directories against real transcripts and hook telemetry to show:
-- **Natural vs. nudged loads (`Nudged %`)** — spot skills that only load when a hook forces them, so you know exactly which trigger descriptions need tightening.
+`debrief` automatically discovers your global harness skill directories plus repo-local `.claude/skills`, `.agents/skills`, `.cursor/skills`, and `skills/` (passing `--skills-dir` or `DEBRIEF_SKILLS_DIRS` strictly overrides auto-discovery) and joins them against real transcripts and hook telemetry to show:
+- **Natural vs. nudged loads (`Nudged %`) & main/subagent splits** — spot skills that only load when a hook forces them, and see exact `main_loads` / `subagent_loads` splits via symmetric parent/child/team topology (including Claude Agent Teams and Antigravity workflows/swarms) with zero double-counting.
 - **Never-loaded skills** — flags installed skills with **zero loads** sitting idle on disk so you can retire or fix them.
 - **Skill-less sessions & context bloat** — catches active repos running with zero skills (high errors/redirects → `CREATE` a skill) and bloated threads stacking 6+ skills at once.
 - **Post-load error & token attribution** — credits tokens and errors only to skills already loaded on that turn (never pre-load work), paired with blind A/B eval win rates and trigger precision/recall when available.
@@ -92,6 +92,7 @@ Every run also plots your skills on a **Pareto Front** alongside an explicit **C
 Most usage reports are one-off snapshots you read once and forget. `debrief` saves compact, content-free snapshots automatically so every `--compare-prev` run tracks whether your setup is actually improving:
 
 - **6-Axis Trajectory Radar** — overlays your previous run (dashed) against the current run (filled) across *Outcome Quality*, *Trigger Precision*, *Reliability*, *Goal Alignment*, *Token Efficiency*, and *Cache Efficiency*.
+- **Model Routing Scorecard (`task_shape × model`)** — classifies every session across 7 deterministic task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), tracks mid-session tier escalations and main vs. subagent model roles, verifies whether fast-tier irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) had a stronger-tier check, emits strictly within-harness `ADD_CHECK` (P1), `ESCALATE` (P2), and `DOWNGRADE` (P2) recommendations, and tracks routing KPIs across report snapshots.
 - **Recommendation Accountability** — automatically checks whether each recommendation from your previous debrief was **`DONE + VERIFIED`** (shipped and improved the metric), **`DONE + NO EFFECT`** (shipped, didn't help or regressed), pending data, or **`NOT DONE (X2)`** (carried over so ignored fixes don't silently vanish).
 - **Git Change-Point Attribution** — inspects git history for your `SKILL.md` and `hooks/` commits and splits sessions into **before vs. after your edit**. You get proof when an edit worked (e.g., `1.25 → 0.5 errors/sess`) — and `debrief` stops nagging you with stale pre-fix history once you've shipped a fix.
 
@@ -115,7 +116,7 @@ With `debrief sync-github` (best-effort when `gh` is logged in), `debrief` pulls
 
 You shouldn't have to manually transcribe report findings into prompts. Every report includes:
 
-- **One-click `Copy brief`** (plus `debrief summary --format markdown|json` and embedded JSON) — a prioritized, agent-ready Markdown checklist you can paste directly into Claude Code, Codex, OpenCode, Antigravity, Muse, or Pi so your agent tunes its own skills, hooks, and `AGENTS.md`.
+- **One-click `Copy brief`** (plus `debrief summary --format markdown|json` and embedded JSON) — a prioritized, agent-ready Markdown checklist you can paste directly into Claude Code, Codex, OpenCode, Antigravity, Muse, Cursor, or Pi so your agent tunes its own skills, hooks, and `AGENTS.md`.
 - **Two-sided Coaching Playbook** — separate, evidence-backed coaching **For You** (prompting habits, mega-threads, steering loops) and **For Your Agents** (rules, hooks, and workflow fixes).
 
 ![Expanded Agent Optimization Brief with one-click Copy Markdown Brief button and prioritized P0/P1 action checklist](examples/screenshots/09-agent-brief.jpeg)
@@ -166,21 +167,21 @@ PARETO FRONT & DIFF ACCOUNTABILITY
 
 ## Supported Harnesses
 
-`debrief` mines transcripts across 6 harnesses and installs the `/debrief` skill across all 7:
+`debrief` mines transcripts, installs the `/debrief` skill, and wires optional content-free telemetry hooks across all **7 harnesses** — see the official [Harness Support Matrix](docs/harness-support-matrix.md) for per-capability coverage across Single-Session, Subagent, and Workflow/Team/Swarm tiers plus documented upstream limitations:
 
 | Harness | Transcript Mining | Skill Install Path | Optional Telemetry Hooks (`--with-hooks`) |
 |---|---|---|---|
-| **Claude Code** | `~/.claude/projects/**/*.jsonl` + native facets | `~/.claude/skills/debrief` (or native plugin) | `PostToolUse` (`Skill`) + `StopFailure` merged into `~/.claude/settings.json` |
-| **Codex** | `~/.codex/sessions/**/*.jsonl` + `archived_sessions/*.jsonl.zst` | `~/.codex/skills/debrief` | `PostToolUse` merged into `~/.codex/hooks.json` |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl` + Agent Teams (`~/.claude/teams/*/config.json`) + native facets | `~/.claude/skills/debrief` (or native plugin) | `PostToolUse` (`Skill\|Read`) + `StopFailure` merged into `~/.claude/settings.json` |
+| **Codex** | `~/.codex/sessions/**/*.jsonl` + `archived_sessions/*.jsonl.zst` (when `zstd` is on `PATH`) | `~/.codex/skills/debrief` | `PostToolUse` merged into `~/.codex/hooks.json` (run `/hooks` in Codex CLI to trust) |
 | **OpenCode** | SQLite v2 + legacy v1 stores | `~/.config/opencode/skill/debrief` | Zero-dep V2 plugin `~/.config/opencode/plugins/debrief-telemetry.js` |
-| **Antigravity (`agy`)** | `~/.gemini/antigravity*/brain/**/transcript.jsonl` | `~/.gemini/config/skills/debrief` | Dedicated `"debrief"` block in `~/.gemini/config/hooks.json` |
+| **Antigravity (`agy`)** | `~/.gemini/antigravity*/brain/**/transcript.jsonl` + workflows & swarms | `~/.gemini/config/skills/debrief` | Dedicated `"debrief"` block in `~/.gemini/config/hooks.json` |
 | **Muse** | `~/.local/share/muse/sessions/**/*.jsonl` | `~/.agents/skills/debrief` | Managed hooks file (never clobbers existing `managed_hooks_path`) |
-| **Pi** | `~/.pi/agent/sessions/**/<timestamp>_<session-id>.jsonl` (`sessionDir` / `PI_CODING_AGENT_SESSION_DIR`) | `~/.pi/agent/skills/debrief` | Global extension `~/.pi/agent/extensions/debrief-telemetry.ts` |
-| **Cursor** | Skill install | `~/.cursor/skills/debrief` | Skill-only |
+| **Cursor** | `~/.cursor/projects/**/agent-transcripts/*.jsonl` (`CURSOR_PROJECTS_DIR`, guarded against `state.vscdb`) | `~/.cursor/skills/debrief` | `postToolUse` (v1) merged into `~/.cursor/hooks.json` |
+| **Pi** | `~/.pi/agent/sessions/**/<timestamp>_<session-id>.jsonl` (`sessionDir` / `PI_CODING_AGENT_SESSION_DIR`) | `~/.pi/agent/skills/debrief` | Global extension `~/.pi/agent/extensions/debrief-telemetry.ts` (`/reload` after install) |
 
 Hook telemetry is strictly content-free (never records prompts or file contents) and can be disabled anytime with `DEBRIEF_TELEMETRY_OFF=1`.
 
-Harness-specific guides live in [`docs/`](docs/): see [How to debrief your Pi sessions](docs/how-to-debrief-your-pi-sessions.md).
+Harness-specific guides and references live in [`docs/`](docs/): see the [Official Harness Support Matrix](docs/harness-support-matrix.md), [How to debrief your Pi sessions](docs/how-to-debrief-your-pi-sessions.md), and the [Changelog](CHANGELOG.md).
 
 ---
 
@@ -206,7 +207,7 @@ Always include `@latest` when installing or upgrading via `npx` — npm caches b
 /plugin install debrief@debrief
 ```
 
-Installs the `/debrief` skill and optional content-free `PostToolUse` (`Skill`) and `StopFailure` telemetry hooks automatically.
+Installs the `/debrief` skill and optional content-free `PostToolUse` (`Skill|Read`) and `StopFailure` telemetry hooks automatically.
 
 <details>
 <summary><strong>Other install methods (<code>skills</code> CLI, <code>curl</code>, global npm, from source) &amp; uninstall</strong></summary>
@@ -235,7 +236,7 @@ cd debrief && ./install.sh --all --with-hooks
 
 #### Diagnostics & Uninstall
 ```bash
-debrief doctor               # Check python3, detected harnesses, skills, hooks, cache
+debrief doctor               # Check python3, detected harnesses, skill & hook status (hooks=installed|missing|external), Codex /hooks trust guidance, missing zstd archive warning, and cache
 debrief uninstall --all      # Remove debrief skills & hooks (preserves all other user hooks)
 ```
 
@@ -266,9 +267,10 @@ debrief prepare --harness codex,opencode --all-time
 # Stage 2: store validated session summaries
 debrief cache-write facets-batch-01.json
 
-# Stage 3: aggregate across harnesses, hooks, git change-points, Pareto fronts & diff
+# Stage 3: aggregate across harnesses, hooks, routing scorecard, git change-points, Pareto fronts & diff
+# (Skill directories are auto-discovered; pass --skills-dir to strictly override.)
 debrief aggregate --days 30 --harness all --repo "$PWD" \
-  --skills-dir ~/.claude/skills --compare-prev --out /tmp/agg.json
+  --compare-prev --out /tmp/agg.json
 
 # Note: `--transcript-root` is on `sessions` and `prepare`, not `aggregate`.
 # If you scoped extraction with --transcript-root, pass the prepare manifest's
@@ -298,7 +300,9 @@ Reports and snapshots are written under `$DEBRIEF_DATA_DIR/debrief-reports/` (de
 | `DEBRIEF_DATA_DIR` | `$XDG_DATA_HOME/debrief` | Root directory for cache, reports, snapshots, and `skills-usage.jsonl` |
 | `DEBRIEF_RUNTIME_DIR` | `$XDG_DATA_HOME/debrief/runtime` | Staged CLI/skill/hook runtime directory used by `install --copy` / `npx` (decoupled from `DEBRIEF_DATA_DIR`) |
 | `DEBRIEF_ALIASES_FILE` | *(none)* | Optional TSV (`alias<TAB>canonical`) for normalizing renamed skills |
-| `DEBRIEF_SKILLS_DIRS` | *(none)* | Colon-separated skill directories for overhead, unused-skill, & change-point tracking |
+| `DEBRIEF_SKILLS_DIRS` | *(auto-discovered)* | Colon-separated skill directories; when set (or when `--skills-dir` is passed), strictly overrides automatic discovery across global harness dirs and repo-local skill trees |
+| `DEBRIEF_MODEL_TIERS_FILE` | *(built-in heuristic)* | Optional JSON map of exact model name, glob pattern, or substring → `"fast"`, `"standard"`, or `"frontier"` for the Model Routing Scorecard |
+| `CURSOR_PROJECTS_DIR` | `~/.cursor/projects` | Override Cursor projects root directory for mining `agent-transcripts/*.jsonl` |
 | `DEBRIEF_TELEMETRY_OFF` | `0` | Set to `1` to disable hook telemetry emission |
 
 </details>
@@ -322,7 +326,7 @@ npm pack --dry-run  # Inspect published package tarball contents
 ```
 
 #### Releasing
-Tagging `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies version parity across the git tag, `package.json`, and `.claude-plugin/plugin.json`, runs ShellCheck + `npm test`, packs and smoke-tests the tarball, publishes to npm with provenance (when `secrets.NPM_TOKEN` or repository variable `NPM_PUBLISH=true` for npm Trusted Publishing is set), and creates the GitHub Release with the `.tgz` asset and `SHA256SUMS`:
+See [`CHANGELOG.md`](CHANGELOG.md) for release history and the release notes template. Tagging `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which verifies version parity across the git tag, `package.json`, and `.claude-plugin/plugin.json`, runs ShellCheck + `npm test`, packs and smoke-tests the tarball, publishes to npm with provenance (when `secrets.NPM_TOKEN` or repository variable `NPM_PUBLISH=true` for npm Trusted Publishing is set), and creates the GitHub Release with the `.tgz` asset and `SHA256SUMS`:
 
 ```bash
 VER="$(node -p 'require("./package.json").version')"
