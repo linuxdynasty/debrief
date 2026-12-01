@@ -38,11 +38,13 @@ Then run `/debrief` inside any of your coding agents:
 
 ---
 
-## Why `debrief`?
+## Why I Built `debrief`
 
-If you write `SKILL.md` files, guard hooks, and `AGENTS.md` rules, you're usually flying blind: you change a prompt or add a hook, hope it helped, and never know if it quietly broke, stopped triggering, or bloated your context window.
+Every two to three weeks, I kept hitting the same frustration: manually auditing my skills to see if they were actually helping, and checking whether my hooks were still working the way I expected.
 
-`debrief` closes the loop:
+I run a lot of long-running `/goal` prompts across multiple sessions and machines. As my codebases change and projects evolve, **my skills, hooks, subagents, and prompting patterns have to evolve with them** — otherwise they quietly drift, stop triggering, bloat context, or trap agents in retry loops.
+
+The initial spark was **Claude Code's `/insights`**. I loved using it in Claude, but I had no access to anything like it in **Antigravity (`agy`)**, **Codex**, **OpenCode**, **Pi**, or **Muse**. What started as an effort to build an `/insights`-style debrief across every harness I use grew into a closed-loop workflow built around proof instead of guesswork:
 
 **Run `/debrief` → See what helps vs. hurts → Copy the brief into your agent to fix it → Run `/debrief` again and watch the diff prove it worked.**
 
