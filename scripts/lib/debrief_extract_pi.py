@@ -237,7 +237,7 @@ def extract_session(path, mtime=0.0):
     user_prompts, assistant_tail, subagent_runs, error_samples = [], [], [], []
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
-    shell_cmds, edited_files = [], set()
+    edited_files = set()
     call_triggers = {}
     gaps = []
     git_commits = git_pushes = 0
@@ -369,7 +369,7 @@ def extract_session(path, mtime=0.0):
                     command = args.get("command")
                     if isinstance(command, str):
                         if command:
-                            shell_cmds.append(command)
+                            model_tracker.record_command(command)
                         call_id = str(block.get("id") or "")
                         if call_id and command:
                             call_triggers[call_id] = command_families(command) or tool_name
@@ -478,7 +478,7 @@ def extract_session(path, mtime=0.0):
         "interjection_reasons": dict(interjection_reasons),
     }
     meta.update(finalize_routing_meta(
-        model_tracker, commands=shell_cmds, tools=tools, errors=errors,
+        model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
     ))

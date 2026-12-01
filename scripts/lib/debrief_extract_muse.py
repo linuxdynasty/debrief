@@ -123,7 +123,7 @@ def extract_session(path, mtime=0.0):
     skill_first_asst = {}
     hooks = HookTracker(tracks_skill_loads=True)
     mc_tracker, fb_tracker = ModelTurnTracker(), ModelTurnTracker()
-    shell_cmds, edited_files = [], set()
+    edited_files = set()
     batch_turn = 0
     call_tools, hook_tools, skill_calls = {}, {}, {}
     msg_hours = Counter()
@@ -407,7 +407,8 @@ def extract_session(path, mtime=0.0):
                     elif tname in ("bash", "run_command", "shell"):
                         cmd = _extract_cmd_from_args(args)
                         if cmd:
-                            shell_cmds.append(cmd)
+                            mc_tracker.record_command(cmd)
+                            fb_tracker.record_command(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -493,7 +494,7 @@ def extract_session(path, mtime=0.0):
     }
     meta.update(finalize_routing_meta(
         mc_tracker if has_model_completed else fb_tracker,
-        commands=shell_cmds, tools=tools, errors=errors, edited_files=edited_files,
+        tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
     ))
     digest = {

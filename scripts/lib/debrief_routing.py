@@ -189,6 +189,7 @@ class ModelTurnTracker:
         self._turn_index = 0
         self._errors_on_current = 0
         self._transitions = []
+        self._command_events = []
         self._tier_overrides = tier_overrides
 
     def _clean(self, model):
@@ -254,6 +255,20 @@ class ModelTurnTracker:
     def note_error(self, count=1):
         """Record tool error(s) observed under the active model."""
         self._errors_on_current += max(0, safe_int(count, 1))
+
+    def record_command(self, cmd):
+        """Record a shell command executed under the current active model and turn."""
+        if not isinstance(cmd, str) or not cmd.strip():
+            return
+        tier = (
+            classify_model_tier(self._active_model, overrides=self._tier_overrides)
+            if self._active_model else "unknown"
+        )
+        self._command_events.append((cmd, max(1, self._turn_index), tier))
+
+    def command_events(self):
+        """Return recorded (command, turn, tier) tuples."""
+        return list(self._command_events)
 
     def has_data(self):
         return bool(self._by_model)
@@ -359,14 +374,31 @@ def detect_side_effects(
     """Detect irreversible side effects in shell commands / tool calls (content-free)."""
     found = []
     seen = set()
+    known_exec_tiers = []
+    has_untyped_se = False
 
-    def _add(kind, label):
-        key = (kind, label)
+    def _add(kind, label, turn=None, tier=None):
+        nonlocal has_untyped_se
+        t_clean = str(tier or "").strip().lower() if tier is not None else ""
+        has_tier = t_clean in ("fast", "standard", "frontier")
+        key = (kind, label, t_clean if has_tier else "")
         if key not in seen:
             seen.add(key)
-            found.append({"kind": kind, "command": label})
+            entry = {"kind": kind, "command": label}
+            if has_tier:
+                entry["tier"] = t_clean
+                if turn is not None:
+                    entry["turn"] = max(1, safe_int(turn, 1))
+                known_exec_tiers.append(t_clean)
+            else:
+                has_untyped_se = True
+            found.append(entry)
 
-    for raw_cmd in (commands or []):
+    for item in (commands or []):
+        if isinstance(item, (tuple, list)) and len(item) >= 3:
+            raw_cmd, cmd_turn, exec_tier = item[0], item[1], item[2]
+        else:
+            raw_cmd, cmd_turn, exec_tier = item, None, None
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             continue
         for raw_seg in _split_shell_segments(raw_cmd):
@@ -377,38 +409,38 @@ def detect_side_effects(
             if not is_inspect:
                 if _GIT_PUSH_RE.match(seg):
                     if not _DRY_RUN_RE.search(seg) and not _GIT_PUSH_N_RE.search(seg):
-                        _add("git_push", "git push")
+                        _add("git_push", "git push", cmd_turn, exec_tier)
                 elif _GH_PR_MERGE_RE.match(seg):
-                    _add("gh_pr_merge", "gh pr merge")
+                    _add("gh_pr_merge", "gh pr merge", cmd_turn, exec_tier)
                 else:
                     m_rel = _GH_RELEASE_RE.match(seg)
                     if m_rel:
-                        _add("gh_release", f"gh release {m_rel.group(1)}")
+                        _add("gh_release", f"gh release {m_rel.group(1)}", cmd_turn, exec_tier)
                     m_pub = _PUBLISH_RE.match(seg)
                     if m_pub and not _DRY_RUN_RE.search(seg):
                         if m_pub.group(1):
-                            _add("publish", f"{m_pub.group(1)} publish")
+                            _add("publish", f"{m_pub.group(1)} publish", cmd_turn, exec_tier)
                         elif m_pub.group(2):
-                            _add("publish", "twine upload")
+                            _add("publish", "twine upload", cmd_turn, exec_tier)
                         elif m_pub.group(3):
-                            _add("publish", f"{m_pub.group(3)} push")
+                            _add("publish", f"{m_pub.group(3)} push", cmd_turn, exec_tier)
                     m_tf = _TERRAFORM_RE.match(seg)
                     if m_tf:
-                        _add("infra_apply", f"{m_tf.group(1)} {m_tf.group(2)}")
+                        _add("infra_apply", f"{m_tf.group(1)} {m_tf.group(2)}", cmd_turn, exec_tier)
                     m_kb = _KUBECTL_RE.match(seg)
                     if m_kb and not _DRY_RUN_RE.search(seg):
-                        _add("k8s_mutate", f"kubectl {m_kb.group(1)}")
+                        _add("k8s_mutate", f"kubectl {m_kb.group(1)}", cmd_turn, exec_tier)
                     m_hl = _HELM_RE.match(seg)
                     if m_hl and not _DRY_RUN_RE.search(seg):
-                        _add("helm_deploy", f"helm {m_hl.group(1)}")
+                        _add("helm_deploy", f"helm {m_hl.group(1)}", cmd_turn, exec_tier)
                     m_rm = _RM_CMD_RE.match(seg)
                     if m_rm and _is_rm_rf(m_rm.group(1)):
-                        _add("destructive_rm", "rm -rf")
+                        _add("destructive_rm", "rm -rf", cmd_turn, exec_tier)
                 for m_ddl in _DDL_SQL_RE.finditer(seg):
-                    _add("ddl_migration", re.sub(r"\s+", " ", m_ddl.group(1).upper()))
+                    _add("ddl_migration", re.sub(r"\s+", " ", m_ddl.group(1).upper()), cmd_turn, exec_tier)
                 for m_mig in _DDL_CLI_RE.finditer(seg):
                     if not _DRY_RUN_RE.search(seg):
-                        _add("ddl_migration", re.sub(r"\s+", " ", m_mig.group(1).lower()))
+                        _add("ddl_migration", re.sub(r"\s+", " ", m_mig.group(1).lower()), cmd_turn, exec_tier)
 
     if isinstance(tool_calls, dict):
         tool_names = [k for k, v in tool_calls.items() if safe_int(v, 0) > 0]
@@ -420,21 +452,23 @@ def detect_side_effects(
             _add(*_SIDE_EFFECT_TOOLS[low])
 
     my_rank = _TIER_RANK.get(str(model_tier or "unknown").lower(), 0)
-    checked = bool(has_stronger_tier)
-    if not checked and my_rank > 0:
-        for tr in (model_transitions or []):
-            if not isinstance(tr, dict):
-                continue
-            r_from = _TIER_RANK.get(str(tr.get("from_tier") or ""), 0)
-            r_to = _TIER_RANK.get(str(tr.get("to_tier") or ""), 0)
-            if r_from > my_rank or r_to > my_rank:
-                checked = True
-                break
-    if not checked and my_rank > 0:
-        for st in (subagent_tiers or []):
-            if _TIER_RANK.get(str(st or "").lower(), 0) > my_rank:
-                checked = True
-                break
+    stronger_sub = any(_TIER_RANK.get(str(st or "").lower(), 0) > max(1, my_rank) for st in (subagent_tiers or []))
+    if known_exec_tiers and not has_untyped_se:
+        if any(_TIER_RANK.get(t, 0) == 1 for t in known_exec_tiers):
+            checked = bool(has_stronger_tier) or any(_TIER_RANK.get(str(st or "").lower(), 0) > 1 for st in (subagent_tiers or []))
+        else:
+            checked = all(_TIER_RANK.get(t, 0) > 1 for t in known_exec_tiers)
+    else:
+        checked = bool(has_stronger_tier) or stronger_sub
+        if not checked and my_rank > 0:
+            for tr in (model_transitions or []):
+                if not isinstance(tr, dict):
+                    continue
+                r_from = _TIER_RANK.get(str(tr.get("from_tier") or ""), 0)
+                r_to = _TIER_RANK.get(str(tr.get("to_tier") or ""), 0)
+                if r_to > my_rank and r_to > r_from:
+                    checked = True
+                    break
 
     return {
         "side_effects": found,
@@ -477,7 +511,11 @@ def classify_task_shape(
         else max(0, safe_int(errors, 0))
     )
     ij = interjection_reasons if isinstance(interjection_reasons, dict) else {}
-    cmd_blob = "\n".join(str(c) for c in (commands or []) if isinstance(c, str))
+    cmd_blob = "\n".join(
+        c[0] if isinstance(c, (tuple, list)) and c else c
+        for c in (commands or [])
+        if isinstance(c, str) or (isinstance(c, (tuple, list)) and c and isinstance(c[0], str))
+    )
     prompt_blob = "\n".join(str(p) for p in (prompts or []) if isinstance(p, str))
 
     has_debug_cmd = bool(_DEBUG_CMD_RE.search(cmd_blob))
@@ -519,8 +557,11 @@ def finalize_routing_meta(
     mt = model_tracker.to_meta() if model_tracker is not None else {
         "tokens_by_model": {}, "primary_model": "", "model_tier": "unknown", "model_transitions": [],
     }
+    cmd_items = commands
+    if cmd_items is None and model_tracker is not None:
+        cmd_items = model_tracker.command_events()
     se = detect_side_effects(
-        commands=commands,
+        commands=cmd_items,
         tool_calls=tools,
         model_tier=mt["model_tier"],
         model_transitions=mt["model_transitions"],
@@ -530,7 +571,7 @@ def finalize_routing_meta(
         tools=tools,
         errors=errors,
         edited_files=edited_files,
-        commands=commands,
+        commands=cmd_items,
         prompts=prompts,
         interjection_reasons=interjection_reasons,
         subagents=subagents,

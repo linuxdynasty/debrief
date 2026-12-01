@@ -206,15 +206,50 @@ neg_cmds = [
 se_neg = detect_side_effects(commands=neg_cmds, model_tier="fast")
 assert se_neg["has_side_effects"] is False and se_neg["side_effects"] == [], se_neg
 
-# checked_by_stronger_tier True when fast session escalated to frontier or had stronger subagent
+# checked_by_stronger_tier True when fast session escalated to frontier or had stronger subagent (plain strings)
 se_checked = detect_side_effects(
     commands=["git push origin main"],
     model_tier="fast",
     model_transitions=[{"from_tier": "fast", "to_tier": "frontier", "direction": "up"}],
 )
 assert se_checked["checked_by_stronger_tier"] is True
+# Downward transition alone NEVER counts as stronger-tier verification on plain strings
+se_down = detect_side_effects(
+    commands=["git push origin main"],
+    model_tier="fast",
+    model_transitions=[{"from_tier": "frontier", "to_tier": "fast", "direction": "down"}],
+)
+assert se_down["checked_by_stronger_tier"] is False, se_down
 se_sub = detect_side_effects(commands=["git push origin main"], model_tier="fast", subagent_tiers=["standard"])
 assert se_sub["checked_by_stronger_tier"] is True
+
+# Per-command executing model/turn verification via ModelTurnTracker.record_command()
+# Case 1: haiku runs git push at turn 1, THEN switches to opus at turn 2 -> unchecked (False)
+tr_post = ModelTurnTracker()
+tr_post.record_turn("claude-haiku-4-5", inp=100, out=20)
+tr_post.record_command("git push origin main")
+tr_post.record_turn("claude-opus-4-6", inp=500, out=80)
+mt_post = tr_post.to_meta()
+se_post = detect_side_effects(commands=tr_post.command_events(), model_tier=mt_post["model_tier"], model_transitions=mt_post["model_transitions"])
+assert se_post["checked_by_stronger_tier"] is False and se_post["side_effects"][0]["tier"] == "fast" and se_post["side_effects"][0]["turn"] == 1, se_post
+
+# Case 2: opus at turn 1, downgrades to haiku at turn 2, haiku runs git push at turn 2 -> unchecked (False)
+tr_dg = ModelTurnTracker()
+tr_dg.record_turn("claude-opus-4-6", inp=500, out=80)
+tr_dg.record_turn("claude-haiku-4-5", inp=100, out=20)
+tr_dg.record_command("git push origin main")
+mt_dg = tr_dg.to_meta()
+se_dg = detect_side_effects(commands=tr_dg.command_events(), model_tier=mt_dg["model_tier"], model_transitions=mt_dg["model_transitions"])
+assert se_dg["checked_by_stronger_tier"] is False and se_dg["side_effects"][0]["tier"] == "fast" and se_dg["side_effects"][0]["turn"] == 2, se_dg
+
+# Case 3: haiku at turn 1, escalates to opus at turn 2, opus runs git push at turn 2 -> checked (True)
+tr_esc = ModelTurnTracker()
+tr_esc.record_turn("claude-haiku-4-5", inp=100, out=20)
+tr_esc.record_turn("claude-opus-4-6", inp=500, out=80)
+tr_esc.record_command("git push origin main")
+mt_esc = tr_esc.to_meta()
+se_esc = detect_side_effects(commands=tr_esc.command_events(), model_tier=mt_esc["model_tier"], model_transitions=mt_esc["model_transitions"])
+assert se_esc["checked_by_stronger_tier"] is True and se_esc["side_effects"][0]["tier"] == "frontier" and se_esc["side_effects"][0]["turn"] == 2, se_esc
 PYEOF
 then
 	ok "task shapes, ModelTurnTracker, tier overrides, and side-effect detection"
@@ -268,9 +303,61 @@ cl_m, _ = ex_claude.extract_session(cl_p, mtime=1000.0)
 assert cl_m["meta_version"] == 8 and REQUIRED <= set(cl_m), cl_m
 assert cl_m["task_shape"] == "irreversible_side_effect"
 assert cl_m["primary_model"] == "claude-opus-4-6" and cl_m["model_tier"] == "frontier", cl_m
+assert cl_m["checked_by_stronger_tier"] is True, cl_m
 assert len(cl_m["model_transitions"]) == 1 and cl_m["model_transitions"][0]["direction"] == "up"
 assert cl_m["model_transitions"][0]["preceding_errors"] == 1
 assert cl_m["tokens_in"] == 1850 and cl_m["tokens_out"] == 160
+
+# Claude extractor: haiku pushes at turn 1, then switches to opus at turn 2 -> MUST stay unchecked (False)
+cl_post_p = os.path.join(work, "claude-haiku-push-then-opus.jsonl")
+with open(cl_post_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "user", "timestamp": "2026-11-28T10:00:00Z", "message": {"content": "Push then summarize"}},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:05Z", "message": {
+            "id": "m1", "model": "claude-haiku-4-5",
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git push origin main"}}],
+        }},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:10Z", "message": {
+            "id": "m2", "model": "claude-opus-4-6",
+            "usage": {"input_tokens": 600, "output_tokens": 100},
+            "content": [{"type": "text", "text": "Summarized."}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+cl_post_m, _ = ex_claude.extract_session(cl_post_p, mtime=1000.0)
+assert cl_post_m["checked_by_stronger_tier"] is False, cl_post_m
+assert cl_post_m["side_effects"][0]["tier"] == "fast" and cl_post_m["side_effects"][0]["turn"] == 1, cl_post_m["side_effects"]
+
+# Claude extractor: opus at turn 1, downgrades to haiku at turn 2, haiku pushes -> MUST stay unchecked (False) & caught by scorecard
+cl_dg_p = os.path.join(work, "claude-opus-then-haiku-push.jsonl")
+with open(cl_dg_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "user", "timestamp": "2026-11-28T10:00:00Z", "message": {"content": "Plan then push"}},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:05Z", "message": {
+            "id": "m1", "model": "claude-opus-4-6",
+            "usage": {"input_tokens": 600, "output_tokens": 100},
+            "content": [{"type": "text", "text": "Plan ready."}],
+        }},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:10Z", "message": {
+            "id": "m2", "model": "claude-haiku-4-5",
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "git push origin main"}}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+cl_dg_m, _ = ex_claude.extract_session(cl_dg_p, mtime=1000.0)
+assert cl_dg_m["checked_by_stronger_tier"] is False, cl_dg_m
+assert cl_dg_m["side_effects"][0]["tier"] == "fast" and cl_dg_m["side_effects"][0]["turn"] == 2, cl_dg_m["side_effects"]
+from debrief_routing import compute_routing_scorecard
+sc_edge = compute_routing_scorecard({
+    "claude__post": cl_post_m,
+    "claude__dg": cl_dg_m,
+    "claude__checked": cl_m,
+})
+unck_ids = {u["session_id"] for u in sc_edge["unchecked_side_effects"]}
+assert unck_ids == {cl_post_m["id"], cl_dg_m["id"]}, sc_edge["unchecked_side_effects"]
+assert all(u["model"] == "claude-haiku-4-5" and u["model_tier"] == "fast" for u in sc_edge["unchecked_side_effects"]), sc_edge["unchecked_side_effects"]
 
 # Codex: fast model runs unchecked rm -rf
 cx_p = os.path.join(work, "rollout-2026-11-28-11111111-2222-3333-4444-555555555555.jsonl")

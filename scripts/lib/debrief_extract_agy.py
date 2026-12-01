@@ -191,7 +191,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     error_samples = []
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
-    shell_cmds, edited_files = [], set()
+    edited_files = set()
     touched_files = []
     touched_seen = set()
 
@@ -260,7 +260,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                             touched_files.append(fp[-120:])
                 elif tname == "run_command":
                     if cmd:
-                        shell_cmds.append(cmd)
+                        model_tracker.record_command(cmd)
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -385,7 +385,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         "interjection_reasons": dict(interjection_reasons),
     }
     meta.update(finalize_routing_meta(
-        model_tracker, commands=shell_cmds, tools=tools, errors=errors,
+        model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
     ))

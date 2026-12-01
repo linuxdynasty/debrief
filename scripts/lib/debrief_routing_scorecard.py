@@ -297,37 +297,50 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
                 simple_frontier += 1
 
         side_effects = m.get("side_effects") if isinstance(m.get("side_effects"), list) else []
-        if side_effects and tier == "fast":
+        se_has_tier = any(isinstance(se, dict) and se.get("tier") in _TIER_RANK for se in side_effects)
+        has_fast_se = (
+            any(isinstance(se, dict) and se.get("tier") == "fast" for se in side_effects)
+            if se_has_tier else (tier == "fast")
+        )
+        if side_effects and has_fast_se:
             checked = bool(m.get("checked_by_stronger_tier"))
-            my_rank = _TIER_RANK[tier]
-            if not checked:
+            fast_rank = _TIER_RANK["fast"]
+            if not checked and not se_has_tier:
                 for tr in transitions:
-                    if isinstance(tr, dict) and (
-                        _TIER_RANK.get(str(tr.get("from_tier") or ""), 0) > my_rank
-                        or _TIER_RANK.get(str(tr.get("to_tier") or ""), 0) > my_rank
-                    ):
-                        checked = True
-                        break
+                    if isinstance(tr, dict):
+                        r_from = _TIER_RANK.get(str(tr.get("from_tier") or ""), 0)
+                        r_to = _TIER_RANK.get(str(tr.get("to_tier") or ""), 0)
+                        if r_to > fast_rank and r_to > r_from:
+                            checked = True
+                            break
             if not checked:
                 cur = parent_of.get(k)
                 seen_anc = set()
                 while cur and cur not in seen_anc:
                     seen_anc.add(cur)
-                    if _TIER_RANK.get(session_info.get(cur, ("", "", "unknown"))[2], 0) > my_rank:
+                    if _TIER_RANK.get(session_info.get(cur, ("", "", "unknown"))[2], 0) > fast_rank:
                         checked = True
                         break
                     cur = parent_of.get(cur)
             if not checked:
                 for dk in descendants_of.get(k, ()):
-                    if _TIER_RANK.get(session_info.get(dk, ("", "", "unknown"))[2], 0) > my_rank:
+                    if _TIER_RANK.get(session_info.get(dk, ("", "", "unknown"))[2], 0) > fast_rank:
                         checked = True
                         break
             if not checked:
+                se_model = model
+                if tier != "fast":
+                    tbm = m.get("tokens_by_model") if isinstance(m.get("tokens_by_model"), dict) else {}
+                    fast_models = sorted(
+                        mn for mn in tbm if classify_model_tier(mn, overrides=overrides) == "fast"
+                    )
+                    if fast_models:
+                        se_model = fast_models[0]
                 unchecked.append({
                     "session_id": sid,
                     "harness": harness,
-                    "model": model,
-                    "model_tier": tier,
+                    "model": se_model,
+                    "model_tier": "fast",
                     "side_effects": side_effects,
                 })
 

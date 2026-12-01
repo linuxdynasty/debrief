@@ -172,7 +172,7 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
 
     cmd = inp.get("command") or inp.get("cmd") or ""
     if isinstance(cmd, str) and cmd:
-        st["shell_cmds"].append(cmd)
+        st["model_tracker"].record_command(cmd)
         if re.search(r"\bgit\s+commit\b", cmd):
             st["git_commits"] += 1
         if re.search(r"\bgit\s+push\b", cmd):
@@ -430,7 +430,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
         "hooks": HookTracker(tracks_skill_loads=True),
-        "model_tracker": ModelTurnTracker(), "shell_cmds": [], "edited_files": set(),
+        "model_tracker": ModelTurnTracker(), "edited_files": set(),
     }
     con = None
     close_con = False
@@ -505,7 +505,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "interjection_reasons": dict(st["interjection_reasons"]),
     }
     meta.update(finalize_routing_meta(
-        st["model_tracker"], commands=st["shell_cmds"], tools=st["tools"], errors=st["errors"],
+        st["model_tracker"], tools=st["tools"], errors=st["errors"],
         edited_files=st["edited_files"], prompts=st["user_prompts"],
         interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
     ))

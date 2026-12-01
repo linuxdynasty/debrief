@@ -250,7 +250,7 @@ def extract_session(path, mtime=0.0):
     skill_first_turn, call_tools, call_turns, call_triggers = {}, {}, {}, {}
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
     ur_tracker, tc_tracker = ModelTurnTracker(), ModelTurnTracker()
-    shell_cmds, edited_files = [], set()
+    edited_files = set()
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     has_usage_rec = False
     ur_in = ur_out = ur_cr = ur_cw = tc_in = tc_out = tc_cr = tc_cw = 0
@@ -399,7 +399,8 @@ def extract_session(path, mtime=0.0):
             elif low_t in _CODEX_SHELL_TOOLS:
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
                 if cmd_txt:
-                    shell_cmds.append(cmd_txt)
+                    ur_tracker.record_command(cmd_txt)
+                    tc_tracker.record_command(cmd_txt)
                 read_skills = skills_from_read_command(cmd_txt)
             elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
                 for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
@@ -534,7 +535,7 @@ def extract_session(path, mtime=0.0):
     }
     meta.update(finalize_routing_meta(
         ur_tracker if has_usage_rec else tc_tracker,
-        commands=shell_cmds, tools=tools, errors=errors, edited_files=edited_files,
+        tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
     ))
     digest = {
