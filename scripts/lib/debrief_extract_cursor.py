@@ -36,6 +36,7 @@ _SHELL_TOOLS = frozenset({"shell", "bash", "run_terminal_cmd", "run_command", "t
 _SUBAGENT_TOOLS = frozenset({"task", "agent", "subagent", "launch_subagent", "run_subagent"})
 _PATH_KEYS = ("path", "file_path", "filePath", "target_file", "targetFile", "relative_workspace_path", "Path", "AbsolutePath")
 _USER_QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.DOTALL)
+_EMBEDDED_TS_RE = re.compile(r"<timestamp>\s*([^<]+?)\s*</timestamp>", re.IGNORECASE)
 _GIT_COMMIT_RE = re.compile(r"\bgit\s+commit\b")
 _GIT_PUSH_RE = re.compile(r"\bgit\s+push\b")
 
@@ -216,10 +217,28 @@ def _iter_tool_uses(content, tool_calls):
             yield uid, str(name), _parse_input(raw_args)
 
 
+def _extract_embedded_epoch(content):
+    txt = _block_text(content)
+    if not txt or "<timestamp" not in txt.lower():
+        return None
+    for m in _EMBEDDED_TS_RE.finditer(txt):
+        raw = m.group(1).strip()
+        ep = ts_to_epoch(raw)
+        if ep is None:
+            try:
+                ep = ts_to_epoch(float(raw))
+            except ValueError:
+                ep = None
+        if ep is not None:
+            return ep
+    return None
+
+
 def _clean_user_prompt(text):
     m = _USER_QUERY_RE.search(text)
     if m:
         text = m.group(1)
+    text = _EMBEDDED_TS_RE.sub(" ", text)
     return truncate_text(text, 260)
 
 
@@ -269,9 +288,13 @@ def extract_session(path, mtime=0.0):
 
     for rec in load_json_lines(path):
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+        role = str(rec.get("role") or msg.get("role") or "").strip().lower()
+        content = msg.get("content") if "content" in msg else (rec.get("content") if "content" in rec else rec.get("text"))
         ep = ts_to_epoch(
             rec.get("timestamp") or rec.get("createdAt") or rec.get("created_at") or msg.get("timestamp")
         )
+        if ep is None:
+            ep = _extract_embedded_epoch(content)
         if ep is not None:
             first_ep = ep if first_ep is None else min(first_ep, ep)
             last_ep = ep if last_ep is None else max(last_ep, ep)
@@ -292,9 +315,6 @@ def extract_session(path, mtime=0.0):
                 parent_id = ps.strip()[:120]
         if rec.get("compacted") is True or rec.get("isCompaction") is True or rec.get("subtype") == "compact_boundary":
             hooks.note_compaction()
-
-        role = str(rec.get("role") or msg.get("role") or "").strip().lower()
-        content = msg.get("content") if "content" in msg else (rec.get("content") if "content" in rec else rec.get("text"))
 
         if role == "assistant":
             assistants += 1

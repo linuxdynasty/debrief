@@ -375,6 +375,29 @@ assert any(se["kind"] == "git_push" and se.get("tier") == "frontier" and se.get(
 assert m_ck["checked_by_stronger_tier"] is True, m_ck
 PY
 
+# 5c. Cursor embedded <timestamp> tags (no top-level timestamps)
+cat >"${CUR_EDGE_DIR}/cur-embedded-ts.jsonl" <<'EOF'
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>2026-11-26T14:00:00Z</timestamp>\n<user_query>Fix embedded timestamp parsing</user_query>"}]}}
+{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":300,"output_tokens":80},"message":{"content":[{"type":"text","text":"<timestamp>2026-11-26T14:00:30Z</timestamp> Working on the fix."}]}}
+{"role":"user","message":{"content":[{"type":"text","text":"<TIMESTAMP>2026-11-26T14:02:00Z</TIMESTAMP> Looks great, run tests"}]}}
+{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":200,"output_tokens":60},"message":{"content":[{"type":"text","text":"All tests pass."}]}}
+EOF
+
+python3 -B - "${LIB}" "${CUR_EDGE_DIR}/cur-embedded-ts.jsonl" <<'PY' && ok "Cursor embedded <timestamp> tags populate timestamps, duration, hours, gaps, and strip boilerplate" || no "Cursor embedded <timestamp>"
+import sys
+sys.path.insert(0, sys.argv[1])
+import debrief_extract_cursor as EX
+
+meta, dig = EX.extract_session(sys.argv[2], 1795615320.0)
+assert meta["first_ts"] == "2026-11-26T14:00:00+00:00", meta["first_ts"]
+assert meta["last_ts"] == "2026-11-26T14:02:00+00:00", meta["last_ts"]
+assert meta["duration_minutes"] == 2.0, meta["duration_minutes"]
+assert meta["message_hours"] == {"14": 2}, meta["message_hours"]
+assert meta["response_gaps"] == [90.0], meta["response_gaps"]
+assert dig["user_prompts"] == ["Fix embedded timestamp parsing", "Looks great, run tests"], dig["user_prompts"]
+assert all("<timestamp" not in p.lower() for p in dig["user_prompts"]), dig["user_prompts"]
+PY
+
 # ---------------------------------------------------------------------------
 # 6. Full CLI pipeline: prepare -> sessions -> aggregate -> render for Cursor
 # ---------------------------------------------------------------------------
