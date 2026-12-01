@@ -21,6 +21,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
 def default_roots():
@@ -121,6 +122,8 @@ def extract_session(path, mtime=0.0):
     skill_first_model_turn = {}
     skill_first_asst = {}
     hooks = HookTracker(tracks_skill_loads=True)
+    mc_tracker, fb_tracker = ModelTurnTracker(), ModelTurnTracker()
+    edited_files = set()
     batch_turn = 0
     call_tools, hook_tools, skill_calls = {}, {}, {}
     msg_hours = Counter()
@@ -187,6 +190,10 @@ def extract_session(path, mtime=0.0):
             if prompts >= 2 and utxt:
                 interjection_reasons[classify_interjection(utxt)] += 1
                 intent_classified += 1
+            if utxt and utxt not in seen_user_msgs:
+                seen_user_msgs.add(utxt)
+                if len(user_prompts) < 8:
+                    user_prompts.append(utxt)
             hr = epoch_to_utc_hour(ep)
             if hr is not None:
                 msg_hours[str(hr)] += 1
@@ -211,6 +218,8 @@ def extract_session(path, mtime=0.0):
             mid = inner.get("model_id")
             if isinstance(mid, str) and mid:
                 session_models[mid[:60]] += 1
+                mc_tracker.set_model(mid[:60])
+                fb_tracker.set_model(mid[:60])
         elif pt == "subagent.control.spawn_accepted":
             subagents += 1
             role = str(inner.get("role") or "")[:80]
@@ -248,6 +257,10 @@ def extract_session(path, mtime=0.0):
             fb_tokens_out += f_out
             fb_cache_read += f_cr
             fb_cache_write += f_cw
+            fb_tracker.record_turn(
+                str(inner.get("model_id") or inner.get("model") or ""),
+                inp=f_in, out=f_out, cache_read=f_cr, cache_write=f_cw,
+            )
             if skill_loads and (f_in or f_out):
                 n_sk = float(len(skill_loads))
                 for sk in skill_loads:
@@ -272,6 +285,8 @@ def extract_session(path, mtime=0.0):
                 # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
                 hooks.tool_ran()
                 errors[tool] += 1
+                mc_tracker.note_error()
+                fb_tracker.note_error()
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -310,6 +325,10 @@ def extract_session(path, mtime=0.0):
                 mc_tokens_out += t_out
                 mc_cache_read += t_cr
                 mc_cache_write += t_cw
+                mc_tracker.record_turn(
+                    str(ev.get("model_id") or ev.get("model") or ""),
+                    inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw,
+                )
                 model_duration_ms += max(0, safe_int(ev.get("duration_ms"), 0))
                 if skill_loads and (t_in or t_out):
                     n_sk = float(len(skill_loads))
@@ -367,9 +386,11 @@ def extract_session(path, mtime=0.0):
                                 skill_loads.add(sk)
                                 skill_first_model_turn.setdefault(sk, max(1, model_turns))
                                 skill_first_asst.setdefault(sk, assistants)
-                    elif tname in ("read_file", "edit_file", "write_file"):
+                    elif tname in ("read_file", "edit_file", "write_file", "apply_patch", "patch"):
                         fp = _extract_path_from_args(args)
                         if fp:
+                            if tname != "read_file":
+                                edited_files.add(fp)
                             sk = skill_from_read_path(tname, fp, read_tools=("read_file",))
                             if sk:
                                 if cid:
@@ -383,8 +404,11 @@ def extract_session(path, mtime=0.0):
                             if fp not in touched_seen and len(touched_files) < 15:
                                 touched_seen.add(fp)
                                 touched_files.append(fp[-120:])
-                    elif tname == "bash":
+                    elif tname in ("bash", "run_command", "shell"):
                         cmd = _extract_cmd_from_args(args)
+                        if cmd:
+                            mc_tracker.record_command(cmd)
+                            fb_tracker.record_command(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -468,6 +492,11 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
+    meta.update(finalize_routing_meta(
+        mc_tracker if has_model_completed else fb_tracker,
+        tools=tools, errors=errors, edited_files=edited_files,
+        prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
+    ))
     digest = {
         "session_id": sess_id,
         "harness": "muse",

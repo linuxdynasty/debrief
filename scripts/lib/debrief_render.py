@@ -26,6 +26,7 @@ from debrief_radar import render_diff_accountability_card, render_radar_card  # 
 from debrief_render_reviews import render_review_escapes_card  # noqa: E402
 from debrief_render_skills import render_friction_cards, render_harness_skill_section  # noqa: E402
 from debrief_render_trends import render_skill_trends_card  # noqa: E402
+from debrief_routing import render_model_routing_card  # noqa: E402
 from debrief_scope import render_single_session_banner  # noqa: E402
 from debrief_summary import format_terminal_summary  # noqa: E402
 from debrief_triggers import render_trigger_card  # noqa: E402
@@ -309,6 +310,7 @@ def render_html(agg, syn):
     ov_sess = safe_int(ov.get("sessions_involved"), 0)
     ov_pct = safe_int(ov.get("pct_of_messages"), 0)
     agent_brief_json = _safe_js_json(build_agent_brief(agg, syn))
+    routing_card_html = render_model_routing_card(agg)
     insight_banner = (
         '<div class="briefing-insight">'
         '<span class="briefing-label">Key insight</span>'
@@ -441,7 +443,7 @@ def render_html(agg, syn):
       {render_radar_card(agg)}
       {render_diff_accountability_card(agg)}
       {render_changepoint_card(agg)}
-      {render_session_health_section(agg)}
+      {render_session_health_section(agg)}{("" if not routing_card_html else "\n      " + routing_card_html)}
     </div>
   </details>
 

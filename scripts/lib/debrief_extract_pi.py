@@ -24,6 +24,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 _SESSION_FILE_RE = re.compile(
     r"^(?P<ts>[0-9T:.-]+Z)_(?P<id>[0-9a-zA-Z._-]+)\.jsonl$"
@@ -235,6 +236,8 @@ def extract_session(path, mtime=0.0):
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, subagent_runs, error_samples = [], [], [], []
     hooks = HookTracker(tracks_skill_loads=True)
+    model_tracker = ModelTurnTracker()
+    edited_files = set()
     call_triggers = {}
     gaps = []
     git_commits = git_pushes = 0
@@ -267,6 +270,7 @@ def extract_session(path, mtime=0.0):
             if isinstance(model_id, str) and model_id:
                 last_model = model_id[:60]
                 session_models[last_model] += 1
+                model_tracker.set_model(last_model)
                 changed_model = (
                     f"{provider}/{last_model}"[:80] if provider else last_model
                 )
@@ -305,6 +309,10 @@ def extract_session(path, mtime=0.0):
                 usage = _usage_tuple(msg.get("usage"))
                 for idx, val in enumerate(usage):
                     tokens[idx] += val
+                turn_model = (agents_model[:60] if isinstance(agents_model, str) and agents_model else last_model)
+                model_tracker.record_turn(
+                    turn_model, inp=usage[0], out=usage[1], cache_read=usage[2], cache_write=usage[3],
+                )
                 if skill_loads and (usage[0] or usage[1]):
                     share = 1.0 / float(len(skill_loads))
                     for name in skill_loads:
@@ -323,6 +331,8 @@ def extract_session(path, mtime=0.0):
                     args = _args_of(block)
                     tool_path = _tool_path(args)
                     if tool_path:
+                        if tool_name.strip().lower() in ("edit", "edit_file", "write", "write_file", "patch", "apply_patch"):
+                            edited_files.add(tool_path)
                         skill = skill_from_read_path(tool_name, tool_path)
                         if skill:
                             hooks.skill_attempt(str(block.get("id") or ""), skill)
@@ -358,6 +368,8 @@ def extract_session(path, mtime=0.0):
                             })
                     command = args.get("command")
                     if isinstance(command, str):
+                        if command:
+                            model_tracker.record_command(command)
                         call_id = str(block.get("id") or "")
                         if call_id and command:
                             call_triggers[call_id] = command_families(command) or tool_name
@@ -377,6 +389,7 @@ def extract_session(path, mtime=0.0):
                     continue
                 hooks.tool_ran()
                 errors[tool_name] += 1
+                model_tracker.note_error()
                 error_cats[categorize_error(tool_name, text)] += 1
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
@@ -387,8 +400,12 @@ def extract_session(path, mtime=0.0):
         elif etype == "compaction":
             hooks.note_compaction()
         elif etype == "usage":
-            for idx, val in enumerate(_usage_tuple(rec.get("usage"))):
+            u_vals = _usage_tuple(rec.get("usage"))
+            for idx, val in enumerate(u_vals):
                 tokens[idx] += val
+            model_tracker.record_turn(
+                "", inp=u_vals[0], out=u_vals[1], cache_read=u_vals[2], cache_write=u_vals[3], count_turn=False,
+            )
 
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
@@ -460,6 +477,11 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
+    meta.update(finalize_routing_meta(
+        model_tracker, tools=tools, errors=errors,
+        edited_files=edited_files, prompts=user_prompts,
+        interjection_reasons=interjection_reasons, subagents=subagents,
+    ))
     digest = {
         "session_id": sess_id,
         "harness": "pi",

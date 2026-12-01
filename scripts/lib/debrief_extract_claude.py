@@ -23,6 +23,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
 def default_roots():
@@ -265,6 +266,8 @@ def extract_session(path, mtime=0.0):
     subagent_runs = []
     error_samples = []
     hooks = HookTracker(tracks_skill_loads=True)
+    model_tracker = ModelTurnTracker()
+    edited_files = set()
     bash_family, skill_uses = {}, {}
     touched_files = []
     touched_seen = set()
@@ -295,7 +298,8 @@ def extract_session(path, mtime=0.0):
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             assistants += 1
             mid = msg.get("id") or rec.get("requestId")
-            if not mid or mid != last_assistant_msg_id:
+            is_new_turn = not mid or mid != last_assistant_msg_id
+            if is_new_turn:
                 assistant_turn += 1
                 last_assistant_msg_id = mid
             if ep is not None:
@@ -313,6 +317,11 @@ def extract_session(path, mtime=0.0):
             tokens_cache_read += cr_tok
             tokens_out += out_tok
             turn_in = inp_tok + cw_tok + cr_tok
+            model_tracker.record_turn(
+                mdl if isinstance(mdl, str) else "",
+                inp=turn_in, out=out_tok, cache_read=cr_tok, cache_write=cw_tok,
+                count_turn=is_new_turn,
+            )
             txt_parts = []
             blocks = msg.get("content")
             for block in (blocks if isinstance(blocks, list) else []):
@@ -345,9 +354,11 @@ def extract_session(path, mtime=0.0):
                                 skill_uses[uid] = sk
                             skill_loads.add(sk)
                             skill_first_turn.setdefault(sk, assistants)
-                    elif tname in ("Read", "Edit", "Write", "MultiEdit"):
-                        fp = str(inp.get("file_path") or "")
+                    elif tname in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
+                        fp = str(inp.get("file_path") or inp.get("notebook_path") or "")
                         if fp:
+                            if tname != "Read":
+                                edited_files.add(fp)
                             sk = skill_from_read_path(tname, fp, read_tools=("read",))
                             if sk:
                                 if uid:
@@ -362,6 +373,8 @@ def extract_session(path, mtime=0.0):
                                 touched_files.append(fp[-120:])
                     elif tname == "Bash":
                         cmd = str(inp.get("command") or "")
+                        if cmd:
+                            model_tracker.record_command(cmd)
                         if uid:
                             bash_family[uid] = command_families(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
@@ -414,6 +427,7 @@ def extract_session(path, mtime=0.0):
                     if block.get("is_error"):
                         tool = use_id_to_tool.get(tuid, "unknown")
                         errors[tool] += 1
+                        model_tracker.note_error()
                         if skill_loads:
                             share = 1.0 / float(len(skill_loads))
                             for sk in skill_loads:
@@ -497,6 +511,11 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
+    meta.update(finalize_routing_meta(
+        model_tracker, tools=tools, errors=errors,
+        edited_files=edited_files, prompts=user_prompts,
+        interjection_reasons=interjection_reasons, subagents=subagents,
+    ))
     digest = {
         "session_id": sess_id,
         "harness": "claude",

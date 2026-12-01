@@ -141,6 +141,20 @@ def build_agent_brief(agg, syn=None):
                 " ".join(sugs[:2]),
             )
 
+    # P1: Model routing safety checks (fast-tier unchecked irreversible side effects).
+    mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
+    mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
+    for rec in mr_recs:
+        act = str(rec.get("action") or "").strip().lower()
+        if act == "add_check":
+            _add_action(
+                "P1",
+                "model_routing_add_check",
+                rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
+                rec.get("reason") or "",
+                rec.get("suggestion") or "",
+            )
+
     # P1: Real PR review escape defect classes when present.
     if safe_int(rev.get("prs_reviewed"), 0) > 0:
         for crow in (rev.get("by_category") or [])[:3]:
@@ -166,6 +180,17 @@ def build_agent_brief(agg, syn=None):
                 card.get("title") or "workflow",
                 card.get("evidence") or "",
                 card.get("action") or "",
+            )
+
+    for rec in mr_recs:
+        act = str(rec.get("action") or "").strip().lower()
+        if act in ("escalate", "downgrade"):
+            _add_action(
+                "P2",
+                f"model_routing_{act}",
+                rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
+                rec.get("reason") or "",
+                rec.get("suggestion") or "",
             )
 
     for rec in (agg.get("skill_recommendations") or [])[:6]:
@@ -229,7 +254,18 @@ def build_agent_brief(agg, syn=None):
             ],
         }
 
-    return {
+    routing_brief = None
+    if safe_int(mr.get("sessions_analyzed"), 0) > 0 or mr_recs:
+        esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
+        routing_brief = {
+            "sessions_analyzed": safe_int(mr.get("sessions_analyzed"), 0),
+            "escalation_rate_pct": safe_float(esc.get("escalation_rate_pct"), 0.0),
+            "overrouted_frontier_pct": safe_float(mr.get("overrouted_frontier_pct"), 0.0),
+            "unchecked_side_effects_count": safe_int(mr.get("unchecked_side_effects_count"), 0),
+            "recommendations_count": len(mr_recs),
+        }
+
+    out = {
         "schema_version": 1,
         "window": {
             "from": meta.get("from"),
@@ -258,6 +294,9 @@ def build_agent_brief(agg, syn=None):
         "friction_remediations": friction_rems,
         "not_tracked": list(agg.get("not_tracked") or []),
     }
+    if routing_brief is not None:
+        out["model_routing"] = routing_brief
+    return out
 
 
 def format_agent_brief_markdown(agg, syn=None):
@@ -323,6 +362,19 @@ def format_agent_brief_markdown(agg, syn=None):
         ])
         for c in rev.get("top_classes") or []:
             lines.append(f"- `{c['category']}` ({c['p1']} P1 / {c['p2']} P2): {c['hint']}")
+
+    mr_b = b.get("model_routing")
+    if mr_b:
+        lines.extend([
+            "",
+            "## Model Routing",
+            (
+                f"- **Routing summary:** {mr_b['sessions_analyzed']:,} sessions | "
+                f"escalation rate {mr_b['escalation_rate_pct']:.1f}% | "
+                f"over-routed frontier {mr_b['overrouted_frontier_pct']:.1f}% | "
+                f"unchecked fast-tier side effects: {mr_b['unchecked_side_effects_count']}"
+            ),
+        ])
 
     if b["friction_remediations"]:
         lines.extend(["", "## Recurring Friction Remediations"])

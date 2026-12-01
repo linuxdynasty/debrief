@@ -5,7 +5,7 @@ import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from debrief_common import canon_skill, read_json, safe_int  # noqa: E402
+from debrief_common import canon_skill, read_json, safe_int, safe_key  # noqa: E402
 from debrief_github import normalize_pr_node, parse_iso_epoch  # noqa: E402
 
 CATEGORY_HINTS = {
@@ -114,6 +114,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
     by_timing_cat = Counter()
     by_harness = defaultdict(lambda: {"prs": 0, "real_escape_prs": 0, "real_p1": 0, "real_p2": 0, "repeat_p1_prs": 0})
     by_skill = defaultdict(lambda: {"prs": 0, "real_p1": 0, "real_p2": 0, "timing_p1": 0, "categories": Counter()})
+    per_session = defaultdict(lambda: {"prs": 0, "real_escape_prs": 0, "real_p1": 0, "real_p2": 0})
     top_repeat = []
 
     for pr in prs:
@@ -218,8 +219,16 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         if matched:
             joined_prs += 1
             harnesses_seen, skills_seen = set(), set()
+            pr_has_escape = pr_real_p0 + pr_real_p1 + pr_real_p2 + pr_real_ungraded > 0 or has_changes_requested
             for m in matched:
                 harnesses_seen.add(str(m.get("harness") or "unknown"))
+                skey = safe_key(m.get("harness"), m.get("id"))
+                ps_row = per_session[skey]
+                ps_row["prs"] += 1
+                if pr_has_escape:
+                    ps_row["real_escape_prs"] += 1
+                ps_row["real_p1"] += pr_real_p0 + pr_real_p1
+                ps_row["real_p2"] += pr_real_p2
                 for sk in (m.get("skill_loads") or m.get("skills") or []):
                     csk = canon_skill(sk)
                     if csk:
@@ -288,5 +297,6 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         "by_timing_noise_category": dict(by_timing_cat.most_common()),
         "by_harness": dict(sorted(by_harness.items())),
         "per_skill": per_skill_out,
+        "per_session": dict(sorted(per_session.items())),
         "top_repeat_prs": top_repeat[:10],
     }

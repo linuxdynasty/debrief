@@ -11,7 +11,7 @@ By default, debrief runs across **all 6 mining harnesses (`muse,agy,claude,codex
 - Current active session: `--current` (resolves via harness session env var or fail-closed CWD recency; pass `--harness` if two harnesses are active simultaneously).
 - Explicit session(s): `--session ID` (repeatable, comma-separated, exact ID, unique >=8-char prefix, or `<harness>:<id>`) or `--sessions-file PATH`. Linked child subagents are auto-included unless `--no-children` is passed. Use `debrief sessions [--days N|--all-time] [--harness ...] [--limit N]` to list discoverable IDs.
 - Single provider or all-time: `--harness <name[,name...]|all>` (strict validation; unknown names exit 2), `--since YYYY-MM-DD`, `--days N`, `--all-time`, or `--project SUB`.
-- Optional skill alias mapping and skill directories: pass `--aliases FILE` (or `DEBRIEF_ALIASES_FILE`) and repeatable `--skills-dir DIR` (or `DEBRIEF_SKILLS_DIRS`).
+- Optional skill alias mapping, skill directories, and model-tier overrides: pass `--aliases FILE` (or `DEBRIEF_ALIASES_FILE`) and repeatable `--skills-dir DIR` (or `DEBRIEF_SKILLS_DIRS`). Set `DEBRIEF_MODEL_TIERS_FILE` (default unset -> built-in `fast`/`standard`/`frontier` name heuristic) to a JSON map of exact model name, glob pattern, or substring -> `"fast"` | `"standard"` | `"frontier"`; missing, unreadable, or malformed files are safely ignored and fall back to the built-in heuristic.
 
 Privacy boundary: local transcripts and cached facets stay under `$DEBRIEF_DATA_DIR/debrief-cache/` (never committed, never uploaded). Hook telemetry in `skills-usage.jsonl` stays content-free. Cite short session IDs in the report; never paste raw message text or secrets.
 

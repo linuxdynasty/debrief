@@ -22,6 +22,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
 def default_roots():
@@ -189,6 +190,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
     subagent_runs = []
     error_samples = []
     hooks = HookTracker(tracks_skill_loads=True)
+    model_tracker = ModelTurnTracker()
+    edited_files = set()
     touched_files = []
     touched_seen = set()
 
@@ -216,6 +219,10 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 if mc != last_model:
                     session_models[mc] += 1
                     last_model = mc
+            model_tracker.record_turn(
+                model if isinstance(model, str) else "",
+                inp=inp_tok + cr_tok, out=out_tok, cache_read=cr_tok, cache_write=0,
+            )
             resp_txt = truncate_text(rec.get("response") or rec.get("text") or "", 280)
             if resp_txt:
                 assistant_tail.append(resp_txt)
@@ -235,9 +242,11 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     cmd = _unquote(args.get("CommandLine") or "")
                     trig = command_families(cmd) or tname
                 pending.append((tname, trig))
-                if tname in ("read_file", "view_file", "edit_file", "write_file"):
-                    fp = _unquote(args.get("Path") or args.get("AbsolutePath") or "")
+                if tname in ("read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file"):
+                    fp = _unquote(args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or "")
                     if fp:
+                        if tname not in ("read_file", "view_file"):
+                            edited_files.add(fp)
                         sk = skill_from_read_path(tname, fp, read_tools=("read_file", "view_file"))
                         if sk:
                             hooks.skill_attempt((assistants, len(pending) - 1), sk)
@@ -250,6 +259,8 @@ def extract_session(path, mtime=0.0, db_cache=None):
                             touched_seen.add(fp)
                             touched_files.append(fp[-120:])
                 elif tname == "run_command":
+                    if cmd:
+                        model_tracker.record_command(cmd)
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -281,6 +292,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
+                model_tracker.note_error()
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -372,6 +384,11 @@ def extract_session(path, mtime=0.0, db_cache=None):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
+    meta.update(finalize_routing_meta(
+        model_tracker, tools=tools, errors=errors,
+        edited_files=edited_files, prompts=user_prompts,
+        interjection_reasons=interjection_reasons, subagents=subagents,
+    ))
     digest = {
         "session_id": cid,
         "harness": "agy",

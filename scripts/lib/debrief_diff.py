@@ -137,6 +137,9 @@ def _extract_kpis(agg):
     f1s = [safe_float(r.get("trigger_f1"), -1.0) for r in skills if r.get("trigger_f1") is not None]
     f1s = [f for f in f1s if 0.0 <= f <= 1.0]
     rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
+    mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
+    has_mr = safe_int(mr.get("sessions_analyzed"), 0) > 0
+    mr_esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
     return {
         "total_sessions": tot_sess,
         "top_level_sessions": top_sess,
@@ -157,6 +160,9 @@ def _extract_kpis(agg):
         "review_repeat_p1_rate_pct": rev.get("repeat_p1_rate_pct"),
         "review_timing_noise_p1": rev.get("timing_noise_p1"),
         "review_unanswered_pct": rev.get("unanswered_pct"),
+        "routing_escalation_rate_pct": mr_esc.get("escalation_rate_pct") if has_mr else None,
+        "routing_overrouted_frontier_pct": mr.get("overrouted_frontier_pct") if has_mr else None,
+        "routing_unchecked_side_effects": safe_int(mr.get("unchecked_side_effects_count"), 0) if has_mr else None,
     }
 
 
@@ -437,6 +443,9 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         ("eval_mean_win_rate", "max"),
         ("trigger_mean_f1", "max"),
         ("total_tokens", "min"),
+        ("routing_escalation_rate_pct", "min"),
+        ("routing_overrouted_frontier_pct", "min"),
+        ("routing_unchecked_side_effects", "min"),
     )
     kpi_deltas = {name: _kpi_delta(pk.get(name), ck.get(name), d) for name, d in kpi_specs}
 

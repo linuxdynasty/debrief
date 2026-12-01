@@ -207,6 +207,27 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
         if scope_warns:
             lines.append(f"  Scope Warn: {'; '.join(str(w) for w in scope_warns)}")
 
+    mr = agg.get("model_routing") or {}
+    if isinstance(mr, dict) and safe_int(mr.get("sessions_analyzed"), 0) > 0:
+        esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
+        lines.append("")
+        lines.append("MODEL ROUTING")
+        lines.append(
+            f"  Routing  : {safe_int(mr.get('sessions_analyzed'), 0):,} sessions | "
+            f"escalations {safe_float(esc.get('escalation_rate_pct'), 0.0):.1f}% "
+            f"({safe_int(esc.get('up_count'), 0)} up / {safe_int(esc.get('down_count'), 0)} down) | "
+            f"over-routed frontier {safe_float(mr.get('overrouted_frontier_pct'), 0.0):.1f}% | "
+            f"unchecked fast side effects: {safe_int(mr.get('unchecked_side_effects_count'), 0)}"
+        )
+        mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
+        for rec in mr_recs[:3]:
+            act = str(rec.get("action") or "CHECK").upper()
+            tgt = str(rec.get("target") or "")
+            sug = str(rec.get("suggestion") or rec.get("reason") or "").strip()
+            if len(sug) > 105:
+                sug = sug[:102].rstrip() + "..."
+            lines.append(f"    - [{act}] {tgt} — {sug}")
+
     hh = agg.get("hook_health") or {}
     hh_sum = hh.get("summary") or []
     if hh_sum:
