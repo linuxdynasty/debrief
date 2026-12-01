@@ -206,7 +206,14 @@ echo "${doc_stale}" | grep -q "runtime dir  : ${XDG_DATA_HOME}/debrief/runtime (
 echo "${doc_stale}" | grep -q "warning      : running v0.1.0 from a stale npx cache"
 test ! -s "${work}/doc.err"
 
-# 8c. install from stale _npx refuses to silently downgrade runtime without --force.
+# 8c. install --dry-run from stale _npx previews without exiting 1 or mutating runtime.
+node "${stale_pkg}/bin/debrief.mjs" install --harness claude --dry-run >"${work}/inst-dry.out" 2>"${work}/inst-dry.err"
+grep -q "\[dry-run\] stage runtime" "${work}/inst-dry.out"
+grep -q "\[dry-run\] warning:" "${work}/inst-dry.err"
+staged_ver_dry="$(node -p "JSON.parse(require('fs').readFileSync('${XDG_DATA_HOME}/debrief/runtime/package.json', 'utf8')).version")"
+test "${staged_ver_dry}" = "${cur_ver}"
+
+# 8d. install from stale _npx refuses to silently downgrade runtime without --force.
 if node "${stale_pkg}/bin/debrief.mjs" install --harness claude >"${work}/inst.out" 2>"${work}/inst.err"; then
 	echo "FAIL: stale npx install unexpectedly succeeded without --force" >&2
 	exit 1
@@ -216,14 +223,32 @@ grep -q "@linuxdynasty/debrief@latest" "${work}/inst.err"
 staged_ver_after="$(node -p "JSON.parse(require('fs').readFileSync('${XDG_DATA_HOME}/debrief/runtime/package.json', 'utf8')).version")"
 test "${staged_ver_after}" = "${cur_ver}"
 
-# 8d. install --force allows explicit downgrade.
+# 8e. Unparseable versions (including trailing garbage) fail closed on version & install.
+bad_pkg="${work}/fake-npm/_npx/badver0000000000/node_modules/@linuxdynasty/debrief"
+mkdir -p "${bad_pkg}"
+cp -R "${ROOT}/bin" "${ROOT}/lib" "${ROOT}/hooks" "${ROOT}/scripts" "${ROOT}/skills" "${bad_pkg}/"
+for bad_v in "not-a-version" "0.1.0garbage"; do
+	printf '{"name":"@linuxdynasty/debrief","version":"%s","type":"module","bin":{"debrief":"bin/debrief.mjs"}}\n' "${bad_v}" >"${bad_pkg}/package.json"
+	bad_out="$(node "${bad_pkg}/bin/debrief.mjs" version 2>"${work}/bad-ver.err")"
+	test "${bad_out}" = "${bad_v}"
+	grep -q "unparseable version" "${work}/bad-ver.err"
+	if node "${bad_pkg}/bin/debrief.mjs" install --harness claude >"${work}/bad-inst.out" 2>"${work}/bad-inst.err"; then
+		echo "FAIL: unparseable version (${bad_v}) install unexpectedly succeeded without --force" >&2
+		exit 1
+	fi
+	grep -q "refusing to overwrite" "${work}/bad-inst.err"
+done
+staged_ver_after_bad="$(node -p "JSON.parse(require('fs').readFileSync('${XDG_DATA_HOME}/debrief/runtime/package.json', 'utf8')).version")"
+test "${staged_ver_after_bad}" = "${cur_ver}"
+
+# 8f. install --force allows explicit downgrade.
 node "${stale_pkg}/bin/debrief.mjs" install --harness claude --force >"${work}/inst-force.out" 2>"${work}/inst-force.err"
 grep -q "debrief v0.1.0 installed" "${work}/inst-force.out"
 grep -q "downgrading installed runtime" "${work}/inst-force.err"
 staged_ver_forced="$(node -p "JSON.parse(require('fs').readFileSync('${XDG_DATA_HOME}/debrief/runtime/package.json', 'utf8')).version")"
 test "${staged_ver_forced}" = "0.1.0"
 
-# 8e. Upgrading back from a newer _npx copy succeeds cleanly without warnings.
+# 8g. Upgrading back from a newer _npx copy succeeds cleanly without warnings.
 fresh_pkg="${work}/fake-npm/_npx/9999999999999999/node_modules/@linuxdynasty/debrief"
 mkdir -p "${fresh_pkg}"
 cp -R "${ROOT}/bin" "${ROOT}/lib" "${ROOT}/hooks" "${ROOT}/scripts" "${ROOT}/skills" "${ROOT}/package.json" "${fresh_pkg}/"
@@ -233,11 +258,11 @@ test ! -s "${work}/inst-up.err"
 staged_ver_upgraded="$(node -p "JSON.parse(require('fs').readFileSync('${XDG_DATA_HOME}/debrief/runtime/package.json', 'utf8')).version")"
 test "${staged_ver_upgraded}" = "${cur_ver}"
 
-# 8f. No bare npx @linuxdynasty/debrief specs remain in docs, CLI help, skill, or install.sh.
+# 8h. No bare npx @linuxdynasty/debrief registry specs remain in docs, CLI help, skill, or install.sh.
 python3 -B - "${ROOT}" <<'PY'
 import os, re, sys
 root = sys.argv[1]
-bare_re = re.compile(r"npx(?:\s+-y)?\s+@linuxdynasty/debrief(?![@a-zA-Z0-9._-])")
+bare_re = re.compile(r"\bnpx\b[^\n]*?\s@linuxdynasty/debrief(?![@a-zA-Z0-9._-])")
 targets = [
     "README.md",
     "bin/debrief.mjs",
@@ -256,6 +281,6 @@ for rel in targets:
             offenders.append(f"{rel}:{idx}: {line.strip()}")
 assert not offenders, "bare npx @linuxdynasty/debrief found:\n" + "\n".join(offenders)
 PY
-echo "ok - stale npx cache warning, downgrade guard, and @latest spec pinning verified"
+echo "ok - stale npx cache warning, dry-run preview, fail-closed semver, downgrade guard, and @latest spec pinning verified"
 
 echo "PASS test-installer: 8 checks green"
