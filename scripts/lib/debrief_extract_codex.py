@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 
 from debrief_common import (
     META_SCHEMA_VERSION,
+    READ_FILE_TOOLS,
     canon_skill,
     categorize_error,
     classify_interjection,
@@ -17,15 +18,22 @@ from debrief_common import (
     lang_from_path,
     load_json_lines,
     safe_int,
+    skill_from_path,
+    skill_from_read_path,
+    skills_from_read_command,
     truncate_text,
     ts_to_epoch,
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
 
-_SKILL_PATH_RE = re.compile(r"([A-Za-z0-9._/-]*skills/[A-Za-z0-9._/-]+/SKILL\.md)")
 _FILE_PATH_RE = re.compile(r"(?:^|[\s'\"(=])(/[A-Za-z0-9._/-]+\.[A-Za-z0-9]{1,8})(?:[\s'\",:;)\]]|$)")
 _EXIT_NZ_RE = re.compile(r"(?:exit(?:ed)?\s+(?:with\s+)?code|exit\s+status)\s*[:=]?\s*([1-9][0-9]*)", re.IGNORECASE)
+_SKILL_BLOCK_RE = re.compile(r"<skill(?:\s+([^>]*))?>(.*?)(?:</skill>|$)", re.IGNORECASE | re.DOTALL)
+_SKILL_TAG_NAME_RE = re.compile(r"<name>\s*([^<\r\n]+?)\s*</name>", re.IGNORECASE)
+_SKILL_ATTR_NAME_RE = re.compile(r'\bname=["\']([^"\']+)["\']', re.IGNORECASE)
+_SKILL_TAG_PATH_RE = re.compile(r"<path>\s*([^<\r\n]+?)\s*</path>", re.IGNORECASE)
+_CODEX_SHELL_TOOLS = frozenset({"exec", "exec_command", "shell", "shell_command", "bash", "run_command", "container.exec"})
 _BOILERPLATE_PREFIXES = (
     "# agents.md instructions",
     "<instructions>",
@@ -34,6 +42,7 @@ _BOILERPLATE_PREFIXES = (
     "<collaboration_mode>",
     "<turn_aborted>",
     "<skill>",
+    "<skill ",
 )
 
 
@@ -126,11 +135,21 @@ def _iter_records(path):
         proc.wait()
 
 
-def _skill_from_path(raw_path):
-    parts = [seg for seg in str(raw_path or "").replace("\\", "/").split("/") if seg]
-    if len(parts) < 3 or parts[-1] != "SKILL.md" or "skills" not in parts[:-2]:
-        return ""
-    return canon_skill(parts[-2])
+def _extract_skills_from_skill_block(text):
+    if not text or "<skill" not in text.lower():
+        return []
+    found, seen = [], set()
+    for m in _SKILL_BLOCK_RE.finditer(text):
+        attrs, body = m.group(1) or "", m.group(2) or ""
+        nm = _SKILL_TAG_NAME_RE.search(body) or _SKILL_ATTR_NAME_RE.search(attrs)
+        sk = canon_skill(nm.group(1)) if nm else ""
+        if not sk:
+            pm = _SKILL_TAG_PATH_RE.search(body)
+            sk = skill_from_path(pm.group(1)) if pm else ""
+        if sk and sk not in seen:
+            seen.add(sk)
+            found.append(sk)
+    return found
 
 
 def _is_owner_prompt(text):
@@ -310,6 +329,11 @@ def extract_session(path, mtime=0.0):
         elif rtype == "response_item" and pt == "message":
             role = pl.get("role") or ""
             txt = _extract_text_blocks(pl.get("content"))
+            if role == "user":
+                for sk in _extract_skills_from_skill_block(txt):
+                    hooks.skill_loaded(sk)
+                    skill_loads.add(sk)
+                    skill_first_turn.setdefault(sk, max(1, assistants))
             if role == "user" and _is_owner_prompt(txt):
                 prompts += 1
                 hr = epoch_to_utc_hour(ep)
@@ -354,13 +378,25 @@ def extract_session(path, mtime=0.0):
                 cmd_val = cmd_val[-1] if (len(cmd_val) >= 3 and cmd_val[1] in ("-c", "-lc")) else " ".join(str(x) for x in cmd_val)
             if cid and isinstance(cmd_val, str) and cmd_val:
                 call_triggers[cid] = command_families(cmd_val) or tname
-            for m in _SKILL_PATH_RE.finditer(raw_arg):
-                sk = _skill_from_path(m.group(1))
-                if sk:
-                    hooks.skill_attempt(cid, sk)
-                    skill_loads.add(sk)
-                    skill_first_turn.setdefault(sk, max(1, assistants))
-            if tname.lower() in ("skill", "read_skill"):
+            low_t = tname.strip().lower()
+            read_skills = []
+            if low_t in READ_FILE_TOOLS:
+                for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
+                    sk = skill_from_read_path(low_t, parsed.get(key) or "")
+                    if sk:
+                        read_skills.append(sk)
+                if not read_skills and not parsed:
+                    sk = skill_from_read_path(low_t, raw_arg)
+                    if sk:
+                        read_skills.append(sk)
+            elif low_t in _CODEX_SHELL_TOOLS:
+                cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
+                read_skills = skills_from_read_command(cmd_txt)
+            for sk in read_skills:
+                hooks.skill_attempt(cid, sk)
+                skill_loads.add(sk)
+                skill_first_turn.setdefault(sk, max(1, assistants))
+            if low_t in ("skill", "read_skill"):
                 sk = canon_skill(parsed.get("skill") or parsed.get("name") or parsed.get("id") or "")
                 if sk:
                     hooks.skill_attempt(cid, sk)

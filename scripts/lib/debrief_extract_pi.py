@@ -18,6 +18,7 @@ from debrief_common import (
     epoch_to_utc_hour,
     lang_from_path,
     safe_int,
+    skill_from_read_path,
     truncate_text,
     ts_to_epoch,
 )
@@ -27,11 +28,11 @@ from debrief_hook_health import HookTracker
 _SESSION_FILE_RE = re.compile(
     r"^(?P<ts>[0-9T:.-]+Z)_(?P<id>[0-9a-zA-Z._-]+)\.jsonl$"
 )
-_SKILL_MD_RE = re.compile(r"(?:^|[/\\])([A-Za-z0-9._-]+)[/\\]SKILL\.md$")
 _SLASH_SKILL_RE = re.compile(r"(?:^|\s)/skill:([A-Za-z0-9._-]+)")
 _GIT_COMMIT_RE = re.compile(r"\bgit\s+commit\b")
 _GIT_PUSH_RE = re.compile(r"\bgit\s+push\b")
 _TOOL_PATH_KEYS = ("path", "file_path", "filePath")
+_SUBAGENT_TOOLS = frozenset({"subagent", "task", "spawn_agent"})
 _PI_ONLY_TYPES = frozenset(
     {"model_change", "thinking_level_change", "branch_summary", "context_edit"}
 )
@@ -216,11 +217,6 @@ def _tool_path(args):
     return ""
 
 
-def _skill_from_path(raw_path):
-    m = _SKILL_MD_RE.search(str(raw_path or ""))
-    return canon_skill(m.group(1)) if m else ""
-
-
 def extract_session(path, mtime=0.0):
     """Return (meta_dict, digest_dict) for one Pi session JSONL file."""
     skipped = [0]
@@ -231,12 +227,13 @@ def extract_session(path, mtime=0.0):
     changed_model = ""
     first_ep = last_ep = last_assistant_ep = None
 
-    prompts = assistants = 0
+    prompts = assistants = subagents = 0
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
+    subagent_roles = Counter()
     session_models, msg_hours, interjection_reasons = Counter(), Counter(), Counter()
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
-    user_prompts, assistant_tail, error_samples = [], [], []
+    user_prompts, assistant_tail, subagent_runs, error_samples = [], [], [], []
     hooks = HookTracker(tracks_skill_loads=True)
     call_triggers = {}
     gaps = []
@@ -326,7 +323,7 @@ def extract_session(path, mtime=0.0):
                     args = _args_of(block)
                     tool_path = _tool_path(args)
                     if tool_path:
-                        skill = _skill_from_path(tool_path)
+                        skill = skill_from_read_path(tool_name, tool_path)
                         if skill:
                             hooks.skill_attempt(str(block.get("id") or ""), skill)
                             skill_loads.add(skill)
@@ -337,6 +334,28 @@ def extract_session(path, mtime=0.0):
                         if tool_path not in touched_seen and len(touched_files) < 15:
                             touched_seen.add(tool_path)
                             touched_files.append(tool_path[-120:])
+                    if tool_name.strip().lower() in _SUBAGENT_TOOLS:
+                        subagents += 1
+                        role = str(
+                            args.get("agent")
+                            or args.get("role")
+                            or args.get("subagent_type")
+                            or args.get("agent_type")
+                            or "subagent"
+                        )[:80]
+                        subagent_roles[role] += 1
+                        if len(subagent_runs) < 10:
+                            subagent_runs.append({
+                                "role": role,
+                                "objective": truncate_text(
+                                    args.get("task")
+                                    or args.get("prompt")
+                                    or args.get("description")
+                                    or args.get("objective")
+                                    or "",
+                                    160,
+                                ),
+                            })
                     command = args.get("command")
                     if isinstance(command, str):
                         call_id = str(block.get("id") or "")
@@ -411,10 +430,10 @@ def extract_session(path, mtime=0.0):
         "error_categories": dict(error_cats),
         "languages": dict(languages),
         "skill_loads": sorted(skill_loads),
-        "subagents": 0,
-        "subagent_roles": {},
+        "subagents": subagents,
+        "subagent_roles": dict(subagent_roles),
         "session_models": dict(session_models),
-        "max_depth": 1 if parent_session else 0,
+        "max_depth": 1 if (subagents or parent_session) else 0,
         "parent_session": parent_session,
         "child_sessions": [],
         "response_gaps": gaps,
@@ -456,7 +475,7 @@ def extract_session(path, mtime=0.0):
         "error_categories": dict(error_cats),
         "hook_health": hooks.totals(),
         "user_prompts": user_prompts[:6],
-        "subagent_runs": [],
+        "subagent_runs": subagent_runs[:8],
         "error_samples": error_samples[:8],
         "touched_files": touched_files[:12],
         "final_assistant_notes": assistant_tail[-2:],

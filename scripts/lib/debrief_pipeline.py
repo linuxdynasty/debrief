@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sys
-from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,6 +34,10 @@ from debrief_scope import (  # noqa: E402
     resolve_current_session,
     resolve_window,
     session_detail_rows,
+)
+from debrief_topology import (  # noqa: E402
+    build_session_tree,
+    rollup_skills_for_root,
 )
 import debrief_extract_agy as EX_AGY  # noqa: E402
 import debrief_extract_claude as EX_CLAUDE  # noqa: E402
@@ -129,27 +132,19 @@ def _discover_all(harnesses, since_epoch, roots_override=None):
 
 
 def _rollup_children(metas_by_key, digests_by_key):
-    """Attach child subagent summaries into parent digests; return rolled-up child keys."""
-    by_id = {(m["harness"], m["id"]): k for k, m in metas_by_key.items()}
+    """Attach child subagent summaries and skills into parent digests; return rolled-up keys."""
+    tree = build_session_tree(metas_by_key)
     rolled_up = set()
-    parent_to_children = defaultdict(list)
-    for k, m in metas_by_key.items():
-        pid = m.get("parent_session")
-        if pid and (m["harness"], pid) in by_id:
-            pk = by_id[(m["harness"], pid)]
-            if pk != k and k not in parent_to_children[pk]:
-                parent_to_children[pk].append(k)
-        for cid in m.get("child_sessions") or []:
-            ck = by_id.get((m["harness"], cid))
-            if ck and ck != k and ck not in parent_to_children[k]:
-                parent_to_children[k].append(ck)
-
-    for pk, ckeys in parent_to_children.items():
-        pdig = digests_by_key.get(pk)
+    for rk in tree["roots"]:
+        desc_keys = tree["descendants_of"].get(rk) or []
+        if not desc_keys:
+            continue
+        pdig = digests_by_key.get(rk)
         if not pdig:
             continue
-        summaries = list(pdig.get("child_summaries") or [])
-        for ck in ckeys:
+        rollup = rollup_skills_for_root(rk, metas_by_key, tree=tree)
+        summaries = []
+        for ck in desc_keys:
             rolled_up.add(ck)
             cm = metas_by_key[ck]
             cd = digests_by_key.get(ck) or {}
@@ -157,12 +152,14 @@ def _rollup_children(metas_by_key, digests_by_key):
                 summaries.append({
                     "child_id": cm["id"][:16],
                     "tool_calls": cm.get("tool_calls", 0),
+                    "skills": rollup["by_child_key"].get(ck, []),
                     "error_categories": cm.get("error_categories") or {},
                     "error_samples": (cd.get("error_samples") or [])[:2],
                     "final_note": (cd.get("final_assistant_notes") or [""])[-1][:180],
                 })
         pdig["child_summaries"] = summaries
-        pdig["rolled_up_children"] = len(ckeys)
+        pdig["rolled_up_children"] = len(desc_keys)
+        pdig["subagent_skills"] = rollup["subagent_skills"]
     return rolled_up
 
 

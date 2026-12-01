@@ -117,6 +117,70 @@ def canon_skill(name):
     return ALIASES.get(bare, bare)
 
 
+READ_FILE_TOOLS = frozenset({"read", "read_file", "view_file"})
+_NON_SKILL_PARENT_DIRS = frozenset({"", ".", "..", "skill", "skills"})
+_SHELL_READ_CMDS = frozenset({"cat", "head", "tail", "sed", "less", "more", "bat", "nl"})
+_SHELL_SEG_SPLIT_RE = re.compile(r"(?:&&|\|\||[;|\n])")
+_SKILL_MD_TOKEN_RE = re.compile(
+    r"(?:^|[\s'\"(=])([A-Za-z0-9._~:/\\-]*[A-Za-z0-9._-]+[/\\]SKILL\.md)(?=$|[\s'\"`,;)\]}])"
+)
+_SKILL_WRITE_REDIR_RE = re.compile(r">{1,2}\s*['\"]?[^\s'\"]*SKILL\.md(?=$|[\s'\"`,;)\]}])")
+_SED_INPLACE_RE = re.compile(r"(?:^|\s)-(?:[A-Za-z]*i|-in-place)\b")
+
+
+def skill_from_path(raw_path):
+    """Extract canonical skill name from a ``.../<skill>/SKILL.md`` path."""
+    if not isinstance(raw_path, str):
+        return ""
+    cleaned = raw_path.strip().strip("\"'").replace("\\", "/").rstrip("/")
+    parts = [seg for seg in cleaned.split("/") if seg]
+    if len(parts) < 2 or parts[-1] != "SKILL.md":
+        return ""
+    parent = parts[-2]
+    if parent.lower() in _NON_SKILL_PARENT_DIRS:
+        return ""
+    return canon_skill(parent)
+
+
+def skill_from_read_path(tool_name, raw_path, read_tools=READ_FILE_TOOLS):
+    """Extract canonical skill name only when ``tool_name`` is a read-only tool."""
+    t = str(tool_name or "").strip().lower()
+    if t not in read_tools:
+        return ""
+    return skill_from_path(raw_path)
+
+
+def skills_from_read_command(raw_cmd):
+    """Extract canonical skill names read via read-only shell commands (e.g. cat/head/sed)."""
+    if not isinstance(raw_cmd, str) or "SKILL.md" not in raw_cmd:
+        return []
+    found = []
+    seen = set()
+    for seg in _SHELL_SEG_SPLIT_RE.split(raw_cmd):
+        if "SKILL.md" not in seg or _SKILL_WRITE_REDIR_RE.search(seg):
+            continue
+        tokens = seg.strip().split()
+        cmd = ""
+        for tok in tokens:
+            if "=" in tok and not tok.startswith(("/", ".", "-")):
+                continue
+            base = os.path.basename(tok.strip("\"'")).lower()
+            if base in ("env", "command"):
+                continue
+            cmd = base
+            break
+        if cmd not in _SHELL_READ_CMDS:
+            continue
+        if cmd == "sed" and _SED_INPLACE_RE.search(seg):
+            continue
+        for m in _SKILL_MD_TOKEN_RE.finditer(seg):
+            sk = skill_from_path(m.group(1))
+            if sk and sk not in seen:
+                seen.add(sk)
+                found.append(sk)
+    return found
+
+
 def safe_int(val, default=0):
     if isinstance(val, bool) or val is None:
         return default

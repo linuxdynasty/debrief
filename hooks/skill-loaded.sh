@@ -19,7 +19,7 @@ except Exception:
     raise SystemExit(0)
 if not isinstance(d, dict):
     raise SystemExit(0)
-sid = str(d.get("session_id") or d.get("thread_id") or "").strip()[:12]
+sid = re.sub(r"[\t\r\n]+", "-", str(d.get("session_id") or d.get("thread_id") or "").strip())[:12]
 if not sid:
     raise SystemExit(0)
 ti = d.get("tool_input") or {}
@@ -30,18 +30,22 @@ if isinstance(ti, str):
         ti = {}
 if not isinstance(ti, dict):
     ti = {}
+tname = str(d.get("tool_name") or "").strip().lower()
+if tname in ("edit", "write", "multiedit", "edit_file", "write_file", "apply_patch"):
+    raise SystemExit(0)
 name = ""
-for key in ("skill", "skill_name", "name"):
-    v = ti.get(key)
-    if isinstance(v, str) and v.strip():
-        name = v.strip().split(":")[-1]
-        break
+if tname not in ("read", "read_file", "view_file"):
+    for key in ("skill", "skill_name", "name"):
+        v = ti.get(key)
+        if isinstance(v, str) and v.strip():
+            name = v.strip().split(":")[-1]
+            break
 if not name:
-    for key in ("file_path", "filePath", "path", "Path"):
+    for key in ("file_path", "filePath", "path", "Path", "AbsolutePath"):
         v = ti.get(key)
         if isinstance(v, str):
-            m = re.search(r"(?:^|[/\\])([A-Za-z0-9._-]+)[/\\]SKILL\.md$", v)
-            if m:
+            m = re.search(r"(?:^|[/\\])([A-Za-z0-9._-]+)[/\\]SKILL\.md$", v.strip())
+            if m and m.group(1).lower() not in ("skill", "skills", ".", ".."):
                 name = m.group(1)
                 break
 safe = re.sub(r"[^a-zA-Z0-9._-]", "", name)[:40]

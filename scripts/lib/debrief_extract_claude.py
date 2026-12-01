@@ -15,6 +15,8 @@ from debrief_common import (
     load_json_lines,
     read_json,
     safe_int,
+    skill_from_path,
+    skill_from_read_path,
     truncate_text,
     ts_to_epoch,
     validate_facet,
@@ -159,6 +161,47 @@ _SYSTEM_TURN_MARKERS = (
 )
 
 
+_BASE_DIR_SKILL_RE = re.compile(r"Base directory for this skill:\s*([^\r\n]+)")
+_COMMAND_NAME_RE = re.compile(r"<command-name>\s*/?([A-Za-z0-9_.:-]+)\s*</command-name>")
+_CLAUDE_BUILTIN_COMMANDS = frozenset({
+    "add-dir", "agents", "bashes", "bug", "chrome", "clear", "compact", "config", "context", "copy",
+    "cost", "desktop", "doctor", "effort", "exit", "export", "extra-usage", "fast", "feedback", "help",
+    "hooks", "ide", "init", "insights", "install-github-app", "keybindings", "login", "logout", "mcp",
+    "memory", "model", "output-style", "passes", "permissions", "plan", "plugin", "pr-comments", "quit",
+    "rate-limit-options", "release-notes", "remote-control", "rename", "resume", "review", "rewind",
+    "sandbox", "security-review", "stats", "status", "stickers", "tasks", "terminal-setup", "theme",
+    "todos", "upgrade", "usage", "vim", "voice",
+})
+
+
+def _extract_user_skill_loads(text):
+    """Extract observed skill loads from Claude skill injections or non-builtin slash commands."""
+    if not text:
+        return []
+    found, seen = [], set()
+    if "Base directory for this skill:" in text:
+        for m in _BASE_DIR_SKILL_RE.finditer(text):
+            raw = m.group(1).strip().strip("\"'`").replace("\\", "/").rstrip("/")
+            sk = skill_from_path(raw)
+            if not sk and raw:
+                tail = raw.rsplit("/", 1)[-1]
+                if tail.lower() not in ("", ".", "..", "skill", "skills"):
+                    sk = canon_skill(tail)
+            if sk and sk not in seen:
+                seen.add(sk)
+                found.append(sk)
+    if "<command-name>" in text:
+        for m in _COMMAND_NAME_RE.finditer(text):
+            raw_cmd = m.group(1).strip()
+            if not raw_cmd or raw_cmd.lower() in _CLAUDE_BUILTIN_COMMANDS:
+                continue
+            sk = canon_skill(raw_cmd)
+            if sk and sk not in seen:
+                seen.add(sk)
+                found.append(sk)
+    return found
+
+
 def _is_owner_turn(rec, text, has_tool_result):
     """True when a user-role record is the owner's own turn (issue #77).
 
@@ -183,6 +226,7 @@ def extract_session(path, mtime=0.0):
     sess_id = os.path.splitext(os.path.basename(path))[0]
     parent_id = _parent_from_path(path)
     project = _project_from_path(path)
+    branch = ""
     prompts = 0
     assistants = 0
     tools = Counter()
@@ -226,6 +270,11 @@ def extract_session(path, mtime=0.0):
     touched_seen = set()
 
     for rec in load_json_lines(path):
+        gb = rec.get("gitBranch")
+        if isinstance(gb, str) and gb.strip():
+            gb_s = gb.strip()[:120]
+            if not branch or (branch == "HEAD" and gb_s != "HEAD"):
+                branch = gb_s
         ep = ts_to_epoch(rec.get("timestamp"))
         if ep is not None:
             if first_ep is None or ep < first_ep:
@@ -280,7 +329,7 @@ def extract_session(path, mtime=0.0):
                         use_id_to_tool[uid] = tname
                         use_id_to_turn[uid] = assistant_turn
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
-                    if tname == "Agent":
+                    if tname in ("Agent", "Task"):
                         subagents += 1
                         role = str(inp.get("subagent_type") or "subagent")[:80]
                         subagent_roles[role] += 1
@@ -299,6 +348,12 @@ def extract_session(path, mtime=0.0):
                     elif tname in ("Read", "Edit", "Write", "MultiEdit"):
                         fp = str(inp.get("file_path") or "")
                         if fp:
+                            sk = skill_from_read_path(tname, fp, read_tools=("read",))
+                            if sk:
+                                if uid:
+                                    skill_uses[uid] = sk
+                                skill_loads.add(sk)
+                                skill_first_turn.setdefault(sk, assistants)
                             lang = lang_from_path(fp)
                             if lang:
                                 languages[lang] += 1
@@ -338,7 +393,7 @@ def extract_session(path, mtime=0.0):
                     for b in content
                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
                 ]
-                user_txt = " ".join(tparts)
+                user_txt = "\n".join(tparts)
                 has_tool_result = any(
                     isinstance(block, dict) and block.get("type") == "tool_result" for block in content
                 )
@@ -366,6 +421,10 @@ def extract_session(path, mtime=0.0):
                         error_cats[categorize_error(tool, etxt)] += 1
                         if len(error_samples) < 8:
                             error_samples.append(f"{tool}: {truncate_text(etxt, 140)}")
+            for sk in _extract_user_skill_loads(user_txt):
+                hooks.skill_loaded(sk)
+                skill_loads.add(sk)
+                skill_first_turn.setdefault(sk, max(1, assistants))
             clean_u = truncate_text(user_txt, 260)
             if _is_owner_turn(rec, clean_u, has_tool_result):
                 prompts += 1
@@ -394,7 +453,7 @@ def extract_session(path, mtime=0.0):
         "source_path": path,
         "source_mtime": mtime,
         "project": project,
-        "branch": "",
+        "branch": branch,
         "commit": "",
         "first_ts": epoch_to_iso(first_ep),
         "last_ts": epoch_to_iso(last_ep),
@@ -443,6 +502,7 @@ def extract_session(path, mtime=0.0):
         "harness": "claude",
         "source_mtime": mtime,
         "project": project,
+        "branch": branch,
         "duration_minutes": dur_min,
         "prompts_count": prompts,
         "tool_calls": meta["tool_calls"],

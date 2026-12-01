@@ -54,6 +54,7 @@ from debrief_scope import (  # noqa: E402
 )
 from debrief_github import discover_cached_github_files  # noqa: E402
 from debrief_reviews import review_escape_stats  # noqa: E402
+from debrief_topology import build_session_tree, skill_load_split  # noqa: E402
 from debrief_triggers import join_trigger_rows, trigger_stats  # noqa: E402
 
 
@@ -63,29 +64,17 @@ def parse_harnesses(raw):
 
 def inherit_parent_projects(metas_by_key):
     """Propagate parent project/workspaces to linked children missing their own."""
-    by_id = {(m["harness"], m["id"]): m for m in metas_by_key.values()}
-    parent_map = {}
-    for m in metas_by_key.values():
-        h = m["harness"]
-        pid = m.get("parent_session")
-        if pid and (h, pid) in by_id and by_id[(h, pid)] is not m:
-            parent_map[(h, m["id"])] = by_id[(h, pid)]
-        for cid in m.get("child_sessions") or []:
-            cm = by_id.get((h, cid))
-            if cm and cm is not m:
-                parent_map[(h, cid)] = m
-    for m in metas_by_key.values():
+    parent_of = build_session_tree(metas_by_key)["parent_of"]
+    for k, m in metas_by_key.items():
         if m.get("project") or m.get("workspaces"):
             continue
-        cur = m
+        cur_k = k
         seen = set()
-        while (cur["harness"], cur["id"]) in parent_map:
-            key = (cur["harness"], cur["id"])
-            if key in seen:
-                break
-            seen.add(key)
-            cur = parent_map[key]
-            if cur.get("project") or cur.get("workspaces"):
+        while cur_k in parent_of and cur_k not in seen:
+            seen.add(cur_k)
+            cur_k = parent_of[cur_k]
+            cur = metas_by_key.get(cur_k)
+            if cur and (cur.get("project") or cur.get("workspaces")):
                 if cur.get("project"):
                     m["project"] = cur["project"]
                 if cur.get("workspaces"):
@@ -222,16 +211,9 @@ def cmd_aggregate(args):
         if lce:
             metas = {k: m for k, m in metas.items() if float(m.get("last_epoch") or m.get("first_epoch") or m.get("source_mtime") or 0) >= lce}
 
-    by_id = {(m["harness"], m["id"]): k for k, m in metas.items()}
-    children = set()
-    for k, m in metas.items():
-        pid = m.get("parent_session")
-        if pid and (m["harness"], pid) in by_id and by_id[(m["harness"], pid)] != k:
-            children.add(k)
-        for cid in m.get("child_sessions") or []:
-            ck = by_id.get((m["harness"], cid))
-            if ck and ck != k:
-                children.add(ck)
+    tree = build_session_tree(metas)
+    children = tree["children"]
+    main_skill_loads, subagent_skill_loads = skill_load_split(metas, tree=tree)
 
     top_metas = [m for k, m in metas.items() if k not in children]
     facets = {}
@@ -333,7 +315,14 @@ def cmd_aggregate(args):
     if explicit_sessions:
         hook_events = filter_hook_events_by_sessions(hook_events, metas)
     costs_by_skill = {r["skill"]: r for r in skill_costs["per_skill"]}
-    skill_table, hooks_summary = _aggregate_hooks(hook_events, mined_skills, costs_by_skill, metas)
+    skill_table, hooks_summary = _aggregate_hooks(
+        hook_events,
+        mined_skills,
+        costs_by_skill,
+        metas,
+        main_loads=main_skill_loads,
+        subagent_loads=subagent_skill_loads,
+    )
 
     no_gh_cache = bool(getattr(args, "no_github_cache", False))
     cached_rev, cached_pc = ([], []) if no_gh_cache else discover_cached_github_files(args.repo or [], cache_dir=cache_dir)

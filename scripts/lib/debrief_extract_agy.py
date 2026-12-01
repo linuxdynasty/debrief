@@ -9,7 +9,6 @@ from collections import Counter, defaultdict
 
 from debrief_common import (
     META_SCHEMA_VERSION,
-    canon_skill,
     categorize_error,
     classify_interjection,
     epoch_to_iso,
@@ -17,6 +16,7 @@ from debrief_common import (
     lang_from_path,
     load_json_lines,
     safe_int,
+    skill_from_read_path,
     truncate_text,
     ts_to_epoch,
 )
@@ -148,14 +148,6 @@ def _unquote(val):
     return s
 
 
-def _skill_from_path(raw_path):
-    p = _unquote(raw_path).replace("\\", "/").rstrip("/")
-    parts = [seg for seg in p.split("/") if seg]
-    if len(parts) < 3 or parts[-1] != "SKILL.md" or "skills" not in parts[:-2]:
-        return ""
-    return canon_skill(parts[-2])
-
-
 def extract_session(path, mtime=0.0, db_cache=None):
     """Return (meta_dict, digest_dict) for one agy transcript.jsonl."""
     cid = conversation_id(path)
@@ -246,7 +238,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 if tname in ("read_file", "view_file", "edit_file", "write_file"):
                     fp = _unquote(args.get("Path") or args.get("AbsolutePath") or "")
                     if fp:
-                        sk = _skill_from_path(fp)
+                        sk = skill_from_read_path(tname, fp, read_tools=("read_file", "view_file"))
                         if sk:
                             hooks.skill_attempt((assistants, len(pending) - 1), sk)
                             skill_loads.add(sk)
