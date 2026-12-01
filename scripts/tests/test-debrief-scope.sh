@@ -184,7 +184,7 @@ assert a["meta"]["scope"]["session_ids"] == ["sessalpha1111"]
 PY
 
 set +e
-env -u CLAUDE_SESSION_ID -u MUSE_SESSION_ID -u OPENCODE_SESSION_ID -u CODEX_THREAD_ID -u AGY_CONVERSATION_ID -u CONVERSATION_ID \
+env -u CLAUDE_SESSION_ID -u MUSE_SESSION_ID -u OPENCODE_SESSION_ID -u CODEX_THREAD_ID -u AGY_CONVERSATION_ID -u CONVERSATION_ID -u PI_SESSION_ID -u CURSOR_SESSION_ID -u CURSOR_CONVERSATION_ID \
 	bash "${DEBRIEF}" aggregate --cache-dir "${CACHE}" --log "${LOG}" --current --current-cwd /tmp/ws-alpha >/dev/null 2>&1
 rc=$?
 set -e
@@ -194,7 +194,7 @@ set -e
 }
 
 AGG_CUR_OC="${TMP}/agg-cur-oc.json"
-env -u CLAUDE_SESSION_ID -u MUSE_SESSION_ID -u OPENCODE_SESSION_ID -u CODEX_THREAD_ID -u AGY_CONVERSATION_ID -u CONVERSATION_ID \
+env -u CLAUDE_SESSION_ID -u MUSE_SESSION_ID -u OPENCODE_SESSION_ID -u CODEX_THREAD_ID -u AGY_CONVERSATION_ID -u CONVERSATION_ID -u PI_SESSION_ID -u CURSOR_SESSION_ID -u CURSOR_CONVERSATION_ID \
 	bash "${DEBRIEF}" aggregate --cache-dir "${CACHE}" --log "${LOG}" --current --current-cwd /tmp/ws-alpha --harness opencode --out "${AGG_CUR_OC}" >/dev/null
 python3 -B - "${AGG_CUR_OC}" <<'PY'
 import json, sys

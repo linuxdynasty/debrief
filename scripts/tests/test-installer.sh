@@ -42,6 +42,19 @@ cat >"${HOME}/.gemini/config/hooks.json" <<'EOF'
   }
 }
 EOF
+cat >"${HOME}/.cursor/hooks.json" <<'EOF'
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {"command": "echo keep-cursor"}
+    ],
+    "stop": [
+      {"command": "echo keep-cursor-stop"}
+    ]
+  }
+}
+EOF
 
 # 1. Validate manifests (.claude-plugin/marketplace.json, plugin.json, package.json).
 python3 -B - "${ROOT}" <<'PY'
@@ -103,14 +116,26 @@ assert "other-suite" in ag and "debrief" in ag
 mu = json.load(open(os.path.join(cfg, "muse", "settings.json")))
 assert mu["managed_hooks_path"] == os.path.join(data, "debrief", "muse-hooks.json")
 assert os.path.isfile(mu["managed_hooks_path"])
+
+# Cursor hooks.json v1 merged non-destructively and idempotently.
+cu = json.load(open(os.path.join(home, ".cursor", "hooks.json")))
+assert cu["version"] == 1, cu
+assert len(cu["hooks"]["postToolUse"]) == 2, cu["hooks"]["postToolUse"]
+assert any("keep-cursor" in e.get("command", "") for e in cu["hooks"]["postToolUse"]), cu
+assert any("cursor/skill-loaded.sh" in e.get("command", "") for e in cu["hooks"]["postToolUse"]), cu
+assert len(cu["hooks"]["stop"]) == 1 and "keep-cursor-stop" in cu["hooks"]["stop"][0]["command"], cu
 PY
 echo "ok - install --all --with-hooks --copy installs skills, hooks, and staged runtime idempotently"
 
-# 3. Doctor and pipeline forwarding work cleanly.
+# 3. Doctor and pipeline forwarding work cleanly (including per-harness hooks status & Codex /hooks guidance).
 doc_out="$(node "${CLI}" doctor)"
 echo "${doc_out}" | grep -q "skill=installed"
+for h in claude codex opencode agy muse cursor pi; do
+	echo "${doc_out}" | grep -Eq -- "- ${h}[[:space:]].*skill=installed[[:space:]]+hooks=installed"
+done
+echo "${doc_out}" | grep -q "codex hooks  : run /hooks"
 node "${CLI}" sessions --days 7 >/dev/null
-echo "ok - doctor and pipeline subcommands run cleanly through bin/debrief.mjs"
+echo "ok - doctor reports per-harness hooks=installed, Codex /hooks guidance, and pipeline forwarding"
 
 # 4. Muse managed_hooks_path is never clobbered when owned by another tool.
 cat >"${XDG_CONFIG_HOME}/muse/settings.json" <<'EOF'
@@ -139,8 +164,19 @@ cx = json.load(open(os.path.join(home, ".codex", "hooks.json")))
 assert len(cx["hooks"]["SessionStart"]) == 1 and "PostToolUse" not in cx["hooks"]
 ag = json.load(open(os.path.join(home, ".gemini", "config", "hooks.json")))
 assert "other-suite" in ag and "debrief" not in ag
+cu = json.load(open(os.path.join(home, ".cursor", "hooks.json")))
+assert cu["version"] == 1, cu
+assert len(cu["hooks"]["postToolUse"]) == 1 and "keep-cursor" in cu["hooks"]["postToolUse"][0]["command"], cu
+assert len(cu["hooks"]["stop"]) == 1 and "keep-cursor-stop" in cu["hooks"]["stop"][0]["command"], cu
 PY
-echo "ok - uninstall --all cleanly removes debrief skills & hooks while preserving user hooks"
+# After uninstall, doctor reports hooks=external for harnesses retaining user hooks and hooks=missing for others.
+doc_after_uninst="$(node "${CLI}" doctor)"
+for h in claude codex agy cursor; do
+	echo "${doc_after_uninst}" | grep -Eq -- "- ${h}[[:space:]].*skill=missing[[:space:]]+hooks=external"
+done
+echo "${doc_after_uninst}" | grep -Eq -- "- opencode[[:space:]].*skill=missing[[:space:]]+hooks=missing"
+echo "${doc_after_uninst}" | grep -Eq -- "- pi[[:space:]].*skill=missing[[:space:]]+hooks=missing"
+echo "ok - uninstall --all cleanly removes debrief skills & hooks while preserving user hooks (doctor shows external/missing)"
 
 # 6. DEBRIEF_DATA_DIR override does NOT relocate staged runtime or muse-hooks.json; DEBRIEF_RUNTIME_DIR does.
 other_data="${work}/other-kit-data"
@@ -341,4 +377,29 @@ if echo "${doc_after_prune}" | grep -q "stale npx"; then
 fi
 echo "ok - stale npx cache warning, dry-run preview, fail-closed semver, downgrade guard, auto-pruning, and @latest spec pinning verified"
 
-echo "PASS test-installer: 8 checks green"
+# 9. Doctor warns when Codex .jsonl.zst archives exist and zstd is missing from PATH (and stays silent when zstd is present).
+mkdir -p "${HOME}/.codex/sessions/2026/11" "${work}/bin-no-zstd" "${work}/bin-with-zstd"
+printf 'fake-zst' >"${HOME}/.codex/sessions/2026/11/rollout-2026-11-26T10-00-00-00000000-0000-0000-0000-000000000001.jsonl.zst"
+node_bin="$(command -v node)"
+py_bin="$(command -v python3)"
+ln -sf "${node_bin}" "${work}/bin-no-zstd/node"
+ln -sf "${py_bin}" "${work}/bin-no-zstd/python3"
+ln -sf "${node_bin}" "${work}/bin-with-zstd/node"
+ln -sf "${py_bin}" "${work}/bin-with-zstd/python3"
+cat >"${work}/bin-with-zstd/zstd" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "${work}/bin-with-zstd/zstd"
+
+doc_no_zstd="$(PATH="${work}/bin-no-zstd" "${node_bin}" "${CLI}" doctor)"
+echo "${doc_no_zstd}" | grep -q "Codex .jsonl.zst archive(s) but 'zstd' is not in PATH"
+doc_with_zstd="$(PATH="${work}/bin-with-zstd" "${node_bin}" "${CLI}" doctor)"
+if echo "${doc_with_zstd}" | grep -q "not in PATH"; then
+	echo "FAIL: doctor warned about missing zstd even when zstd was in PATH" >&2
+	exit 1
+fi
+rm -f "${HOME}/.codex/sessions/2026/11/rollout-2026-11-26T10-00-00-00000000-0000-0000-0000-000000000001.jsonl.zst"
+echo "ok - doctor warns on Codex .jsonl.zst archives when zstd is missing and stays clean when zstd is present"
+
+echo "PASS test-installer: 9 checks green"

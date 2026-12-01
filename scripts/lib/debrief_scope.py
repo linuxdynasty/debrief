@@ -23,6 +23,8 @@ CURRENT_ENV_VARS = (
     ("AGY_CONVERSATION_ID", "agy"),
     ("CONVERSATION_ID", "agy"),
     ("PI_SESSION_ID", "pi"),
+    ("CURSOR_SESSION_ID", "cursor"),
+    ("CURSOR_CONVERSATION_ID", "cursor"),
 )
 
 CURRENT_RECENCY_WINDOW_S = 900.0   # 15 minutes for CWD-based current-session detection

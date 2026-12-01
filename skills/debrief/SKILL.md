@@ -7,11 +7,11 @@ description: "Use when asked for a skills debrief, /debrief, a usage-insights-st
 
 Generate an `/insights`-grade operational debrief across **Claude Code**, **Codex**, **OpenCode**, **Antigravity (`agy`)**, **Muse**, **Cursor**, and **Pi** sessions. Deterministic scripts extract session metadata, cache semantic facets locally under `$DEBRIEF_DATA_DIR/debrief-cache/` (default `$XDG_DATA_HOME/debrief/debrief-cache/`), merge optional hook telemetry (`skills-usage.jsonl`) and git history, and render an offline interactive HTML report. Your job is to orchestrate parallel fast-tier facet extraction for uncached sessions and write the high-signal narrative synthesis and actionable workflow fixes.
 
-By default, debrief runs across **all 6 mining harnesses (`muse,agy,claude,codex,opencode,pi`)** and **all repos** over the last **30 days**. Only these emit transcripts. **Cursor** is skill-install only, so it never appears in mining scope. Narrow or widen scope as requested:
+By default, debrief runs across **all 7 mining harnesses (`muse,agy,claude,codex,opencode,pi,cursor`)** and **all repos** over the last **30 days**. Narrow or widen scope as requested:
 - Current active session: `--current` (resolves via harness session env var or fail-closed CWD recency; pass `--harness` if two harnesses are active simultaneously).
 - Explicit session(s): `--session ID` (repeatable, comma-separated, exact ID, unique >=8-char prefix, or `<harness>:<id>`) or `--sessions-file PATH`. Linked child subagents are auto-included unless `--no-children` is passed. Use `debrief sessions [--days N|--all-time] [--harness ...] [--limit N]` to list discoverable IDs.
 - Single provider or all-time: `--harness <name[,name...]|all>` (strict validation; unknown names exit 2), `--since YYYY-MM-DD`, `--days N`, `--all-time`, or `--project SUB`.
-- Optional skill alias mapping, skill directories, and model-tier overrides: pass `--aliases FILE` (or `DEBRIEF_ALIASES_FILE`) and repeatable `--skills-dir DIR` (or `DEBRIEF_SKILLS_DIRS`). Set `DEBRIEF_MODEL_TIERS_FILE` (default unset -> built-in `fast`/`standard`/`frontier` name heuristic) to a JSON map of exact model name, glob pattern, or substring -> `"fast"` | `"standard"` | `"frontier"`; missing, unreadable, or malformed files are safely ignored and fall back to the built-in heuristic.
+- Optional skill alias mapping, skill directories, Cursor projects override, and model-tier overrides: pass `--aliases FILE` (or `DEBRIEF_ALIASES_FILE`). Skill directories are auto-discovered across existing global harness skill dirs plus repo-local `.claude/skills`, `.agents/skills`, `.cursor/skills`, and `skills/` for any `--repo` paths; passing repeatable `--skills-dir DIR` (or `DEBRIEF_SKILLS_DIRS`) strictly overrides auto-discovery. Set `CURSOR_PROJECTS_DIR` to override Cursor's projects directory (default `~/.cursor/projects`). Set `DEBRIEF_MODEL_TIERS_FILE` (default unset -> built-in `fast`/`standard`/`frontier` name heuristic) to a JSON map of exact model name, glob pattern, or substring -> `"fast"` | `"standard"` | `"frontier"`; missing, unreadable, or malformed files are safely ignored and fall back to the built-in heuristic.
 
 Privacy boundary: local transcripts and cached facets stay under `$DEBRIEF_DATA_DIR/debrief-cache/` (never committed, never uploaded). Hook telemetry in `skills-usage.jsonl` stays content-free. Cite short session IDs in the report; never paste raw message text or secrets.
 
@@ -35,7 +35,7 @@ $DEBRIEF prepare --days 30 --max-new 100 --batch-size 10
 Pass repeatable `--repo` (or `--gh-repo owner/name`) to `sync-github` when reviewing multiple repositories. `sync-github` caches content-free PR review metadata (universal across human reviewers, `reviewd`, ChatGPT/Codex, Claude, Cursor Bugbot, Copilot, and CodeRabbit) plus `papercut`-labeled issues under `$DEBRIEF_DATA_DIR/debrief-cache/github/`; `aggregate` auto-loads those local caches offline for every `--repo` (pass `--no-github-cache` to ignore them).
 
 Add `--since`, `--all-time`, `--project`, `--harness`, `--current`, `--session`, or `--sessions-file` if requested. `prepare`:
-- Extracts/caches Stage 1 metadata (`tools`, `error_categories`, `languages`, `response_gaps`, `message_hours`, `skill_loads`, `turns_after_skill_load`, `post_load_attribution`, `git_commits`, `subagents`, and token/cache usage across all 6 mining harnesses) incrementally by file `mtime`.
+- Extracts/caches Stage 1 metadata (`tools`, `error_categories`, `languages`, `response_gaps`, `message_hours`, `skill_loads`, `turns_after_skill_load`, `post_load_attribution`, `git_commits`, `subagents`, and token/cache usage across all 7 mining harnesses) incrementally by file `mtime`.
 - Auto-imports existing `~/.claude/usage-data/facets/*.json` so Claude sessions are not re-classified.
 - Rolls child subagents into their parent coordinator digest (unless `--no-children`).
 - Skips trivial sessions (`prompts < 2` and `tool_calls < 3`).
@@ -50,7 +50,7 @@ Otherwise, dispatch **one fast-tier subagent per `batch-XX.json` in parallel** (
 ```json
 {
   "session_id": "<exact digest session_id>",
-  "harness": "muse|agy|claude|codex|opencode|pi",
+  "harness": "muse|agy|claude|codex|opencode|pi|cursor",
   "source_mtime": 0,
   "underlying_goal": "1 concise sentence describing what the user wanted",
   "goal_categories": {"<snake_case_category>": 1},

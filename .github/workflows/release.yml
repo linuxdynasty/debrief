@@ -78,7 +78,7 @@ jobs:
       - name: ShellCheck
         run: |
           shellcheck -S warning install.sh scripts/debrief.sh scripts/run-tests.sh \
-            hooks/*.sh hooks/lib/*.sh hooks/agy/*.sh hooks/codex/*.sh hooks/muse/*.sh \
+            hooks/*.sh hooks/lib/*.sh hooks/agy/*.sh hooks/codex/*.sh hooks/cursor/*.sh hooks/muse/*.sh \
             scripts/tests/*.sh
 
       - name: Run full test suite
@@ -104,13 +104,17 @@ jobs:
             "scripts/debrief.sh"
             "scripts/lib/debrief_pipeline.py"
             "scripts/lib/debrief_render.py"
+            "scripts/lib/debrief_extract_cursor.py"
             "scripts/lib/debrief_extract_pi.py"
+            "scripts/lib/debrief_topology.py"
+            "scripts/lib/debrief_routing.py"
             "skills/debrief/SKILL.md"
             "hooks/hooks.json"
             "hooks/lib/telemetry-events.sh"
             "hooks/skill-loaded.sh"
             "hooks/stop-failure.sh"
             "hooks/codex/skill-loaded.sh"
+            "hooks/cursor/skill-loaded.sh"
             "hooks/agy/skill-loaded.sh"
             "hooks/muse/hooks.json"
             "hooks/opencode/debrief-telemetry.js"

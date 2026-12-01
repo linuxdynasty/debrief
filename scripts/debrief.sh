@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/debrief.sh — Multi-harness /debrief v2 pipeline (Muse, Antigravity, Claude, Codex, OpenCode).
+# scripts/debrief.sh — Multi-harness /debrief v2 pipeline (Muse, Antigravity, Claude, Codex, OpenCode, Pi, Cursor).
 #
 # Subcommands:
 #   sessions    List discoverable sessions (id, harness, project, prompts, tools, errors)
