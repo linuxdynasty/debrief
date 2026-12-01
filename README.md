@@ -40,11 +40,11 @@ Then run `/debrief` inside any of your coding agents:
 
 ## Why I Built `debrief`
 
-Every two to three weeks, I kept hitting the same frustration: manually auditing my skills to see if they were actually helping, and checking whether my hooks were still working the way I expected.
+I run a lot of `/goal` prompts — often **4 to 8 sessions simultaneously** across multiple machines and harnesses (**Muse**, **Claude Code**, **Antigravity (`agy`)**, **OpenCode**, **Codex**, **Pi**, and **Cursor**). Trying to make sure every session was working efficiently, actually following the right skills, hitting working hooks, and sticking to my processes left me feeling **constantly stuck to my monitor or my phone**.
 
-I run a lot of long-running `/goal` prompts across multiple sessions, machines, and harnesses — **Muse**, **Claude Code**, **Antigravity (`agy`)**, **OpenCode**, **Codex**, **Pi**, and **Cursor**. As my codebases change and projects evolve, **my skills, hooks, subagents, and prompting patterns have to evolve with them** — otherwise they quietly drift, stop triggering, bloat context, or trap agents in retry loops.
+Every two to three weeks I'd get frustrated having to manually review my skills and double-check whether my hooks were still doing what I expected. As my code changes and my projects evolve, my skills, hooks, subagents, and prompting patterns have to evolve right alongside them.
 
-The initial spark was **Claude Code's `/insights`**. I loved using it in Claude, but I had no access to anything like it in **Antigravity (`agy`)**, **Codex**, **OpenCode**, **Pi**, **Muse**, or **Cursor**. What started as an effort to build an `/insights`-style debrief across every harness I use grew into a closed-loop workflow built around proof instead of guesswork:
+I was also inspired by **Claude Code's `/insights`**, which I love using in Claude — but I had no access to anything like it in Antigravity (`agy`), Codex, OpenCode, Pi, Muse, or Cursor. My initial goal was to build something like `/insights` across every harness I use, tailored to what I actually needed to improve my workflows and my processes. **`debrief` is my answer to that:**
 
 **Run `/debrief` → See what helps vs. hurts → Copy the brief into your agent to fix it → Run `/debrief` again and watch the diff prove it worked.**
 
