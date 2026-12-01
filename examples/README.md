@@ -12,21 +12,47 @@ leaking anyone's working history.
 
 ## Screenshot tour
 
+### 1. Executive Summary (`Classic — Vibrant Slate`)
 ![Classic Vibrant Slate report summary with Key Insight, 2x2 briefing cards, Agent Optimization Brief, and IDE theme picker](screenshots/01-summary.jpeg)
 
-The report opens with a **Key Insight** banner, a **2×2 color-accented briefing grid** (`What's working`, `What's hindering you`, `Quick wins to try`, `Ambitious workflows`), a collapsible **Agent Optimization Brief** (Markdown + embedded JSON), and a **Terminal/IDE Theme Picker** in the masthead (shown here in **Classic — Vibrant Slate**). Six more groups remain collapsed until needed.
+The report opens with a **Key Insight** banner, a **2×2 color-accented briefing grid** (`What's working`, `What's hindering you`, `Quick wins to try`, `Ambitious workflows`), a collapsible **Agent Optimization Brief** (Markdown + embedded JSON), and a **Terminal/IDE Theme Picker** in the masthead. Six more groups remain collapsed until needed.
 
+### 2. Report Diff, Accountability & Post-Edit Git Impact (`Editorial Paper`)
+![Editorial Paper health view showing overlaid 6-axis Trajectory Radar, diff vs previous report with recommendation accountability, and post-edit git impact](screenshots/05-diff-health.jpeg)
+
+Overlaid **6-axis Trajectory Radar** (dashed previous vs. filled current), KPI deltas, **Recommendation Accountability** (`DONE + VERIFIED`, `DONE + NO EFFECT`, `NOT DONE (X2)`), and **Post-Edit Impact** splitting sessions before and after your latest skill/hook commits.
+
+### 3. Hook Health & Root-Cause Guard Analysis (`Tokyo Night`)
+![Tokyo Night Hook Health table separating broken, friction, slow, and guarding hooks with root-cause explanation of why guards fired](screenshots/06-hook-health.jpeg)
+
+Separates **broken** and **slow** hooks from **guarding** hooks doing their job, flags **friction** only on 3+ consecutive retry loops, and explains *why* busy guards fired (subagents missing the skill, context lost after compaction, skill not triggered) with concrete upstream fixes.
+
+### 4. Skill Scorecard (`Catppuccin Mocha`)
+![Catppuccin Mocha dark skill scorecard with sessions used, hook loads, nudged percentage, overhead, errors, and win rate](screenshots/03-skills.jpeg)
+
+Shows natural loads vs. hook-forced nudges (`Nudged %`), total tokens, context overhead, error rates, and A/B eval win rates with inline `How to read` tooltips.
+
+### 5. Pareto Front & Create / Modify / Remove Actions (`Nord`)
+![Nord Pareto Front scatter plot with HEAD regression alerts and Create/Modify/Remove skill recommendations](screenshots/07-skill-actions-pareto.jpeg)
+
+Surfaces `HEAD` regressions, outperformed skills, and concrete **Create / Modify / Remove** recommendations (including zero-load unused skills to retire).
+
+### 6. Post-Push PR Review Catches & Escape Rate (`GitHub Light`)
+![GitHub Light Post-Push PR Review Catches and Escape Rate card mapping missed bug categories back to loaded skills](screenshots/08-pr-escapes.jpeg)
+
+Separates real escaped PR bugs (P0/P1/P2) from CI-timing false alarms and traces missed bugs back to the exact local sessions and loaded skills.
+
+### 7. One-Click Agent Optimization Brief (`One Dark Pro`)
+![One Dark Pro expanded Agent Optimization Brief with Copy Markdown Brief button and prioritized action checklist](screenshots/09-agent-brief.jpeg)
+
+Structured, prioritized Markdown checklist (plus embedded JSON) ready to copy and paste straight back into a coding agent to apply the top workflow fixes.
+
+### 8. Workflow Timing (`Tokyo Night`) & Mobile Layout (`Editorial Paper`)
 ![Tokyo Night dark workflow view with narrative card, chronological response-time buckets, and prompt-distribution bars](screenshots/02-flow.jpeg)
-
-**Tokyo Night** dark theme showing the framed narrative card, key pattern callout, and chronologically ordered response-time and prompt-count charts.
-
-![Catppuccin Mocha dark skill scorecard with highlighted row and tabular metrics](screenshots/03-skills.jpeg)
-
-**Catppuccin Mocha** dark theme showing the skill scorecard with row-hover highlight, plain-English column labels, and inline `How to read` info tooltips.
 
 <img src="screenshots/04-mobile.jpeg" alt="Editorial Paper mobile report summary at 390px with compact sticky navigation" width="390">
 
-**Editorial Paper** on a 390px mobile viewport: the layout stacks into clean single-column cards with a compact sticky navigation bar and horizontally scrollable wide tables.
+Chronological response-time and prompt-count distributions on desktop, plus a clean single-column mobile layout at 390px with compact sticky navigation and horizontally scrollable wide tables.
 
 ## Regenerate the example
 
@@ -60,7 +86,7 @@ Seven disclosure groups, in reading order. Only the summary is open on load.
 Edit the tables at the top of `scripts/lib/debrief_demo_fixture.py`:
 
 - `SKILLS` drives the scorecard, cost attribution, and Pareto front.
-- `_SPEC` holds the first twelve sessions; `_demo_metas()` generates the rest.
+- `_SPEC` holds the first twenty-four sessions; `_demo_metas()` generates the rest.
 - `build_demo_synthesis()` holds the model-written narrative fields, which a real
   run would get from the synthesis step.
 

@@ -1250,6 +1250,94 @@
       "unattributed_sessions": 0
     }
   ],
+  "review_escapes": {
+    "by_category": [
+      {
+        "category": "missing-edge-test",
+        "hint": "Require a failing boundary test in prove-the-path before pushing.",
+        "p0": 0,
+        "p1": 2,
+        "p2": 2,
+        "prs": [
+          142,
+          148,
+          151
+        ],
+        "repeat": 1
+      },
+      {
+        "category": "schema-drift",
+        "hint": "Run contract diff check in guard-the-contract pre-push hook.",
+        "p0": 0,
+        "p1": 2,
+        "p2": 1,
+        "prs": [
+          144,
+          149
+        ],
+        "repeat": 0
+      },
+      {
+        "category": "stale-doc-link",
+        "hint": "Verify moved paths against AGENTS.md before opening a PR.",
+        "p0": 0,
+        "p1": 0,
+        "p2": 2,
+        "prs": [
+          145,
+          150
+        ],
+        "repeat": 0
+      }
+    ],
+    "by_reviewer_source": {
+      "claude": 2,
+      "coderabbit": 2,
+      "codex": 4,
+      "human": 6
+    },
+    "escape_rate_pct": 28.6,
+    "joined_prs": 11,
+    "per_skill": {
+      "guard-the-contract": {
+        "prs": 3,
+        "real_p1": 2,
+        "real_p2": 1,
+        "top_categories": {
+          "schema-drift": 2
+        }
+      },
+      "ship-the-slice": {
+        "prs": 4,
+        "real_p1": 0,
+        "real_p2": 2,
+        "top_categories": {
+          "stale-doc-link": 2
+        }
+      },
+      "trace-the-regression": {
+        "prs": 4,
+        "real_p1": 2,
+        "real_p2": 2,
+        "top_categories": {
+          "missing-edge-test": 3
+        }
+      }
+    },
+    "prs_multi_round": 5,
+    "prs_reviewed": 14,
+    "prs_with_real_escapes": 4,
+    "prs_with_repeat_p1": 1,
+    "real_p0": 0,
+    "real_p1": 4,
+    "real_p2": 5,
+    "repeat_p1_rate_pct": 20.0,
+    "threads_total": 18,
+    "threads_unanswered": 3,
+    "threads_unresolved_on_merged": 1,
+    "timing_noise_p1": 2,
+    "unanswered_pct": 16.7
+  },
   "session_health": {
     "bloated_skill_sessions": 1,
     "cache_by_harness": {
@@ -1689,6 +1777,12 @@
       "reason": "Loaded once in sixteen days and produced no attributed tokens.",
       "suggestion": "Fold its checklist into prove-the-path, or delete it.",
       "target": "mark-the-gap"
+    },
+    {
+      "action": "remove",
+      "reason": "Zero loads across 62 sessions (7.8 KB SKILL.md never triggered in 16 days).",
+      "suggestion": "Retire this unused skill or tighten its trigger description if it is still needed.",
+      "target": "legacy-deploy-check"
     }
   ],
   "skill_table": [
