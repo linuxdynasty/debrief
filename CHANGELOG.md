@@ -1,0 +1,164 @@
+# Changelog
+
+All notable changes to `@linuxdynasty/debrief` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Shared Session Topology (`scripts/lib/debrief_topology.py`)**: Single-source symmetric parent↔child and team linkage (`build_session_tree`, `rollup_skills_for_root`, `skill_load_split`) that never double-counts child tokens or skills onto parents, partitioning `skill_table` rows into `main_loads` and `subagent_loads` (`main_loads + subagent_loads == mined_loads`), rolling up `subagent_skills` into Stage 2 digests, and auto-including descendants for `--current` / `--session` scopes.
+- **Model Routing Scorecard (`task_shape x model`)**: Deterministic Stage 1 classification across 7 task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), per-model token/turn/transition tracking (`ModelTurnTracker`), executing-turn/tier-bound irreversible side-effect verification, `DEBRIEF_MODEL_TIERS_FILE` tier override support, within-harness `ADD_CHECK` (P1) / `ESCALATE` (P2) / `DOWNGRADE` (P2) recommendations, interactive HTML scorecard inside `02 Health`, Agent Optimization Brief / CLI summary integration, and snapshot KPIs.
+- **Cursor Transcript Mining & Telemetry Hooks**: New `debrief_extract_cursor.py` mining `~/.cursor/projects/**/agent-transcripts/*.jsonl` (`CURSOR_PROJECTS_DIR`, guarded by `_looks_like_cursor()`), plus `~/.cursor/hooks.json` v1 `postToolUse` telemetry hook (`hooks/cursor/skill-loaded.sh`).
+- **Claude Agent Teams & Antigravity Workflows/Swarms**: Detects Claude `TeamCreate`, `teamName`/`team_name`, and safe path-traversal-guarded `~/.claude/teams/<team>/config.json` lead resolution for Pass 2 team linkage; counts Antigravity `swarm` (`action == "add"`, single or multi-task lists) and `run_workflow` invocations into subagent stats.
+- **Automatic Skill-Directory Discovery**: `load_skill_sizes()` auto-discovers existing global harness skill directories plus repo-local `.claude/skills`, `.agents/skills`, `.cursor/skills`, and `skills/` for `--repo` paths, while explicit `--skills-dir` or `DEBRIEF_SKILLS_DIRS` strictly overrides auto-discovery.
+- **Official Harness Support Matrix & Release Docs**: Added [`docs/harness-support-matrix.md`](docs/harness-support-matrix.md) documenting Single-Session, Subagent, and Workflow/Team/Swarm tiers across all 7 harnesses, known upstream limitations, and binding arbiter `DEFER:` rulings; added this `CHANGELOG.md`.
+
+### Changed
+- **Upgraded `debrief doctor`**: Reports per-harness hook state (`hooks=installed|missing|external`), prints a `/hooks` trust reminder when Codex is detected or installed, and warns when Codex `.jsonl.zst` archives exist without `zstd` in `PATH`.
+- **Phase 1 Harness Parity**:
+  - Claude Code `PostToolUse` hook matcher expanded to `Skill|Read`; transcript extraction recognizes read-only `Read` of `SKILL.md`, `Base directory for this skill:` injections, and non-builtin `<command-name>` invocations.
+  - Codex `PostToolUse` hook (`hooks/codex/skill-loaded.sh`) and extractor support read-only `SKILL.md` file reads and read-only shell commands (`cat`, `head`, `tail`, `sed` without `-i`, etc.).
+  - Pi telemetry extension (`hooks/pi/debrief-telemetry.ts`) switched model-failure reporting from `tool_execution_end` to `turn_end` model errors only (excluding normal tool errors), and `debrief_extract_pi.py` detects extension-defined subagent tools (`subagent`, `task`, `spawn_agent`).
+- **Demo Fixture & Offline Report Polish**: Updated `scripts/lib/debrief_demo_fixture.py` and regenerated `scripts/fixtures/` and `examples/demo-sample-report.html` to showcase `main_loads`/`subagent_loads` splits and the Model Routing Scorecard inside `02 Health`.
+- **Skill & Reference Docs**: Updated `skills/debrief/SKILL.md` (Steps 3–4) to summarize Model Routing Scorecard findings and main/subagent skill splits; updated `README.md` for all 7 mining harnesses and new environment variables (`DEBRIEF_MODEL_TIERS_FILE`, `CURSOR_PROJECTS_DIR`); fixed stale `tool_execution_end` telemetry reference in `docs/pi-session-root-reference.md`.
+
+### Fixed
+- Bound irreversible side-effect verification in `debrief_routing.py` and `debrief_routing_scorecard.py` to the executing turn and model tier so later unrelated turns cannot mask an unchecked fast-tier side effect.
+- Prevented `debrief_topology.py` from mutating child `skill_loads` onto parent metas, keeping post-load token attribution exact across nested subagent trees.
+
+### Harness Support & Known Limitations
+- **Full 7-harness mining & optional hooks**: `Claude Code`, `Codex`, `OpenCode`, `Antigravity (agy)`, `Muse`, `Cursor`, and `Pi` now all support transcript mining, `/debrief` skill installation, and optional `--with-hooks` telemetry. See [`docs/harness-support-matrix.md`](docs/harness-support-matrix.md) for the full 3-tier matrix.
+- **Known upstream limitations**:
+  - Claude Code `.claude/agents/*.md` frontmatter `skills:` preloads leave no transcript evidence and are not statically inferred from disk.
+  - Antigravity (`agy`), Codex, and Cursor do not expose a `StopFailure` hook (`model-failure` telemetry is not emitted).
+  - Antigravity (`agy`) protobuf transcripts do not report `cache_write` tokens (`tokens_cache_write` is `0`).
+  - Cursor legacy `state.vscdb` SQLite KV blobs and `.cursor/rules/*.mdc` workspace rules are explicitly excluded.
+  - Codex requires running `/hooks` interactively inside Codex CLI to trust `~/.codex/hooks.json`, and requires `zstd` on `PATH` to read `.jsonl.zst` archives.
+  - Muse supports a single `managed_hooks_path` pointer; pre-existing foreign `managed_hooks_path` settings are left untouched (`hooks=external`).
+  - Pi requires `/reload` after installing or updating `~/.pi/agent/extensions/debrief-telemetry.ts`, and subagent detection depends on extension tools (`subagent`/`task`/`spawn_agent`).
+
+---
+
+## [0.1.12] - 2026-12-01
+
+### Fixed
+- Prune stale `NPM_CONFIG_CACHE/_npx` cache slots automatically during `debrief install` and report older cached slots in `debrief doctor`.
+
+## [0.1.11] - 2026-12-01
+
+### Fixed
+- Pin `@latest` in `npx` install/invocation guidance and detect stale `_npx` cache executions against the staged runtime.
+- Fail closed on unparseable semver comparisons during `npx` upgrades while allowing `--dry-run` previews.
+
+## [0.1.10] - 2026-12-01
+
+### Changed
+- Rewrote Pareto Front and `HEAD` regression explanations in plain English across the HTML report and README, aligning friction axis and recorded-metrics wording.
+- Overhauled `README.md` with benefit-first framing, origin story, and feature screenshots.
+
+## [0.1.9] - 2026-11-29
+
+### Added
+- 14-theme terminal/IDE theme picker (Light & Dark themes) in the offline HTML report.
+- Copyable Markdown Agent Optimization Brief (`Copy brief`) and embedded machine-readable `#debrief-agent-brief` JSON payload.
+
+### Fixed
+- Humanized report layout, spacing, and styling across desktop and mobile views.
+- Normalized subagent and git-worktree repository names in repository tables.
+
+## [0.1.8] - 2026-11-29
+
+### Added
+- Editorial briefing HTML report redesign with 7 collapsible disclosure groups (`01 Summary` through `07 Next`).
+- Automatic GitHub PR review escape and `papercut`-issue sync (`debrief sync-github`) joining escaped PR defect classes back to local sessions and loaded skills.
+- Hook Health verdicts (`broken`, `slow`, `friction`, `guarding`) separating failing/looping hooks from healthy guards, failure recency tracking (`failing`/`last_failed`), and guard root-cause analysis (`why`).
+- Confirmed skill load tracking, shell command-family triggers, and compaction detection across Antigravity (`agy`), Codex, OpenCode, and Pi.
+
+### Fixed
+- Anchored Antigravity compaction detection, stopped crediting typed slash commands as confirmed loads, confirmed Claude skill loads against matching tool results, and diffed `hook_timed_out` KPIs cleanly.
+
+## [0.1.6] - 2026-11-27
+
+### Changed
+- Added `scripts/check-release-changes.mjs` release guard (with `test-release-guard.sh`) so docs/image/version-only commits skip unnecessary npm releases, and switched CI release publishing to npm stage publish with `NPM_TOKEN`.
+
+## [0.1.5] - 2026-11-27
+
+### Added
+- Pi coding agent support: session root resolution, transcript mining (`debrief_extract_pi.py`), global telemetry extension (`hooks/pi/debrief-telemetry.ts`), installer/uninstaller wiring, hermetic test suite (`test-debrief-pi.sh`), and Pi reference docs.
+
+### Fixed
+- Stopped shipping compiled Python bytecode (`__pycache__` / `*.pyc`) in published npm tarballs.
+
+## [0.1.4] - 2026-11-27
+
+### Added
+- 10-section report screenshot gallery under `examples/`.
+
+### Fixed
+- Decoupled the staged runtime path (`DEBRIEF_RUNTIME_DIR`) from `DEBRIEF_DATA_DIR`.
+- Improved npm OIDC release diagnostics and dry-run checks.
+
+## [0.1.3] - 2026-11-27
+
+### Added
+- Human-legible CLI summary formatter (`debrief summary`) and sanitized example report.
+
+### Fixed
+- Made the Pareto portfolio scatter plot full-width with collision-free labels and compact table formatting.
+- Read Trajectory Radar deltas from `radar_diff.axes` in `debrief summary`.
+- Prefixed tarball path with `./` in release workflow so `npm publish` treats it as a local file.
+
+## [0.1.2] - 2026-11-27
+
+### Changed
+- Version bump validating npm Trusted Publishing in the release workflow.
+
+## [0.1.1] - 2026-11-27
+
+### Fixed
+- Normalized `package.json` `bin` path via `npm pkg fix` and derived release tags from `package.json` in `README.md`.
+
+## [0.1.0] - 2026-11-27
+
+### Added
+- Initial release of `@linuxdynasty/debrief`: multi-harness Stage 1/2/3/4 debrief pipeline, universal installer (`npx`, `install.sh`, Claude Code plugin), CI tarball smoke tests, and automated GitHub Release / npm publish workflow.
+
+---
+
+## Release Entry Template
+
+Copy this block under a new `## [X.Y.Z] - YYYY-MM-DD` heading when cutting a release so every version consistently records capability changes and per-harness caveats:
+
+```markdown
+## [X.Y.Z] - YYYY-MM-DD
+
+### Added
+- ...
+
+### Changed
+- ...
+
+### Fixed
+- ...
+
+### Harness Support & Known Limitations
+- **Matrix updates (`docs/harness-support-matrix.md`):** <list any status changes across Claude Code, Codex, OpenCode, Antigravity (agy), Muse, Cursor, Pi, or "No status changes.">
+- **New or resolved upstream limitations:** <document any newly added, changed, or resolved upstream limitations and operational caveats.>
+```
+
+[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.1.12...HEAD
+[0.1.12]: https://github.com/linuxdynasty/debrief/compare/v0.1.11...v0.1.12
+[0.1.11]: https://github.com/linuxdynasty/debrief/compare/v0.1.10...v0.1.11
+[0.1.10]: https://github.com/linuxdynasty/debrief/compare/v0.1.9...v0.1.10
+[0.1.9]: https://github.com/linuxdynasty/debrief/compare/v0.1.8...v0.1.9
+[0.1.8]: https://github.com/linuxdynasty/debrief/compare/v0.1.6...v0.1.8
+[0.1.6]: https://github.com/linuxdynasty/debrief/compare/v0.1.5...v0.1.6
+[0.1.5]: https://github.com/linuxdynasty/debrief/compare/v0.1.4...v0.1.5
+[0.1.4]: https://github.com/linuxdynasty/debrief/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/linuxdynasty/debrief/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/linuxdynasty/debrief/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/linuxdynasty/debrief/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/linuxdynasty/debrief/releases/tag/v0.1.0

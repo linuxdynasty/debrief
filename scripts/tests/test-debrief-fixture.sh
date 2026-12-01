@@ -79,6 +79,27 @@ assert "function watchNoteTooltips()" in html, "method notes need hover, click, 
 assert 'html[data-tooltips="true"] details.note.tooltip-hover > p' in html, "method notes need a hover tooltip"
 assert "summary.setAttribute('aria-describedby', content.id)" in html, "tooltip content must be associated with its trigger"
 
+# Model Routing Scorecard must render inside 02 Health (g-health) below Session Health.
+m_health = re.search(r'<details class="group" id="g-health">.*?</details>\s*<details class="group" id="g-work">', html, re.S)
+assert m_health, "missing g-health disclosure group"
+health_html = m_health.group(0)
+session_health_idx = health_html.find("Runaway &amp; High-Friction Threads")
+routing_idx = health_html.find('id="section-model-routing"')
+assert session_health_idx != -1, "Session Health section missing inside g-health"
+assert routing_idx != -1, "Model Routing Scorecard must render inside g-health"
+assert routing_idx > session_health_idx, "Model Routing Scorecard must render after Session Health inside g-health"
+assert "Model Routing Scorecard" in health_html, "Model Routing Scorecard title missing inside g-health"
+for action in ("ADD_CHECK", "ESCALATE", "DOWNGRADE"):
+    assert action in health_html, f"expected {action} recommendation inside g-health Model Routing Scorecard"
+assert "Main vs Subagent Role Routing" in health_html, "role routing table missing inside g-health"
+assert "Mid-Session Model Transitions" in health_html, "transition pairs table missing inside g-health"
+
+# Main/Subagent skill split must render inside 05 Skills (g-skills).
+m_skills = re.search(r'<details class="group" id="g-skills">.*?</details>\s*<details class="group" id="g-coach">', html, re.S)
+assert m_skills, "missing g-skills disclosure group"
+skills_html = m_skills.group(0)
+assert "main /" in skills_html and "sub)" in skills_html, "Main/Subagent skill split missing in Skills table"
+
 out = sys.argv[2]
 if out:
     import hashlib
@@ -89,18 +110,55 @@ if out:
         committed = ""
     if fresh != committed:
         print(f"examples/demo-sample-report.html is stale: regenerate with "
-              f"python3 scripts/lib/debrief_demo_fixture.py --html examples/demo-sample-report.html", file=sys.stderr)
+              f"python3 scripts/lib/debrief_demo_fixture.py --out-dir scripts/fixtures --html examples/demo-sample-report.html", file=sys.stderr)
         sys.exit(2)
 PYEOF
 then
-	ok "fixture render has groups, resolving anchors, and no stale band token"
+	ok "fixture render has groups, routing scorecard in g-health, main/sub skill split, and resolving anchors"
 else
 	no "fixture render structure OR the committed example is stale"
 fi
 
-# 4. No absolute paths or external URLs leak into the synthetic fixture.
-if python3 -B - "${FIXTURES}/demo-aggregate.json" "${FIXTURES}/demo-synthesis.json" <<'PYEOF'
+# 4. Demo aggregate invariants: main/subagent skill split and model_routing scorecard.
+if python3 -B - "${FIXTURES}/demo-aggregate.json" <<'PYEOF'
 import json, sys
+
+agg = json.load(open(sys.argv[1], encoding="utf-8"))
+skill_table = agg.get("skill_table") or []
+assert skill_table, "skill_table must be non-empty"
+has_both = False
+has_sub_heavy = False
+for row in skill_table:
+    assert "main_loads" in row and "subagent_loads" in row, f"missing main/sub split on {row.get('skill')}"
+    ml, sl, mined = row["main_loads"], row["subagent_loads"], row["mined_loads"]
+    assert isinstance(ml, int) and isinstance(sl, int) and ml >= 0 and sl >= 0, row
+    assert ml + sl == mined, f"main_loads ({ml}) + subagent_loads ({sl}) != mined_loads ({mined}) for {row.get('skill')}"
+    if ml > 0 and sl > 0:
+        has_both = True
+    if sl > ml:
+        has_sub_heavy = True
+assert has_both, "expected at least one skill used in both main and subagent sessions"
+assert has_sub_heavy, "expected at least one subagent-heavy skill"
+
+mr = agg.get("model_routing") or {}
+assert mr.get("sessions_analyzed", 0) > 0, "model_routing.sessions_analyzed must be > 0"
+assert mr.get("by_shape_model"), "model_routing.by_shape_model must be populated"
+assert mr.get("by_role_model"), "model_routing.by_role_model must be populated"
+assert (mr.get("escalations") or {}).get("up_count", 0) > 0, "expected upward escalations"
+assert mr.get("unchecked_side_effects"), "expected unchecked fast-tier side effects"
+assert mr.get("overrouted_frontier_pct", 0) > 0, "expected overrouted_frontier_pct > 0"
+rec_actions = {r.get("action") for r in (mr.get("recommendations") or [])}
+assert {"ADD_CHECK", "ESCALATE", "DOWNGRADE"}.issubset(rec_actions), f"missing actions: {rec_actions}"
+PYEOF
+then
+	ok "demo aggregate satisfies main_loads + subagent_loads == mined_loads and model_routing invariants"
+else
+	no "demo aggregate main/sub split or model_routing invariants"
+fi
+
+# 5. No absolute paths or external URLs leak into the synthetic fixture JSON or rendered HTML.
+if python3 -B - "${FIXTURES}/demo-aggregate.json" "${FIXTURES}/demo-synthesis.json" "${work}/demo.html" "${EXAMPLE}" <<'PYEOF'
+import json, re, sys
 
 def strings(value):
     if isinstance(value, str):
@@ -112,16 +170,27 @@ def strings(value):
         for child in value:
             yield from strings(child)
 
-for path in sys.argv[1:]:
+for path in sys.argv[1:3]:
     with open(path, encoding="utf-8") as handle:
         document = json.load(handle)
     for value in strings(document):
         assert not value.startswith(("/", "file:", "http:", "https:")), value
+
+benign_xmlns = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"}
+abs_path_re = re.compile(r"(?:/Users/|/home/|/var/|/tmp/)[^\s\"'<>)]*")
+url_re = re.compile(r"(?:https?|file)://[^\s\"'<>)]+", re.IGNORECASE)
+
+for html_path in sys.argv[3:]:
+    html_doc = open(html_path, encoding="utf-8").read()
+    bad_paths = abs_path_re.findall(html_doc)
+    assert not bad_paths, f"absolute local path(s) leaked in {html_path}: {bad_paths[:5]}"
+    bad_urls = [u for u in url_re.findall(html_doc) if u not in benign_xmlns]
+    assert not bad_urls, f"external/file URL(s) leaked in {html_path}: {bad_urls[:5]}"
 PYEOF
 then
-	ok "fixture contains no absolute paths or external URLs"
+	ok "fixture JSON and rendered HTML contain no absolute local paths or external URLs"
 else
-	no "fixture contains no absolute paths or external URLs"
+	no "fixture JSON or rendered HTML contains absolute local paths or external URLs"
 fi
 
 echo "PASS test-debrief-fixture: ${PASS} checks green, ${FAIL} failed"

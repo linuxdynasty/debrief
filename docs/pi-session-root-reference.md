@@ -56,7 +56,7 @@ installer copies it to `~/.pi/agent/extensions/debrief-telemetry.ts`.
 | Event | Condition | Hook called | Payload |
 |---|---|---|---|
 | `tool_call` | read of a path ending in `SKILL.md` | `skill-loaded.sh` | `{"session_id", "tool_input": {"skill"}}` |
-| `tool_execution_end` | `isError` is `true` | `stop-failure.sh` | `{"session_id", "category"}` |
+| `turn_end` | `message.stopReason === "error"` or `event.error` is truthy (assistant turn/model errors only; normal tool execution errors are excluded) | `stop-failure.sh` | `{"session_id", "category"}` |
 
 Both hooks run with `DEBRIEF_HARNESS=pi` in the environment.
 

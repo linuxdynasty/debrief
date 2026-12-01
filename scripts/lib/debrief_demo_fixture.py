@@ -27,10 +27,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from debrief_common import safe_int  # noqa: E402
+from debrief_common import safe_int, safe_key  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compute_radar_profile  # noqa: E402
+from debrief_routing_scorecard import compute_routing_scorecard  # noqa: E402
 
 
 
@@ -116,6 +117,20 @@ SKILLS = {
     "close-the-loop":       (2, 1, 0, 520_000, 3_600, 91, 19, 0, 0, 0, 0.59, 0.12),
     "read-the-signal":      (2, 2, 1, 460_000, 8_900, 103, 38, 4, 0, 0, 0.46, 0.14),
     "mark-the-gap":         (1, 1, 0, 210_000, 2_800, 47, 14, 0, 0, 0, None, None),
+}
+
+# Deterministic subagent load counts per skill (0 <= subagent_loads <= mined_loads).
+# Includes skills loaded in both main & subagents as well as subagent-heavy skills.
+_SUBAGENT_SKILL_LOADS = {
+    "map-the-surface":      4,
+    "split-the-work":       4,
+    "guard-the-contract":   4,
+    "prove-the-path":       5,
+    "seed-the-fixture":     5,
+    "trace-the-regression": 5,
+    "lock-the-interface":   2,
+    "stage-the-env":        4,
+    "name-the-boundary":    2,
 }
 
 PROMPT_DISTRIBUTION = {"1": 14, "2-3": 21, "4-9": 17, "10+": 6}
@@ -269,11 +284,15 @@ DEMO_METAS = _demo_metas()
 def _skill_row(name):
     (sessions, loads, nudged, tokens, overhead, gap, duration, errors,
      pc_open, pc_fixed, win, band) = SKILLS[name]
+    sub_loads = min(sessions, max(0, safe_int(_SUBAGENT_SKILL_LOADS.get(name), 0)))
+    main_loads = sessions - sub_loads
     forced = nudged
     forced_pct = round(100.0 * nudged / loads, 1) if loads else None
     return {
         "skill": name,
         "mined_loads": sessions,
+        "main_loads": main_loads,
+        "subagent_loads": sub_loads,
         "hook_loads": loads,
         "forced": forced,
         "forced_pct": forced_pct,
@@ -304,6 +323,100 @@ def _skill_row(name):
         "trigger_f1": round(0.48 + (sessions % 6) * 0.06, 3),
         "trigger_decider": "rubric",
     }
+
+
+def _build_demo_model_routing():
+    """Build a deterministic, strictly synthetic Model Routing Scorecard via the real aggregator."""
+    # (count, harness, model, tier, shape, tokens_in, tokens_out, tool_calls, errors,
+    #  outcome, parent_id, subagent_role, transitions, side_effects)
+    cohorts = (
+        # P1 ADD_CHECK: fast-tier irreversible side effects without stronger-tier verification.
+        (2, "muse", "atlas-mini", "fast", "irreversible_side_effect", 48_000, 14_000, 14, 1,
+         "mostly_achieved", None, "", (), ({"kind": "git_push", "command": "git push", "tier": "fast"},)),
+        # P2 ESCALATE (agy): fast model struggling on debugging with mid-session upward escalations.
+        (2, "agy", "quarry-flash", "fast", "debugging", 112_000, 34_000, 16, 5,
+         "partially_achieved", None, "",
+         ({"from": "quarry-flash", "to": "quarry-ultra", "from_tier": "fast", "to_tier": "frontier",
+           "direction": "up", "preceding_errors": 3},), ()),
+        (2, "agy", "quarry-flash", "fast", "debugging", 96_000, 29_000, 14, 4,
+         "not_achieved", None, "", (), ()),
+        # P2 ESCALATE (claude): fast model struggling on multi_file_impl with escalations.
+        (2, "claude", "signal-haiku", "fast", "multi_file_impl", 128_000, 41_000, 18, 5,
+         "partially_achieved", None, "",
+         ({"from": "signal-haiku", "to": "signal-sonnet", "from_tier": "fast", "to_tier": "standard",
+           "direction": "up", "preceding_errors": 2},), ()),
+        (2, "claude", "signal-haiku", "fast", "multi_file_impl", 104_000, 32_000, 16, 4,
+         "partially_achieved", None, "", (), ()),
+        # P2 DOWNGRADE (claude): frontier model cleanly answering read-only lookups.
+        (5, "claude", "signal-opus", "frontier", "lookup_read_only", 64_000, 18_000, 9, 0,
+         "fully_achieved", None, "", (), ()),
+        # P2 DOWNGRADE (muse): frontier model cleanly doing small edits / formatting.
+        (4, "muse", "atlas-pro", "frontier", "small_edit_or_format", 78_000, 22_000, 11, 0,
+         "fully_achieved", None, "", (), ()),
+        # Healthy main-session baselines across shapes & tiers (including one downward handoff).
+        (1, "muse", "atlas-pro", "frontier", "multi_file_impl", 265_000, 88_000, 42, 2,
+         "fully_achieved", None, "",
+         ({"from": "atlas-pro", "to": "atlas-mini", "from_tier": "frontier", "to_tier": "fast",
+           "direction": "down", "preceding_errors": 0},), ()),
+        (6, "muse", "atlas-pro", "frontier", "multi_file_impl", 240_000, 76_000, 38, 2,
+         "fully_achieved", None, "", (), ()),
+        (5, "muse", "atlas-medium", "standard", "planning_or_review", 132_000, 44_000, 19, 1,
+         "mostly_achieved", None, "", (), ()),
+        (4, "muse", "atlas-mini", "fast", "lookup_read_only", 36_000, 11_000, 8, 0,
+         "fully_achieved", None, "", (), ()),
+        (5, "agy", "quarry-ultra", "frontier", "debugging", 215_000, 68_000, 34, 2,
+         "fully_achieved", None, "", (), ()),
+        (4, "agy", "quarry-balanced", "standard", "multi_file_impl", 168_000, 52_000, 27, 2,
+         "mostly_achieved", None, "", (), ()),
+        (4, "agy", "quarry-flash", "fast", "conversation_only", 24_000, 9_000, 2, 0,
+         "fully_achieved", None, "", (), ()),
+        (5, "claude", "signal-sonnet", "standard", "multi_file_impl", 174_000, 58_000, 29, 1,
+         "fully_achieved", None, "", (), ()),
+        (3, "claude", "signal-opus", "frontier", "debugging", 252_000, 82_000, 36, 2,
+         "fully_achieved", None, "", (), ()),
+        (4, "claude", "signal-haiku", "fast", "lookup_read_only", 31_000, 10_000, 7, 0,
+         "fully_achieved", None, "", (), ()),
+        # Linked child subagent sessions so Main vs Subagent Role Routing renders cleanly.
+        (4, "muse", "atlas-mini", "fast", "lookup_read_only", 28_000, 9_000, 11, 0,
+         "fully_achieved", "demo-route-020", "researcher", (), ()),
+        (3, "claude", "signal-sonnet", "standard", "multi_file_impl", 118_000, 39_000, 22, 1,
+         "fully_achieved", "demo-route-049", "implementer", (), ()),
+        (3, "agy", "quarry-balanced", "standard", "planning_or_review", 72_000, 24_000, 14, 0,
+         "fully_achieved", "demo-route-036", "verifier", (), ()),
+    )
+    metas = {}
+    facets = {}
+    idx = 0
+    for (cnt, harness, model, tier, shape, tin, tout, tcalls, errs,
+         outcome, parent_id, sub_role, transitions, side_effects) in cohorts:
+        for _ in range(cnt):
+            idx += 1
+            sid = f"demo-route-{idx:03d}"
+            key = safe_key(harness, sid)
+            metas[key] = {
+                "id": sid,
+                "harness": harness,
+                "primary_model": model,
+                "model_tier": tier,
+                "task_shape": shape,
+                "tokens_in": tin,
+                "tokens_out": tout,
+                "tool_calls": tcalls,
+                "errors": {"bash": errs} if errs else {},
+                "parent_session": parent_id,
+                "subagent_role": sub_role,
+                "model_transitions": [dict(t) for t in transitions],
+                "side_effects": [dict(se) for se in side_effects],
+                "checked_by_stronger_tier": False,
+            }
+            facets[key] = {"outcome": outcome}
+    review_escapes = {
+        "per_session": {
+            safe_key("agy", "demo-route-005"): {"real_p1": 1, "real_p2": 1},
+            safe_key("claude", "demo-route-009"): {"real_p1": 1, "real_p2": 0},
+        }
+    }
+    return compute_routing_scorecard(metas, facets=facets, review_escapes=review_escapes)
 
 
 def build_demo_aggregate():
@@ -705,6 +818,7 @@ def build_demo_aggregate():
     # Derived documents are computed by the same functions the pipeline uses, so
     # the fixture cannot drift from the aggregator's shapes.
     agg["session_health"] = session_health_stats(DEMO_METAS, agg["skill_costs"])
+    agg["model_routing"] = _build_demo_model_routing()
     agg["coaching_playbook"] = build_coaching_playbook(agg, agg["session_health"])
     agg["radar_profile"] = compute_radar_profile(agg)
     agg["pareto"] = compute_pareto_analysis(agg["skill_table"], agg["eval_trends"])
