@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Skill & Reference Docs**: Updated `skills/debrief/SKILL.md` (Steps 3–4) to summarize Model Routing Scorecard findings and main/subagent skill splits; updated `README.md` for all 7 mining harnesses and new environment variables (`DEBRIEF_MODEL_TIERS_FILE`, `CURSOR_PROJECTS_DIR`); fixed stale `tool_execution_end` telemetry reference in `docs/pi-session-root-reference.md`.
 
 ### Fixed
+- Fixed `hooks/agy/skill-loaded.sh` to parse Antigravity's nested `toolCall.args` envelope (with JSON-quoted string paths) and reject failed reads (`error`) or non-read tools.
+- Added `read_file` parity to `hooks/muse/hooks.json` and opt-in `--merge-muse-hooks` to `debrief install` so debrief-tagged Muse telemetry entries can be merged into and cleanly stripped from an existing foreign `managed_hooks_path` file without modifying unrelated hooks.
 - Bound irreversible side-effect verification in `debrief_routing.py` and `debrief_routing_scorecard.py` to the executing turn and model tier so later unrelated turns cannot mask an unchecked fast-tier side effect.
 - Prevented `debrief_topology.py` from mutating child `skill_loads` onto parent metas, keeping post-load token attribution exact across nested subagent trees.
 
@@ -36,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Antigravity (`agy`) protobuf transcripts do not report `cache_write` tokens (`tokens_cache_write` is `0`).
   - Cursor legacy `state.vscdb` SQLite KV blobs and `.cursor/rules/*.mdc` workspace rules are explicitly excluded.
   - Codex requires running `/hooks` interactively inside Codex CLI to trust `~/.codex/hooks.json`, and requires `zstd` on `PATH` to read `.jsonl.zst` archives.
-  - Muse supports a single `managed_hooks_path` pointer; pre-existing foreign `managed_hooks_path` settings are left untouched (`hooks=external`).
+  - Muse supports a single `managed_hooks_path` pointer; pre-existing foreign `managed_hooks_path` settings are left untouched by default (`hooks=external`), or pass `--merge-muse-hooks` to safely merge debrief-tagged entries without modifying unrelated hooks.
   - Pi requires `/reload` after installing or updating `~/.pi/agent/extensions/debrief-telemetry.ts`, and subagent detection depends on extension tools (`subagent`/`task`/`spawn_agent`).
 
 ---

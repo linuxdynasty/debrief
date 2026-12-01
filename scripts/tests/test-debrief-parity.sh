@@ -415,6 +415,40 @@ assert agy_hook_caveats({"sessions": 2, "hook_events": 1, "sessions_with_hook_ev
 PY
 ok "Antigravity extractor: read_file/view_file only + fixed agy_hook_caveats command"
 
+# 6b. Antigravity hook adapter: real nested toolCall.args with JSON-quoted Path,
+#     view_file, legacy fallback, sid sanitization, and error/edit/write/bare negatives.
+AGY_HOOK_DATA="${WORK}/agy-hook-data"
+mkdir -p "${AGY_HOOK_DATA}"
+agy_out1="$(printf '%s' '{"conversationId":"agy\tconv0001","toolCall":{"name":"read_file","args":{"Path":"\"/repo/skills/agy-hook-quoted/SKILL.md\""}}}' |
+	DEBRIEF_DATA_DIR="${AGY_HOOK_DATA}" bash "${HOOKS}/agy/skill-loaded.sh")"
+test "${agy_out1}" = "{}"
+agy_out2="$(printf '%s' '{"conversationId":"agyconv00002","toolCall":{"name":"VIEW_FILE","args":{"AbsolutePath":"\"/repo/skills/agy-hook-view/SKILL.md\""}}}' |
+	DEBRIEF_DATA_DIR="${AGY_HOOK_DATA}" bash "${HOOKS}/agy/skill-loaded.sh")"
+test "${agy_out2}" = "{}"
+agy_out3="$(printf '%s' '{"sessionId":"agyconv00003","toolInput":{"Path":"/repo/skills/agy-hook-legacy/SKILL.md"}}' |
+	DEBRIEF_DATA_DIR="${AGY_HOOK_DATA}" bash "${HOOKS}/agy/skill-loaded.sh")"
+test "${agy_out3}" = "{}"
+# Negatives: failed read (error truthy), edit_file, write_file, bare SKILL.md / skills/SKILL.md / ../SKILL.md / ./SKILL.md
+for neg_payload in \
+	'{"conversationId":"agyneg000001","error":"not found","toolCall":{"name":"read_file","args":{"Path":"\"/repo/skills/agy-no-err/SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000002","toolCall":{"name":"edit_file","args":{"Path":"\"/repo/skills/agy-no-edit/SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000003","toolCall":{"name":"write_file","args":{"Path":"\"/repo/skills/agy-no-write/SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000004","toolCall":{"name":"read_file","args":{"Path":"\"/repo/skills/SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000005","toolCall":{"name":"read_file","args":{"Path":"\"SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000006","toolCall":{"name":"read_file","args":{"Path":"\"../SKILL.md\""}}}' \
+	'{"conversationId":"agyneg000007","toolCall":{"name":"read_file","args":{"Path":"\"./SKILL.md\""}}}'; do
+	neg_out="$(printf '%s' "${neg_payload}" | DEBRIEF_DATA_DIR="${AGY_HOOK_DATA}" bash "${HOOKS}/agy/skill-loaded.sh")"
+	test "${neg_out}" = "{}"
+done
+python3 -B - "${AGY_HOOK_DATA}/skills-usage.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+assert [r["detail"]["skill"] for r in rows] == ["agy-hook-quoted", "agy-hook-view", "agy-hook-legacy"], rows
+assert [r["session"] for r in rows] == ["agy-conv0001", "agyconv00002", "agyconv00003"], rows
+assert all(r["harness"] == "agy" and r["type"] == "skill-load" for r in rows), rows
+PY
+ok "Antigravity hook adapter: nested toolCall.args JSON-quoted Path positive + error/edit/write/bare negatives"
+
 # 7. Muse parity: read_file on SKILL.md positive vs edit_file/write_file negative.
 MUSE_PARITY="${WORK}/muse-parity/session.jsonl"
 mkdir -p "$(dirname "${MUSE_PARITY}")"
@@ -433,6 +467,32 @@ assert meta["skill_loads"] == ["muse-read"], meta["skill_loads"]
 assert "muse-no-edit" not in meta["skill_loads"] and "muse-no-write" not in meta["skill_loads"]
 PY
 ok "Muse extractor: read_file on SKILL.md positive vs edit_file/write_file negative"
+
+# 7b. Muse hook adapter & hooks/muse/hooks.json: read_skill + read_file on SKILL.md positive vs non-SKILL.md/edit_file negative.
+python3 -B - "${HOOKS}/muse/hooks.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+matchers = [e.get("matcher") for e in doc["hooks"]["PostToolUse"]]
+assert "read_skill" in matchers and "read_file" in matchers, doc["hooks"]["PostToolUse"]
+assert len(doc["hooks"]["StopFailure"]) == 1, doc["hooks"]["StopFailure"]
+PY
+MUSE_HOOK_DATA="${WORK}/muse-hook-data"
+mkdir -p "${MUSE_HOOK_DATA}"
+printf '{"hook_event_name":"PostToolUse","tool_name":"read_skill","session_id":"musehook0001","tool_input":{"name":"muse-hk-skill"}}' |
+	DEBRIEF_DATA_DIR="${MUSE_HOOK_DATA}" bash "${HOOKS}/muse/skill-loaded.sh"
+printf '{"hook_event_name":"PostToolUse","tool_name":"read_file","session_id":"musehook0002","tool_input":{"path":"/repo/skills/muse-hk-read/SKILL.md"}}' |
+	DEBRIEF_DATA_DIR="${MUSE_HOOK_DATA}" bash "${HOOKS}/muse/skill-loaded.sh"
+printf '{"hook_event_name":"PostToolUse","tool_name":"read_file","session_id":"musehook0003","tool_input":{"path":"/repo/src/app.py","name":"must-ignore"}}' |
+	DEBRIEF_DATA_DIR="${MUSE_HOOK_DATA}" bash "${HOOKS}/muse/skill-loaded.sh"
+printf '{"hook_event_name":"PostToolUse","tool_name":"edit_file","session_id":"musehook0004","tool_input":{"path":"/repo/skills/muse-no-edit/SKILL.md"}}' |
+	DEBRIEF_DATA_DIR="${MUSE_HOOK_DATA}" bash "${HOOKS}/muse/skill-loaded.sh"
+python3 -B - "${MUSE_HOOK_DATA}/skills-usage.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+assert [r["detail"]["skill"] for r in rows] == ["muse-hk-skill", "muse-hk-read"], rows
+assert all(r["harness"] == "muse" and r["type"] == "skill-load" for r in rows), rows
+PY
+ok "Muse hooks: read_skill & read_file in hooks/muse/hooks.json and read_file SKILL.md-only filtering"
 
 # 8. OpenCode parity: read/read_file/view_file positive vs write/edit/patch negative.
 OC_DB="${WORK}/opencode-parity.db"

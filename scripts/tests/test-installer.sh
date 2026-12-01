@@ -112,10 +112,14 @@ assert "%%HOOKS_DIR%%" not in oc_txt and "debrief/runtime/hooks" in oc_txt
 ag = json.load(open(os.path.join(home, ".gemini", "config", "hooks.json")))
 assert "other-suite" in ag and "debrief" in ag
 
-# Muse managed_hooks_path set cleanly.
+# Muse managed_hooks_path set cleanly with read_skill, read_file, and StopFailure.
 mu = json.load(open(os.path.join(cfg, "muse", "settings.json")))
 assert mu["managed_hooks_path"] == os.path.join(data, "debrief", "muse-hooks.json")
 assert os.path.isfile(mu["managed_hooks_path"])
+mu_hooks = json.load(open(mu["managed_hooks_path"]))
+mu_matchers = [e.get("matcher") for e in mu_hooks["hooks"]["PostToolUse"]]
+assert "read_skill" in mu_matchers and "read_file" in mu_matchers, mu_hooks["hooks"]["PostToolUse"]
+assert len(mu_hooks["hooks"]["StopFailure"]) == 1, mu_hooks["hooks"]["StopFailure"]
 
 # Cursor hooks.json v1 merged non-destructively and idempotently.
 cu = json.load(open(os.path.join(home, ".cursor", "hooks.json")))
@@ -137,18 +141,104 @@ echo "${doc_out}" | grep -q "codex hooks  : run /hooks"
 node "${CLI}" sessions --days 7 >/dev/null
 echo "ok - doctor reports per-harness hooks=installed, Codex /hooks guidance, and pipeline forwarding"
 
-# 4. Muse managed_hooks_path is never clobbered when owned by another tool.
+# 4. Muse managed_hooks_path is never clobbered when owned by another tool (default),
+#    and opt-in --merge-muse-hooks safely merges/strips debrief entries without touching foreign hooks.
 cat >"${XDG_CONFIG_HOME}/muse/settings.json" <<'EOF'
 {"schema_version": 1, "managed_hooks_path": "/custom/other/hooks.json"}
 EOF
 muse_out="$(node "${CLI}" install --harness muse --with-hooks)"
 echo "${muse_out}" | grep -q "leaving it untouched"
+echo "${muse_out}" | grep -q -- "--merge-muse-hooks"
 python3 -B - "${XDG_CONFIG_HOME}/muse/settings.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["managed_hooks_path"] == "/custom/other/hooks.json", d
 PY
-echo "ok - Muse foreign managed_hooks_path is preserved untouched"
+echo "ok - Muse foreign managed_hooks_path is preserved untouched by default"
+
+# 4b. Opt-in --merge-muse-hooks: missing/invalid foreign files are left untouched,
+#     valid foreign managed-hooks.json is merged idempotently and cleanly stripped on uninstall.
+missing_muse_hooks="${work}/missing-muse-hooks.json"
+printf '{"schema_version": 1, "managed_hooks_path": "%s"}\n' "${missing_muse_hooks}" >"${XDG_CONFIG_HOME}/muse/settings.json"
+muse_missing_out="$(node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks)"
+echo "${muse_missing_out}" | grep -q "does not exist"
+test ! -e "${missing_muse_hooks}"
+
+invalid_muse_hooks="${work}/invalid-muse-hooks.json"
+printf '{not-valid-json\n' >"${invalid_muse_hooks}"
+printf '{"schema_version": 1, "managed_hooks_path": "%s"}\n' "${invalid_muse_hooks}" >"${XDG_CONFIG_HOME}/muse/settings.json"
+muse_invalid_out="$(node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks)"
+echo "${muse_invalid_out}" | grep -q "not a valid JSON object"
+test "$(cat "${invalid_muse_hooks}")" = "{not-valid-json"
+
+foreign_muse_hooks="${work}/foreign-muse-hooks.json"
+cat >"${foreign_muse_hooks}" <<'EOF'
+{
+  "owner": "custom-suite",
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "bash", "hooks": [{"type": "command", "command": "echo keep-muse-pre"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "edit_file", "hooks": [{"type": "command", "command": "echo keep-muse-post"}]},
+      {"matcher": "bash", "hooks": [{"type": "command", "command": "/opt/custom/debrief/hooks/user-check.sh"}]}
+    ]
+  }
+}
+EOF
+printf '{"schema_version": 1, "managed_hooks_path": "%s"}\n' "${foreign_muse_hooks}" >"${XDG_CONFIG_HOME}/muse/settings.json"
+
+# Foreign hook referencing /debrief/hooks/ without debrief marker must still report hooks=external.
+doc_muse_pre_merge="$(node "${CLI}" doctor)"
+echo "${doc_muse_pre_merge}" | grep -Eq -- "- muse[[:space:]].*hooks=external"
+
+# --dry-run previews without modifying the foreign hooks file.
+muse_dry_out="$(node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks --dry-run)"
+echo "${muse_dry_out}" | grep -q "\[dry-run\] merge debrief telemetry hooks into existing Muse hooks file"
+! grep -q "debrief-telemetry-hook" "${foreign_muse_hooks}"
+
+# Real --merge-muse-hooks merges read_skill, read_file, and StopFailure idempotently
+# while preserving unrelated foreign hooks (even ones whose path contains /debrief/hooks/).
+node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks >/dev/null
+node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks >/dev/null
+python3 -B - "${XDG_CONFIG_HOME}/muse/settings.json" "${foreign_muse_hooks}" <<'PY'
+import json, sys
+settings = json.load(open(sys.argv[1]))
+foreign = json.load(open(sys.argv[2]))
+assert settings["managed_hooks_path"] == sys.argv[2], settings
+assert foreign["owner"] == "custom-suite", foreign
+assert len(foreign["hooks"]["PreToolUse"]) == 1 and "keep-muse-pre" in json.dumps(foreign["hooks"]["PreToolUse"]), foreign
+post = foreign["hooks"]["PostToolUse"]
+assert len(post) == 4, post
+assert any("keep-muse-post" in json.dumps(e) for e in post), post
+assert any("/opt/custom/debrief/hooks/user-check.sh" in json.dumps(e) for e in post), post
+matchers = [e.get("matcher") for e in post]
+assert "read_skill" in matchers and "read_file" in matchers, post
+assert sum(1 for e in post if "debrief-telemetry-hook" in json.dumps(e)) == 2, post
+stop = foreign["hooks"]["StopFailure"]
+assert len(stop) == 1 and "muse/stop-failure.sh" in json.dumps(stop) and "debrief-telemetry-hook" in json.dumps(stop), stop
+PY
+doc_muse_merged="$(node "${CLI}" doctor)"
+echo "${doc_muse_merged}" | grep -Eq -- "- muse[[:space:]].*skill=installed[[:space:]]+hooks=installed"
+
+# uninstall --harness muse strips ONLY debrief-marker entries and preserves all foreign hooks + managed_hooks_path.
+node "${CLI}" uninstall --harness muse >/dev/null
+python3 -B - "${XDG_CONFIG_HOME}/muse/settings.json" "${foreign_muse_hooks}" <<'PY'
+import json, sys
+settings = json.load(open(sys.argv[1]))
+foreign = json.load(open(sys.argv[2]))
+assert settings["managed_hooks_path"] == sys.argv[2], settings
+assert foreign["owner"] == "custom-suite", foreign
+assert len(foreign["hooks"]["PreToolUse"]) == 1 and "keep-muse-pre" in json.dumps(foreign["hooks"]["PreToolUse"]), foreign
+assert len(foreign["hooks"]["PostToolUse"]) == 2, foreign
+assert any("keep-muse-post" in json.dumps(e) for e in foreign["hooks"]["PostToolUse"]), foreign
+assert any("/opt/custom/debrief/hooks/user-check.sh" in json.dumps(e) for e in foreign["hooks"]["PostToolUse"]), foreign
+assert "StopFailure" not in foreign["hooks"], foreign
+assert "debrief-telemetry-hook" not in json.dumps(foreign), foreign
+PY
+doc_muse_uninst="$(node "${CLI}" doctor)"
+echo "${doc_muse_uninst}" | grep -Eq -- "- muse[[:space:]].*skill=missing[[:space:]]+hooks=external"
+echo "ok - opt-in --merge-muse-hooks merges idempotently, respects missing/invalid/dry-run, and uninstall cleanly flips doctor back to external"
 
 # 5. Uninstall removes debrief skills & hooks while preserving user hooks.
 node "${CLI}" uninstall --all >/dev/null
@@ -402,4 +492,4 @@ fi
 rm -f "${HOME}/.codex/sessions/2026/11/rollout-2026-11-26T10-00-00-00000000-0000-0000-0000-000000000001.jsonl.zst"
 echo "ok - doctor warns on Codex .jsonl.zst archives when zstd is missing and stays clean when zstd is present"
 
-echo "PASS test-installer: 9 checks green"
+echo "PASS test-installer: 10 checks green"

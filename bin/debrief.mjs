@@ -60,6 +60,7 @@ Install options:
   --harness <list|all>           Harnesses: claude, codex, opencode, agy, muse, cursor, pi (default: auto-detect)
   --all                          Install into all 7 supported harnesses
   --with-hooks                   Also install lightweight content-free skill-load & stop-failure hooks
+  --merge-muse-hooks             With --with-hooks, safely merge debrief entries into an existing Muse managed_hooks_path
   --copy                         Stage runtime into ~/.local/share/debrief/runtime (auto-enabled under npx)
   --force                        Allow staging an older npx cache copy over a newer installed runtime
   --dry-run                      Preview changes without writing files
