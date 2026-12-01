@@ -2,10 +2,14 @@
 // bin/debrief.mjs — Zero-dependency CLI for @linuxdynasty/debrief.
 // Supports both the multi-harness debrief pipeline and universal per-harness installation.
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runDoctor, runInstall } from "../lib/installer.mjs";
+import {
+  readPackageVersion,
+  runDoctor,
+  runInstall,
+  staleNpxNotice,
+} from "../lib/installer.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,13 +27,13 @@ const PIPELINE_CMDS = new Set([
 ]);
 
 function readVersion() {
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"),
-    );
-    return pkg.version || "0.0.0";
-  } catch {
-    return "0.0.0";
+  return readPackageVersion(PKG_ROOT) || "0.0.0";
+}
+
+function warnIfStaleNpx() {
+  const notice = staleNpxNotice(PKG_ROOT);
+  if (notice) {
+    process.stderr.write(`debrief: warning: ${notice}\n`);
   }
 }
 
@@ -57,14 +61,16 @@ Install options:
   --all                          Install into all 7 supported harnesses
   --with-hooks                   Also install lightweight content-free skill-load & stop-failure hooks
   --copy                         Stage runtime into ~/.local/share/debrief/runtime (auto-enabled under npx)
+  --force                        Allow staging an older npx cache copy over a newer installed runtime
   --dry-run                      Preview changes without writing files
 
 Examples:
-  npx @linuxdynasty/debrief install --with-hooks
-  npx @linuxdynasty/debrief install --harness claude,codex,opencode --with-hooks
-  npx @linuxdynasty/debrief doctor
-  npx @linuxdynasty/debrief sessions --days 14 --limit 20
-  npx @linuxdynasty/debrief aggregate --days 30 --compare-prev --out agg.json
+  npx @linuxdynasty/debrief@latest install --with-hooks
+  npx @linuxdynasty/debrief@latest install --harness claude,codex,opencode --with-hooks
+  debrief version
+  debrief doctor
+  debrief sessions --days 14 --limit 20
+  debrief aggregate --days 30 --compare-prev --out agg.json
 `);
 }
 
@@ -83,6 +89,15 @@ function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
 
+  if (cmd === "install") {
+    process.exit(runInstaller(() => runInstall(PKG_ROOT, args.slice(1), { uninstall: false })));
+  }
+  if (cmd === "doctor") {
+    process.exit(runDoctor(PKG_ROOT));
+  }
+
+  warnIfStaleNpx();
+
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
     printHelp();
     process.exit(0);
@@ -91,14 +106,8 @@ function main() {
     process.stdout.write(`${readVersion()}\n`);
     process.exit(0);
   }
-  if (cmd === "install") {
-    process.exit(runInstaller(() => runInstall(PKG_ROOT, args.slice(1), { uninstall: false })));
-  }
   if (cmd === "uninstall") {
     process.exit(runInstaller(() => runInstall(PKG_ROOT, args.slice(1), { uninstall: true })));
-  }
-  if (cmd === "doctor") {
-    process.exit(runDoctor(PKG_ROOT));
   }
   if (PIPELINE_CMDS.has(cmd)) {
     const script = path.join(PKG_ROOT, "scripts", "debrief.sh");

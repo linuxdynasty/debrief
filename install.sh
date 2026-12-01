@@ -71,7 +71,7 @@ while [ $# -gt 0 ]; do
 		IFS=',' read -r -a selected <<<"${1#--harness=}"
 		;;
 	--with-hooks)
-		echo "debrief: --with-hooks requires Node.js >= 18 (install Node or run via npx @linuxdynasty/debrief)" >&2
+		echo "debrief: --with-hooks requires Node.js >= 18 (install Node or run via npx @linuxdynasty/debrief@latest)" >&2
 		exit 1
 		;;
 	-h | --help)

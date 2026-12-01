@@ -22,7 +22,8 @@ Privacy boundary: local transcripts and cached facets stay under `$DEBRIEF_DATA_
 Resolve the CLI in order:
 1. If `debrief` is on `PATH` (installed via `npm i -g @linuxdynasty/debrief` or `~/.local/bin/debrief`), set `DEBRIEF="debrief"`.
 2. Otherwise follow symlinks from this `SKILL.md` (`readlink -f`) and go up two levels (`skills/debrief/SKILL.md` -> package root containing `scripts/debrief.sh`), setting `DEBRIEF="bash $ROOT/scripts/debrief.sh"`.
-3. Otherwise invoke `npx -y @linuxdynasty/debrief` (or check `~/.local/share/debrief/runtime/scripts/debrief.sh`).
+3. Otherwise if `~/.local/bin/debrief` or `~/.local/share/debrief/runtime/scripts/debrief.sh` exists, use it directly (`DEBRIEF="$HOME/.local/bin/debrief"` or `DEBRIEF="bash $HOME/.local/share/debrief/runtime/scripts/debrief.sh"`).
+4. Otherwise invoke `npx -y @linuxdynasty/debrief@latest` (always include `@latest` so `npx` does not reuse a stale `_npx` cache).
 
 Run Stage 1 extraction and batch preparation (and best-effort GitHub sync for PR reviews and papercut issues when `gh` is logged in — fails open with zero impact for offline or non-GitHub repos):
 
