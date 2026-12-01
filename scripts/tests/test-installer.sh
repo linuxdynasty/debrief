@@ -281,6 +281,56 @@ for rel in targets:
             offenders.append(f"{rel}:{idx}: {line.strip()}")
 assert not offenders, "bare npx @linuxdynasty/debrief found:\n" + "\n".join(offenders)
 PY
-echo "ok - stale npx cache warning, dry-run preview, fail-closed semver, downgrade guard, and @latest spec pinning verified"
+# 8i. install prunes stale single-package @linuxdynasty/debrief _npx cache slots safely.
+npx_root="${HOME}/.npm/_npx"
+mkdir -p "${npx_root}/stale018/node_modules/@linuxdynasty/debrief" \
+	"${npx_root}/otherpkg/node_modules/other-pkg" \
+	"${npx_root}/multidep/node_modules/@linuxdynasty/debrief" \
+	"${npx_root}/fileprobe/node_modules/@linuxdynasty/debrief" \
+	"${npx_root}/samever/node_modules/@linuxdynasty/debrief"
+printf '{"dependencies":{"@linuxdynasty/debrief":"^0.1.8"}}\n' >"${npx_root}/stale018/package.json"
+printf '{"name":"@linuxdynasty/debrief","version":"0.1.8"}\n' >"${npx_root}/stale018/node_modules/@linuxdynasty/debrief/package.json"
+printf '{"dependencies":{"other-pkg":"^1.0.0"}}\n' >"${npx_root}/otherpkg/package.json"
+printf '{"name":"other-pkg","version":"1.0.0"}\n' >"${npx_root}/otherpkg/node_modules/other-pkg/package.json"
+printf '{"dependencies":{"@linuxdynasty/debrief":"^0.1.8","other-pkg":"^1.0.0"}}\n' >"${npx_root}/multidep/package.json"
+printf '{"name":"@linuxdynasty/debrief","version":"0.1.8"}\n' >"${npx_root}/multidep/node_modules/@linuxdynasty/debrief/package.json"
+printf '{"dependencies":{"@linuxdynasty/debrief":"file:../local.tgz"}}\n' >"${npx_root}/fileprobe/package.json"
+printf '{"name":"@linuxdynasty/debrief","version":"0.1.8"}\n' >"${npx_root}/fileprobe/node_modules/@linuxdynasty/debrief/package.json"
+printf '{"dependencies":{"@linuxdynasty/debrief":"^%s"}}\n' "${cur_ver}" >"${npx_root}/samever/package.json"
+printf '{"name":"@linuxdynasty/debrief","version":"%s"}\n' "${cur_ver}" >"${npx_root}/samever/node_modules/@linuxdynasty/debrief/package.json"
+
+# doctor detects the stale slot before install.
+doc_before_prune="$(node "${CLI}" doctor)"
+echo "${doc_before_prune}" | grep -q "stale npx    : 1 older cache slot(s)"
+
+# install --dry-run previews pruning without removing the slot.
+dry_prune_out="$(node "${CLI}" install --harness claude --dry-run)"
+echo "${dry_prune_out}" | grep -q "\[dry-run\] prune stale npx cache:.*stale018 (v0.1.8)"
+test -d "${npx_root}/stale018"
+
+# real install prunes only stale018 and leaves unrelated/multi-dep/file:/same-ver/self slots intact.
+prune_out="$(node "${CLI}" install --harness claude --copy)"
+echo "${prune_out}" | grep -q "pruned 1 stale npx cache slot(s) for @linuxdynasty/debrief"
+test ! -d "${npx_root}/stale018"
+test -d "${npx_root}/otherpkg"
+test -d "${npx_root}/multidep"
+test -d "${npx_root}/fileprobe"
+test -d "${npx_root}/samever"
+
+# running from an _npx slot prunes stale siblings in the same _npx cache without deleting itself.
+printf '{"dependencies":{"@linuxdynasty/debrief":"^0.1.0"}}\n' >"${work}/fake-npm/_npx/2b93377f80f3874f/package.json"
+printf '{"dependencies":{"@linuxdynasty/debrief":"^%s"}}\n' "${cur_ver}" >"${work}/fake-npm/_npx/9999999999999999/package.json"
+npx_prune_out="$(node "${fresh_pkg}/bin/debrief.mjs" install --harness claude)"
+echo "${npx_prune_out}" | grep -q "pruned 1 stale npx cache slot(s) for @linuxdynasty/debrief"
+test ! -d "${work}/fake-npm/_npx/2b93377f80f3874f"
+test -d "${work}/fake-npm/_npx/9999999999999999"
+
+# doctor no longer reports stale npx slots after install.
+doc_after_prune="$(node "${CLI}" doctor)"
+if echo "${doc_after_prune}" | grep -q "stale npx"; then
+	echo "FAIL: doctor still reported stale npx slots after install" >&2
+	exit 1
+fi
+echo "ok - stale npx cache warning, dry-run preview, fail-closed semver, downgrade guard, auto-pruning, and @latest spec pinning verified"
 
 echo "PASS test-installer: 8 checks green"
