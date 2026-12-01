@@ -67,7 +67,7 @@ m = json.load(open(sys.argv[1]))
 p = json.load(open(sys.argv[2]))
 assert m["id"] == "aabbccdd-1111-2222-3333-444444444444", m["id"]
 assert m["project"] == "/repo/pioneer", m["project"]
-assert m["harness"] == "pi" and m["meta_version"] == 7, m
+assert m["harness"] == "pi" and m["meta_version"] == 8, m
 assert p["sessions_discovered"] == 1, p
 PYEOF
 else

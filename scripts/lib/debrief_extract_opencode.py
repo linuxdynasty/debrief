@@ -22,6 +22,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
 def default_roots():
@@ -154,6 +155,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     for key in ("filePath", "file_path", "path", "Path", "target_file"):
         fp = inp.get(key)
         if isinstance(fp, str) and fp.strip():
+            if low_t in ("edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch"):
+                st["edited_files"].add(fp.strip())
             sk = skill_from_read_path(tname, fp, read_tools=("read", "read_file", "view_file"))
             if sk:
                 if done:
@@ -169,6 +172,7 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
 
     cmd = inp.get("command") or inp.get("cmd") or ""
     if isinstance(cmd, str) and cmd:
+        st["shell_cmds"].append(cmd)
         if re.search(r"\bgit\s+commit\b", cmd):
             st["git_commits"] += 1
         if re.search(r"\bgit\s+push\b", cmd):
@@ -190,6 +194,7 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
             return
         st["hooks"].tool_ran()
         st["errors"][tname] += 1
+        st["model_tracker"].note_error()
         if st["skill_loads"]:
             share = 1.0 / float(len(st["skill_loads"]))
             for sk in st["skill_loads"]:
@@ -282,6 +287,9 @@ def _extract_v2(con, sid, st):
             if mname and mname != st["last_model"]:
                 st["session_models"][mname] += 1
                 st["last_model"] = mname
+            cur_model = mname or st["last_model"] or st["fallback_model"]
+            t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
+            st["model_tracker"].record_turn(cur_model, inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw)
             texts = []
             for item in (obj.get("content") if isinstance(obj.get("content"), list) else []):
                 if not isinstance(item, dict):
@@ -299,7 +307,6 @@ def _extract_v2(con, sid, st):
                     st["assistant_tail"].append(short)
                     if len(st["assistant_tail"]) > 3:
                         st["assistant_tail"].pop(0)
-            t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
             if t_in or t_out or t_cr or t_cw:
                 st["saw_step_tokens"] = True
                 _accrue_tokens(t_in, t_out, t_cr, t_cw, st)
@@ -329,6 +336,8 @@ def _extract_v1(con, sid, st):
             max(0, safe_int(row[8], 0)),
         )
     msg_roles = {}
+    msg_models = {}
+    v1_asst_models = []
     for mid, t_crt, raw in con.execute(
         "SELECT id, time_created, data FROM message WHERE session_id = ? ORDER BY time_created ASC",
         (sid,),
@@ -353,6 +362,10 @@ def _extract_v1(con, sid, st):
             if mname and mname != st["last_model"]:
                 st["session_models"][mname] += 1
                 st["last_model"] = mname
+            cur_m = mname or st["last_model"] or st["fallback_model"]
+            msg_models[mid] = cur_m
+            if cur_m:
+                v1_asst_models.append(cur_m)
     seen_user_msgs = set()
     for mid, t_crt, raw in con.execute(
         "SELECT message_id, time_created, data FROM part WHERE session_id = ? ORDER BY time_created ASC, rowid ASC",
@@ -367,6 +380,8 @@ def _extract_v1(con, sid, st):
             continue
         ptype = obj.get("type")
         role, mep = msg_roles.get(mid, ("", ep))
+        if role == "assistant" and msg_models.get(mid):
+            st["model_tracker"].set_model(msg_models[mid])
         if ptype == "text" and isinstance(obj.get("text"), str) and obj["text"].strip():
             if role == "user" and mid not in seen_user_msgs:
                 seen_user_msgs.add(mid)
@@ -388,6 +403,13 @@ def _extract_v1(con, sid, st):
             if t_in or t_out or t_cr or t_cw:
                 st["saw_step_tokens"] = True
                 _accrue_tokens(t_in, t_out, t_cr, t_cw, st)
+                st["model_tracker"].record_turn(
+                    msg_models.get(mid) or st["fallback_model"],
+                    inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw,
+                )
+    if not st["model_tracker"].has_data():
+        for vm in v1_asst_models:
+            st["model_tracker"].record_turn(vm)
 
 
 def extract_session(ref, mtime=0.0, db_cache=None):
@@ -408,6 +430,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
         "hooks": HookTracker(tracks_skill_loads=True),
+        "model_tracker": ModelTurnTracker(), "shell_cmds": [], "edited_files": set(),
     }
     con = None
     close_con = False
@@ -434,6 +457,15 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         st["session_models"][st["fallback_model"]] = 1
     if not st["saw_step_tokens"] and any(st["row_tokens"]):
         st["tokens_in"], st["tokens_out"], st["tokens_cr"], st["tokens_cw"] = st["row_tokens"]
+        r_in, r_out, r_cr, r_cw = st["row_tokens"]
+        has_prior = st["model_tracker"].has_data()
+        st["model_tracker"].record_turn(
+            "" if has_prior else st["fallback_model"],
+            inp=r_in, out=r_out, cache_read=r_cr, cache_write=r_cw,
+            count_turn=not has_prior,
+        )
+    if not st["model_tracker"].has_data() and st["fallback_model"]:
+        st["model_tracker"].set_model(st["fallback_model"])
     hooks = st["hooks"]
     st["error_cats"].update(hooks.error_categories())
     st["error_samples"] = hooks.samples + st["error_samples"]
@@ -472,6 +504,11 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         } if has_post else {},
         "interjection_reasons": dict(st["interjection_reasons"]),
     }
+    meta.update(finalize_routing_meta(
+        st["model_tracker"], commands=st["shell_cmds"], tools=st["tools"], errors=st["errors"],
+        edited_files=st["edited_files"], prompts=st["user_prompts"],
+        interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
+    ))
     digest = {
         "session_id": sid, "harness": "opencode", "source_mtime": mtime,
         "project": st["project"], "duration_minutes": dur_min, "prompts_count": st["prompts"],

@@ -26,6 +26,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 _FILE_PATH_RE = re.compile(r"(?:^|[\s'\"(=])(/[A-Za-z0-9._/-]+\.[A-Za-z0-9]{1,8})(?:[\s'\",:;)\]]|$)")
 _EXIT_NZ_RE = re.compile(r"(?:exit(?:ed)?\s+(?:with\s+)?code|exit\s+status)\s*[:=]?\s*([1-9][0-9]*)", re.IGNORECASE)
@@ -248,6 +249,8 @@ def extract_session(path, mtime=0.0):
     skill_loads, touched_seen = set(), set()
     skill_first_turn, call_tools, call_turns, call_triggers = {}, {}, {}, {}
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
+    ur_tracker, tc_tracker = ModelTurnTracker(), ModelTurnTracker()
+    shell_cmds, edited_files = [], set()
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     has_usage_rec = False
     ur_in = ur_out = ur_cr = ur_cw = tc_in = tc_out = tc_cr = tc_cw = 0
@@ -290,6 +293,8 @@ def extract_session(path, mtime=0.0):
             model = pl.get("model")
             if isinstance(model, str) and model:
                 mc = model[:60]
+                ur_tracker.set_model(mc)
+                tc_tracker.set_model(mc)
                 if mc != last_model:
                     session_models[mc] += 1
                     last_model = mc
@@ -300,6 +305,7 @@ def extract_session(path, mtime=0.0):
             ur_out += t_out
             ur_cr += t_cr
             ur_cw += t_cw
+            ur_tracker.record_turn("", inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw)
             if skill_loads and (t_in or t_out):
                 n_sk = float(len(skill_loads))
                 for sk in skill_loads:
@@ -319,6 +325,7 @@ def extract_session(path, mtime=0.0):
                 tc_out += t_out
                 tc_cr += t_cr
                 tc_cw += t_cw
+                tc_tracker.record_turn("", inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw)
                 if skill_loads and (t_in or t_out):
                     n_sk = float(len(skill_loads))
                     for sk in skill_loads:
@@ -391,7 +398,18 @@ def extract_session(path, mtime=0.0):
                         read_skills.append(sk)
             elif low_t in _CODEX_SHELL_TOOLS:
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
+                if cmd_txt:
+                    shell_cmds.append(cmd_txt)
                 read_skills = skills_from_read_command(cmd_txt)
+            elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
+                for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.strip():
+                        edited_files.add(val.strip())
+                patch_texts = [v for v in parsed.values() if isinstance(v, str)] or [raw_arg]
+                for ptxt in patch_texts:
+                    for pm in re.finditer(r"\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+([^\r\n]+)", ptxt):
+                        edited_files.add(pm.group(1).strip())
             for sk in read_skills:
                 hooks.skill_attempt(cid, sk)
                 skill_loads.add(sk)
@@ -433,6 +451,8 @@ def extract_session(path, mtime=0.0):
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
+                ur_tracker.note_error()
+                tc_tracker.note_error()
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -512,6 +532,11 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
+    meta.update(finalize_routing_meta(
+        ur_tracker if has_usage_rec else tc_tracker,
+        commands=shell_cmds, tools=tools, errors=errors, edited_files=edited_files,
+        prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
+    ))
     digest = {
         "session_id": sess_id,
         "harness": "codex",
