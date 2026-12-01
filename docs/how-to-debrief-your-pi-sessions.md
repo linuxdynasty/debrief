@@ -9,7 +9,7 @@ coding agent and run commands in a terminal.
 Run this to install the `/debrief` skill and the telemetry extension:
 
 ```bash
-npx @linuxdynasty/debrief install --harness pi --with-hooks
+npx @linuxdynasty/debrief@latest install --harness pi --with-hooks
 ```
 
 Confirm by running `debrief doctor` and checking that `pi` is listed as a

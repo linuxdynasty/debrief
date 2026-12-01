@@ -17,7 +17,7 @@
 **Universal installer** (auto-detects Claude Code, Codex, OpenCode, Antigravity, Muse, Cursor, and Pi):
 
 ```bash
-npx @linuxdynasty/debrief install --with-hooks
+npx @linuxdynasty/debrief@latest install --with-hooks
 ```
 
 **Or in Claude Code's plugin marketplace:**
@@ -189,15 +189,15 @@ Harness-specific guides live in [`docs/`](docs/): see [How to debrief your Pi se
 ### Recommended: Universal `npx` Installer (All Harnesses)
 
 ```bash
-# Auto-detect installed harnesses and install /debrief skill + lightweight telemetry hooks
-npx @linuxdynasty/debrief install --with-hooks
+# Auto-detect installed harnesses and install (or upgrade) /debrief skill + lightweight telemetry hooks
+npx @linuxdynasty/debrief@latest install --with-hooks
 
 # Target specific harnesses or all 7:
-npx @linuxdynasty/debrief install --harness claude,codex,opencode --with-hooks
-npx @linuxdynasty/debrief install --all --with-hooks
+npx @linuxdynasty/debrief@latest install --harness claude,codex,opencode --with-hooks
+npx @linuxdynasty/debrief@latest install --all --with-hooks
 ```
 
-When invoked via `npx`, the installer stages a stable runtime into `~/.local/share/debrief/runtime/` and links `~/.local/bin/debrief` so `/debrief` and hooks keep working after npm cleans its `_npx` cache.
+Always include `@latest` when installing or upgrading via `npx` — npm caches bare `npx @linuxdynasty/debrief` specs indefinitely in `~/.npm/_npx/` and will silently reuse an older cached version instead of checking the registry. When invoked via `npx`, the installer stages a stable runtime into `~/.local/share/debrief/runtime/` and links `~/.local/bin/debrief`, so run `debrief` directly (`debrief version`, `debrief doctor`, etc.) after installing rather than bare `npx`.
 
 ### Claude Code Plugin Marketplace
 
