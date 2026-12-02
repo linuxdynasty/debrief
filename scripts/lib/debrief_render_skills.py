@@ -205,7 +205,7 @@ def render_harness_skill_section(agg):
         )
     harness_tok_foot = (
         "Total tokens across all sessions mined from Claude (deduplicated assistant usage + cache), "
-        "agy (PLANNER_RESPONSE input/output/cache_read), Muse (model_completed or subagent "
+        "agy (PLANNER_RESPONSE input/output/cache_read/cache_write), Muse (model_completed or subagent "
         "runtime_observed fallback), Codex (merged token_usage_record / token_count), OpenCode "
         "(v2 session_message + v1 step-finish), Pi (inclusive input + cacheRead + cacheWrite), "
         "and Cursor (provider-aware OpenAI/Anthropic usage). (% attr) shows the share spent in "
