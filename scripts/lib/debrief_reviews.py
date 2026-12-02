@@ -53,6 +53,7 @@ def _match_pr_sessions(
     metas_by_commit7=None,
     metas_by_repo_pr=None,
     metas_by_pr_num=None,
+    metas_by_cmd_branch=None,
 ):
     """Join a PR record to local Stage 1 sessions by branch, commit SHA, or PR ref."""
     matched = {}
@@ -62,6 +63,10 @@ def _match_pr_sessions(
         for m in metas_by_branch.get(br, []):
             if _session_matches_repo(m, repo_slug):
                 matched[(m["harness"], m["id"])] = m
+        if metas_by_cmd_branch:
+            for m in metas_by_cmd_branch.get(br, []):
+                if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
+                    matched[(m["harness"], m["id"])] = m
     for sha in pr.get("commits") or []:
         s = str(sha or "").strip().lower()
         if len(s) >= 8:
@@ -116,17 +121,21 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         return None
 
     metas_by_branch = defaultdict(list)
+    metas_by_cmd_branch = defaultdict(list)
     metas_by_commit8 = defaultdict(list)
     metas_by_commit7 = defaultdict(list)
     metas_by_repo_pr = defaultdict(list)
     metas_by_pr_num = defaultdict(list)
     for m in (metas or {}).values():
-        seen_br = set()
-        for raw_br in [m.get("branch")] + list(m.get("branches") or []):
+        native_br = str(m.get("branch") or "").strip()
+        if native_br and native_br not in ("main", "master", "HEAD"):
+            metas_by_branch[native_br].append(m)
+        seen_cmd_br = set()
+        for raw_br in (m.get("branches") or []):
             br = str(raw_br or "").strip()
-            if br and br not in ("main", "master", "HEAD") and br not in seen_br:
-                seen_br.add(br)
-                metas_by_branch[br].append(m)
+            if br and br not in ("main", "master", "HEAD") and br != native_br and br not in seen_cmd_br:
+                seen_cmd_br.add(br)
+                metas_by_cmd_branch[br].append(m)
         seen_c8, seen_c7 = set(), set()
         for raw_cm in [m.get("commit")] + list(m.get("commits") or []):
             cm = str(raw_cm or "").strip().lower()
@@ -276,6 +285,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
             metas_by_commit7=metas_by_commit7,
             metas_by_repo_pr=metas_by_repo_pr,
             metas_by_pr_num=metas_by_pr_num,
+            metas_by_cmd_branch=metas_by_cmd_branch,
         )
         if matched:
             joined_prs += 1

@@ -485,18 +485,22 @@ def _read_eval_items(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
-    except OSError:
-        return []
-    if not path.endswith(".jsonl"):
+    except OSError as exc:
+        raise SystemExit(f"aggregate: cannot read --routing-evals path {path!r}: {exc}")
+    if not path.lower().endswith(".jsonl"):
         try:
             parsed = json.loads(text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
-                return [r for r in parsed["results"] if isinstance(r, dict)]
-            if isinstance(parsed, list):
-                return [r for r in parsed if isinstance(r, dict)]
-            return [parsed] if (isinstance(parsed, dict) and parsed.get("verdict")) else []
-        except ValueError:
-            pass
+        except ValueError as exc:
+            raise SystemExit(f"aggregate: invalid JSON in --routing-evals file {path!r}: {exc}")
+        if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+            return [r for r in parsed["results"] if isinstance(r, dict)]
+        if isinstance(parsed, list):
+            return [r for r in parsed if isinstance(r, dict)]
+        if isinstance(parsed, dict):
+            return [parsed] if parsed.get("verdict") else []
+        raise SystemExit(
+            f"aggregate: invalid JSON in --routing-evals file {path!r}: expected JSON object, array, or {{\"results\": [...]}}"
+        )
     items = []
     for line in text.splitlines():
         s = line.strip()
@@ -513,15 +517,22 @@ def _read_eval_items(path):
 
 def load_routing_evals(paths):
     """Load and validate JSON/JSONL shadow-rerun routing comparison records."""
+    raw_paths = [paths] if isinstance(paths, str) else list(paths or [])
     files, seen = [], set()
-    for p in (paths or []):
-        if not p:
+    for raw in raw_paths:
+        if not raw or not str(raw).strip():
             continue
-        ap = os.path.abspath(p)
-        cands = [ap] if os.path.isfile(ap) else (
-            [os.path.join(ap, fn) for fn in sorted(os.listdir(ap)) if fn.endswith((".json", ".jsonl"))]
-            if os.path.isdir(ap) else []
-        )
+        ap = os.path.abspath(raw)
+        if os.path.isfile(ap):
+            cands = [ap]
+        elif os.path.isdir(ap):
+            try:
+                entries = sorted(os.listdir(ap))
+            except OSError as exc:
+                raise SystemExit(f"aggregate: cannot read --routing-evals path {raw!r}: {exc}")
+            cands = [os.path.join(ap, fn) for fn in entries if fn.lower().endswith((".json", ".jsonl"))]
+        else:
+            raise SystemExit(f"aggregate: cannot read --routing-evals path {raw!r}: not found or unreadable")
         for fp in cands:
             if os.path.isfile(fp) and fp not in seen:
                 seen.add(fp)

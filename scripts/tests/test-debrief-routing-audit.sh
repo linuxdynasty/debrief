@@ -45,7 +45,7 @@ import debrief_extract_claude as ex_claude
 import debrief_extract_muse as ex_muse
 from debrief_reviews import review_escape_stats
 from debrief_routing import compute_routing_scorecard
-from debrief_routing_audit import extract_git_pr_refs
+from debrief_routing_audit import extract_git_pr_refs, sample_clean_cheap_sessions
 
 # 1a. Unit tests for extract_git_pr_refs (positive + negative)
 refs = extract_git_pr_refs(
@@ -270,6 +270,48 @@ hint_metas = {
 rev_hint = review_escape_stats([rev_hint_file], metas=hint_metas)
 assert rev_hint["joined_prs"] == 1 and rev_hint["unjoined_prs"] == 0, rev_hint
 assert set(rev_hint["per_session"].keys()) == {"agy__demo-explicit", "pi__demo-bare"}, rev_hint["per_session"]
+
+# 1b-iii. Regression test: command-derived `branches` fail closed on project-less sessions (no cross-repo false joins)
+rev_cmdbr_file = os.path.join(work, "reviews-cmd-branch.json")
+with open(rev_cmdbr_file, "w", encoding="utf-8") as fh:
+    json.dump({
+        "repo": "acme/demo",
+        "prs": [{
+            "repo": "acme/demo", "number": 13, "state": "OPEN", "branch": "feat/shared-name", "commits": [],
+            "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:05:00Z",
+            "reviews": [{"reviewer_source": "human", "state": "CHANGES_REQUESTED", "counts": {"P1": 1}}],
+            "threads": [{"severity": "P1", "category": "bug", "is_timing_noise": False, "is_repeat": False, "is_advisory": False, "reply_count": 0, "is_resolved": False}],
+        }],
+    }, fh)
+cmdbr_metas = {
+    "claude__cmd-br-no-proj": {
+        "id": "cmd-br-no-proj", "harness": "claude", "project": "", "workspaces": [],
+        "branch": "", "branches": ["feat/shared-name"], "pr_refs": [], "commits": [],
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "multi_file_impl",
+        "tool_calls": 6, "tools": {"Read": 6}, "errors": {}, "error_categories": {},
+        "non_path_errors": 0, "check_failures_total": 0,
+    },
+    "claude__cmd-br-demo-proj": {
+        "id": "cmd-br-demo-proj", "harness": "claude", "project": "/work/demo", "workspaces": [],
+        "branch": "", "branches": ["feat/shared-name"], "pr_refs": [], "commits": [],
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "multi_file_impl",
+        "tool_calls": 6, "tools": {"Read": 6}, "errors": {}, "error_categories": {},
+        "non_path_errors": 0, "check_failures_total": 0,
+    },
+    "codex__cmd-br-other-proj": {
+        "id": "cmd-br-other-proj", "harness": "codex", "project": "/work/other", "workspaces": [],
+        "branch": "", "branches": ["feat/shared-name"], "pr_refs": [], "commits": [],
+        "primary_model": "gpt-5-mini", "model_tier": "fast", "task_shape": "multi_file_impl",
+        "tool_calls": 6, "tools": {"Read": 6}, "errors": {}, "error_categories": {},
+        "non_path_errors": 0, "check_failures_total": 0,
+    },
+}
+rev_cmdbr = review_escape_stats([rev_cmdbr_file], metas=cmdbr_metas)
+assert rev_cmdbr["joined_prs"] == 1 and rev_cmdbr["unjoined_prs"] == 0, rev_cmdbr
+assert set(rev_cmdbr["per_session"].keys()) == {"claude__cmd-br-demo-proj"}, rev_cmdbr["per_session"]
+cmdbr_samples = sample_clean_cheap_sessions(cmdbr_metas, review_escapes=rev_cmdbr, limit=10)
+cmdbr_sample_ids = {s["session_id"] for s in cmdbr_samples}
+assert cmdbr_sample_ids == {"cmd-br-no-proj", "cmd-br-other-proj"}, cmdbr_sample_ids
 
 # 1c. Joined PR escapes propagate into scorecard -> trigger ESCALATE and block DOWNGRADE
 sc_metas = {}
@@ -559,11 +601,13 @@ import sys
 
 mdir, fdir, work, now = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 
-def write_sess(sid, harness, model, tier, shape, tcalls=5, cf=0, npe=0, goal="Task goal", br=""):
+def write_sess(sid, harness, model, tier, shape, tcalls=5, cf=0, npe=0, goal="Task goal", br="", cmd_branches=None, project="/work/demo", workspaces=None):
+    ws = [project] if (workspaces is None and project) else (workspaces if workspaces is not None else [])
+    brs = list(cmd_branches) if cmd_branches is not None else ([br] if br else [])
     with open(os.path.join(mdir, f"{harness}__{sid}.json"), "w", encoding="utf-8") as fh:
         json.dump({
-            "meta_version": 10, "id": sid, "harness": harness, "project": "/work/demo", "workspaces": ["/work/demo"],
-            "branch": br, "branches": [br] if br else [], "pr_refs": [], "commits": [],
+            "meta_version": 10, "id": sid, "harness": harness, "project": project, "workspaces": ws,
+            "branch": br, "branches": brs, "pr_refs": [], "commits": [],
             "first_ts": "2026-11-28T10:00:00Z", "last_ts": "2026-11-28T10:05:00Z",
             "first_epoch": now - 600, "last_epoch": now - 300, "source_mtime": now - 300,
             "prompts": 2, "tool_calls": tcalls, "tools": {"Read": tcalls},
@@ -588,23 +632,36 @@ for i in range(3):
     write_sess(f"clean-ed-{i}", "codex", "gpt-5-mini", "fast", "small_edit_or_format", tcalls=4, goal=f"Edit {i}")
     write_sess(f"clean-ro-{i}", "claude", "claude-opus-4-6", "frontier", "lookup_read_only", tcalls=5, goal=f"Read {i}")
 write_sess("clean-plan-0", "muse", "muse-spark-1.3", "standard", "planning_or_review", tcalls=5, goal="Plan")
+# Project-less session with same command-derived branch as acme/demo PR #902 MUST stay eligible (fail-closed join)
+write_sess("clean-projless-cmdbr", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6,
+           br="", cmd_branches=["feat/shared-name"], project="", workspaces=[], goal="Unrelated projectless")
 
 # Sessions that MUST be excluded from sample-routing:
 write_sess("dirty-cf", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6, cf=1, goal="Check failed")
 write_sess("dirty-err", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6, npe=1, goal="Non-path error")
 write_sess("dirty-esc", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6, br="feat/escaped-pr", goal="PR escaped")
+write_sess("dirty-demo-cmdbr", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6,
+           br="", cmd_branches=["feat/shared-name"], project="/work/demo", workspaces=[], goal="Demo cmd-branch escaped")
 write_sess("tiny-tools", "claude", "claude-haiku-4-5", "fast", "lookup_read_only", tcalls=2, goal="Too few tools")
 write_sess("conv-only", "claude", "claude-haiku-4-5", "fast", "conversation_only", tcalls=4, goal="Chat only")
 
 with open(os.path.join(work, "sample-reviews.json"), "w", encoding="utf-8") as fh:
     json.dump({
         "repo": "acme/demo",
-        "prs": [{
-            "repo": "acme/demo", "number": 901, "state": "OPEN", "branch": "feat/escaped-pr", "commits": [],
-            "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:05:00Z",
-            "reviews": [{"reviewer_source": "human", "state": "CHANGES_REQUESTED", "counts": {"P1": 1}}],
-            "threads": [{"severity": "P1", "category": "bug", "is_timing_noise": False, "is_repeat": False, "is_advisory": False, "reply_count": 0, "is_resolved": False}],
-        }],
+        "prs": [
+            {
+                "repo": "acme/demo", "number": 901, "state": "OPEN", "branch": "feat/escaped-pr", "commits": [],
+                "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:05:00Z",
+                "reviews": [{"reviewer_source": "human", "state": "CHANGES_REQUESTED", "counts": {"P1": 1}}],
+                "threads": [{"severity": "P1", "category": "bug", "is_timing_noise": False, "is_repeat": False, "is_advisory": False, "reply_count": 0, "is_resolved": False}],
+            },
+            {
+                "repo": "acme/demo", "number": 902, "state": "OPEN", "branch": "feat/shared-name", "commits": [],
+                "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:05:00Z",
+                "reviews": [{"reviewer_source": "human", "state": "CHANGES_REQUESTED", "counts": {"P1": 1}}],
+                "threads": [{"severity": "P1", "category": "bug", "is_timing_noise": False, "is_repeat": False, "is_advisory": False, "reply_count": 0, "is_resolved": False}],
+            },
+        ],
     }, fh)
 
 # Shadow evals: JSONL (claude multi_file_impl: 2/3 misses = 66.7% -> ESCALATE!) + JSON (claude lookup_read_only: 1/3 misses = 33.3% -> blocks DOWNGRADE!)
@@ -650,8 +707,30 @@ printf '{"at_a_glance":{"working":"ok"},"narrative_paragraphs":["ok"]}\n' >"${SY
 
 bash "${DEBRIEF}" aggregate --days 30 --cache-dir "${CACHE}" --log "${EMPTY_LOG}" \
 	--routing-evals "${WORK}/evals-a.jsonl" --routing-evals "${WORK}/evals-b.json" \
-	--routing-evals "${WORK}/evals-corrupt.json" \
 	--out "${AGG_OUT}" >/dev/null
+
+# Missing --routing-evals path must fail fast (non-zero exit + clear stderr)
+MISSING_ERR=""
+if MISSING_ERR="$(bash "${DEBRIEF}" aggregate --days 30 --cache-dir "${CACHE}" --log "${EMPTY_LOG}" \
+	--routing-evals "/definitely/missing.json" --out "${WORK}/agg-missing.json" 2>&1 >/dev/null)"; then
+	no "aggregate fails fast on missing --routing-evals path"
+elif printf '%s' "${MISSING_ERR}" | grep -q "cannot read --routing-evals path"; then
+	ok "aggregate fails fast on missing --routing-evals path"
+else
+	no "aggregate fails fast on missing --routing-evals path (stderr: ${MISSING_ERR})"
+fi
+
+# Syntactically malformed --routing-evals .json file must fail fast (non-zero exit + clear stderr)
+CORRUPT_ERR=""
+if CORRUPT_ERR="$(bash "${DEBRIEF}" aggregate --days 30 --cache-dir "${CACHE}" --log "${EMPTY_LOG}" \
+	--routing-evals "${WORK}/evals-corrupt.json" --out "${WORK}/agg-corrupt.json" 2>&1 >/dev/null)"; then
+	no "aggregate fails fast on malformed --routing-evals .json file"
+elif printf '%s' "${CORRUPT_ERR}" | grep -q "invalid JSON in --routing-evals file"; then
+	ok "aggregate fails fast on malformed --routing-evals .json file"
+else
+	no "aggregate fails fast on malformed --routing-evals .json file (stderr: ${CORRUPT_ERR})"
+fi
+
 SUM_OUT="$(bash "${DEBRIEF}" render --aggregate "${AGG_OUT}" --synthesis "${SYN}" --out "${HTML_OUT}" --no-snapshot)"
 
 if python3 -B - "${LIB}" "${SAMPLE_OUT}" "${SAMPLE_ALL}" "${AGG_OUT}" "${HTML_OUT}" "${SUM_OUT}" <<'PYEOF'
@@ -675,9 +754,13 @@ assert shapes3 == {"multi_file_impl", "planning_or_review", "small_edit_or_forma
 for s in sample3["samples"]:
     assert s["shadow_template"]["cheap_model"] == s["model"] and s["goal"], s
 
-# All-eligible sample excludes dirty-cf, dirty-err, dirty-esc, tiny-tools, conv-only, and frontier sessions
+# All-eligible sample excludes dirty-cf, dirty-err, dirty-esc, dirty-demo-cmdbr, tiny-tools, conv-only, and frontier sessions,
+# while retaining clean-projless-cmdbr (project-less command-derived branch must fail closed and not join acme/demo PR #902)
 all_ids = {s["session_id"] for s in sample_all["samples"]}
-assert all_ids == {"clean-mf-0", "clean-mf-1", "clean-mf-2", "clean-ed-0", "clean-ed-1", "clean-ed-2", "clean-plan-0"}, all_ids
+assert all_ids == {
+    "clean-mf-0", "clean-mf-1", "clean-mf-2", "clean-ed-0", "clean-ed-1", "clean-ed-2",
+    "clean-plan-0", "clean-projless-cmdbr",
+}, all_ids
 
 # Shadow audit metrics + ESCALATE trigger + DOWNGRADE block
 mr = agg["model_routing"]
