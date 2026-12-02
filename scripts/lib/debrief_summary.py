@@ -7,8 +7,22 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
+from debrief_briefing import (
+    briefing_text as _briefing_text,
+    build_fallback_at_a_glance,
+    build_fallback_key_insight,
+    resolve_briefing,
+)
 from debrief_common import read_json, safe_float, safe_int
 from debrief_format import extract_cache_pct as _extract_cache_pct, fmt_pct
+
+__all__ = [
+    "AXIS_SPEC",
+    "build_fallback_at_a_glance",
+    "build_fallback_key_insight",
+    "format_terminal_summary",
+    "resolve_briefing",
+]
 
 AXIS_SPEC = (
     ("quality", "Outcome Quality"),
@@ -263,11 +277,12 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
         if top_cats:
             lines.append(f"  Top Catch: {', '.join(top_cats)}")
 
-    key_insight = str(syn.get("key_insight") or "").strip()
+    briefing = resolve_briefing(agg, syn)
+    key_insight = _briefing_text(briefing.get("key_insight"))
     if not key_insight:
-        aag = syn.get("at_a_glance") or {}
+        aag = briefing.get("at_a_glance") or {}
         if isinstance(aag, dict):
-            key_insight = str(aag.get("working") or "").strip()
+            key_insight = _briefing_text(aag.get("working"))
     if key_insight:
         lines.append("")
         lines.append("KEY INSIGHT")
@@ -317,9 +332,14 @@ def main(argv=None):
     )
     args = ap.parse_args(argv)
     agg = read_json(args.aggregate)
-    if not agg:
+    if not isinstance(agg, dict):
         raise SystemExit(f"debrief-summary: invalid or missing aggregate JSON: {args.aggregate}")
-    syn = read_json(args.synthesis) if args.synthesis else {}
+    if args.synthesis:
+        syn = read_json(args.synthesis)
+        if not isinstance(syn, dict):
+            raise SystemExit(f"debrief-summary: invalid or missing synthesis JSON: {args.synthesis}")
+    else:
+        syn = {}
     if args.format == "markdown":
         sys.stdout.write(format_agent_brief_markdown(agg, syn=syn))
     elif args.format == "json":

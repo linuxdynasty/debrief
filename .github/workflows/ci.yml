@@ -48,6 +48,7 @@ jobs:
             "scripts/debrief.sh"
             "scripts/assets/report.css"
             "scripts/assets/report.js"
+            "scripts/lib/debrief_briefing.py"
             "scripts/lib/debrief_format.py"
             "scripts/lib/debrief_html_assets.py"
             "scripts/lib/debrief_pipeline.py"

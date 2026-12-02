@@ -28,7 +28,7 @@ from debrief_render_skills import render_friction_cards, render_harness_skill_se
 from debrief_render_trends import render_skill_trends_card  # noqa: E402
 from debrief_routing import render_model_routing_card  # noqa: E402
 from debrief_scope import render_single_session_banner  # noqa: E402
-from debrief_summary import format_terminal_summary  # noqa: E402
+from debrief_summary import format_terminal_summary, resolve_briefing  # noqa: E402
 from debrief_triggers import render_trigger_card  # noqa: E402
 
 
@@ -84,11 +84,15 @@ def _order_chart_data(data, order=None, by_value=False):
 def _render_briefing_copy(val):
     """Render a briefing value as either a clean paragraph or bullet list (both str and list supported)."""
     if isinstance(val, list):
-        items = [str(x).strip() for x in val if str(x).strip()]
+        items = [
+            str(x).strip()
+            for x in val
+            if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+        ]
         if not items:
             return '<p class="briefing-empty">—</p>'
         return '<ul class="briefing-bullets">' + "".join(f"<li>{_e(x)}</li>" for x in items) + "</ul>"
-    text = str(val or "").strip()
+    text = str(val).strip() if (isinstance(val, (str, int, float)) and not isinstance(val, bool)) else ""
     if not text:
         return '<p class="briefing-empty">—</p>'
     return f"<p>{_e(text)}</p>"
@@ -215,10 +219,13 @@ def _render_horizon(items):
     return '<div class="horizon-section">' + "\n".join(cards) + "</div>"
 
 
-def render_html(agg, syn):
+def render_html(agg, syn=None):
+    agg = agg if isinstance(agg, dict) else {}
+    syn = syn if isinstance(syn, dict) else {}
     meta = agg.get("meta") or {}
     charts = agg.get("charts") or {}
-    glance = syn.get("at_a_glance") or {}
+    briefing = resolve_briefing(agg, syn)
+    glance = briefing.get("at_a_glance") or {}
     repos = [r for r in (meta.get("repos") or []) if not r.get("unreadable")]
     lines_added = sum(r.get("added", 0) for r in repos)
     lines_del = sum(r.get("deleted", 0) for r in repos)
@@ -233,7 +240,7 @@ def render_html(agg, syn):
         for a in (syn.get("project_areas") or [])
     )
     narr_paras = "\n".join(f"<p>{_e(p)}</p>" for p in (syn.get("narrative_paragraphs") or []))
-    key_ins = syn.get("key_insight") or ""
+    key_ins = briefing.get("key_insight") or ""
     wins_html = "\n".join(
         f'<div class="big-win"><div class="big-win-title">{_e(w.get("title"))}</div>'
         f'<div class="big-win-desc">{_e(w.get("description"))}</div></div>'
@@ -594,7 +601,7 @@ const rawUtcHours = {utc_hours_json};
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="debrief-render")
     ap.add_argument("--aggregate", required=True)
-    ap.add_argument("--synthesis", required=True)
+    ap.add_argument("--synthesis", default="", help="Optional path to synthesis.json")
     ap.add_argument("--out", default="")
     ap.add_argument("--reports-dir", default="")
     ap.add_argument("--snapshot-out", default="", help="Optional extra path for the content-free report snapshot JSON")
@@ -605,9 +612,14 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     agg = read_json(args.aggregate)
-    syn = read_json(args.synthesis)
-    if not agg or not syn:
-        raise SystemExit("debrief-render: both --aggregate and --synthesis must be valid JSON objects")
+    if not isinstance(agg, dict):
+        raise SystemExit(f"debrief-render: --aggregate must be a valid JSON object: {args.aggregate}")
+    if args.synthesis:
+        syn = read_json(args.synthesis)
+        if not isinstance(syn, dict):
+            raise SystemExit(f"debrief-render: --synthesis must be a valid JSON object: {args.synthesis}")
+    else:
+        syn = {}
 
     doc = render_html(agg, syn)
     rdir = args.reports_dir or default_reports_dir()

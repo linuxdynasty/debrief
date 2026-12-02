@@ -307,9 +307,11 @@ debrief aggregate --days 30 --harness all --repo "$PWD" \
 debrief diff --prev snap-a.json --curr /tmp/agg.json
 
 # Stage 4: render offline interactive HTML report + terminal summary
+# (--synthesis is optional; omitting it or leaving cards empty falls back to deterministic aggregate summaries)
 debrief render --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json
+debrief render --aggregate /tmp/agg.json
 
-# Emit terminal text, Markdown agent brief, or JSON anytime:
+# Emit terminal text, Markdown agent brief, or JSON anytime (--synthesis is optional):
 debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json
 debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json --format markdown
 debrief summary --aggregate /tmp/agg.json --synthesis /tmp/synthesis.json --format json
