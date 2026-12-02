@@ -226,18 +226,33 @@ def _build_routing_recommendations(
                 if alt:
                     next_tier = "frontier"
 
+            loop_rate = c_loops / float(n)
+            cf_w_low, _ = _wilson_ci(cf, c_runs) if c_runs > 0 else (0.0, 1.0)
+            causal_check_rate = c_runs >= 10 and cf >= 5 and c_fail_rate >= 0.25 and cf_w_low >= 0.15
+            causal_check_loops = c_loops >= 3 and loop_rate >= 0.15
+
             causal_reasons = []
             if sr is not None and f_cnt >= MIN_ROUTING_FACETS and sr <= 60.0 and w_high < 0.75:
                 causal_reasons.append(f"{sr:.0f}% success rate ({good_cnt}/{f_cnt} reviewed)")
             if esc_rate >= 0.30:
                 causal_reasons.append(f"{row['sessions_with_escalation']}/{n} escalated mid-session")
-            if cf_per_sess >= 1.0 or c_loops >= 2 or (c_runs >= 3 and c_fail_rate >= 0.35):
-                loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
-                causal_reasons.append(f"{cf} check failure(s) ({cf_per_sess:.1f}/sess{loop_txt})")
+            if causal_check_rate:
+                loop_txt = f", {c_loops} retry loop(s) across {n} sess" if c_loops else ""
+                causal_reasons.append(f"{cf}/{c_runs} check failures ({c_fail_rate * 100:.0f}% fail rate{loop_txt})")
+            elif causal_check_loops:
+                cf_txt = f", {cf}/{c_runs} check failures" if c_runs > 0 else (f", {cf} check failures" if cf > 0 else "")
+                causal_reasons.append(f"{c_loops} check retry loop(s) across {n} sessions ({loop_rate * 100:.0f}%{cf_txt})")
             if srow and srow["sampled"] >= 3 and srow["miss_rate_pct"] >= 20.0:
                 causal_reasons.append(f"{srow['misses']}/{srow['sampled']} shadow-rerun silent misses ({srow['miss_rate_pct']:.1f}%)")
 
             obs_reasons = []
+            if not (causal_check_rate or causal_check_loops):
+                if c_runs >= 5 and cf >= 3 and c_fail_rate >= 0.35:
+                    loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
+                    obs_reasons.append(f"{cf}/{c_runs} check failures ({c_fail_rate * 100:.0f}% fail rate, small sample{loop_txt})")
+                elif c_loops >= 2 and loop_rate >= 0.05:
+                    cf_txt = f", {cf}/{c_runs} check failures" if c_runs > 0 else (f", {cf} check failures" if cf > 0 else "")
+                    obs_reasons.append(f"{c_loops} check retry loop(s) across {n} sessions ({loop_rate * 100:.0f}%{cf_txt})")
             if not esc_unavail and rev_esc_cnt >= 1 and escape_rate >= 0.30:
                 obs_reasons.append(f"{rev_esc_cnt} PR review escape(s)")
             if np_rate >= 0.15:
