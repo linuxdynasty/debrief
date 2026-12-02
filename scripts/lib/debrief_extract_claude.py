@@ -10,12 +10,13 @@ from debrief_common import (
     canon_skill,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
     load_json_lines,
     read_json,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_path,
@@ -358,6 +359,7 @@ def extract_session(path, mtime=0.0):
 
     user_prompts = []
     interjection_reasons = Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     assistant_tail = []
     subagent_runs = []
     error_samples = []
@@ -516,7 +518,7 @@ def extract_session(path, mtime=0.0):
                     elif tname == "Bash":
                         cmd = str(inp.get("command") or "")
                         if cmd:
-                            model_tracker.record_command(cmd, tool_use_id=uid)
+                            model_tracker.record_command(cmd, tool_use_id=uid, epoch=ep)
                         if uid:
                             bash_family[uid] = command_families(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
@@ -582,8 +584,8 @@ def extract_session(path, mtime=0.0):
             clean_u = truncate_text(user_txt, 260)
             if _is_owner_turn(rec, clean_u, has_tool_result):
                 prompts += 1
-                if prompts >= 2 and clean_u:
-                    interjection_reasons[classify_interjection(clean_u)] += 1
+                if prompts >= 2 and user_txt.strip():
+                    record_interjection(interjection_reasons, interjection_by_skill, user_txt, skill_loads)
                 hr = epoch_to_utc_hour(ep)
                 if hr is not None:
                     msg_hours[str(hr)] += 1
@@ -621,6 +623,7 @@ def extract_session(path, mtime=0.0):
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch=branch, base_commit="",
+        assistant_turns=assistants,
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -677,6 +680,7 @@ def extract_session(path, mtime=0.0):
             for sk in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

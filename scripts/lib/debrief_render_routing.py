@@ -11,6 +11,7 @@ _SHAPE_LABELS = {
     "irreversible_side_effect": "Irreversible Side Effect",
     "debugging": "Debugging",
     "multi_file_impl": "Multi-File Impl",
+    "single_file_impl": "Single-File Impl",
     "small_edit_or_format": "Small Edit / Format",
     "planning_or_review": "Planning / Review",
     "lookup_read_only": "Lookup (Read-Only)",
@@ -204,9 +205,15 @@ def render_model_routing_card(agg):
             cf_txt = f"0/{c_runs:,}"
         else:
             cf_txt = "0"
+        shape_key = str(row.get("task_shape") or "")
+        se_sess = safe_int(row.get("side_effect_sessions"), 0)
+        se_badge = ""
+        if (row.get("has_side_effects") or se_sess > 0) and shape_key != "irreversible_side_effect":
+            se_title = f"{se_sess} session(s) executed irreversible side effects" if se_sess > 0 else "Includes irreversible side effects"
+            se_badge = f' <span class="status-badge status-neutral" title="{_e(se_title)}">side effects</span>'
         shape_rows.append(
             f'<tr>'
-            f'<td>{_e(_shape_label(row.get("task_shape")))}</td>'
+            f'<td>{_e(_shape_label(shape_key))}{se_badge}</td>'
             f'<td><code>{_e(row.get("harness"))}</code></td>'
             f'<td><code>{_e(row.get("model"))}</code></td>'
             f'<td><span class="status-badge {tcls}">{_e(tier)}</span></td>'
@@ -329,11 +336,11 @@ def render_model_routing_card(agg):
     note = (
         '<details class="note"><summary>How to read</summary><p>'
         'Compares task complexity against model tier within each harness. '
-        '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3: low success, '
+        '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3: low success with &ge;5 facets and Wilson 95% upper bound &lt;75%, '
         'concrete check failures/retry loops, PR review escapes, shadow-rerun silent misses, or high non-path errors); '
-        '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (n&ge;3); '
+        '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (&ge;5 outcome facets with Wilson 95% lower bound &ge;50%); '
         '<strong>ADD_CHECK</strong> flags fast-tier remote/non-temp irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
-        'without a stronger-tier check. Recommendations never cross harnesses. '
+        'without a causally gating or post-action stronger-tier check. Recommendations never cross harnesses. '
         'Review Escapes shows <code>n/a</code> when a harness has no joinable branch, commit, or PR ref signals in the window.'
         '</p></details>'
     )

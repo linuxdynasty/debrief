@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/tests/test-debrief-routing.sh — Behavioral suite for Wave 2:
 # Model Routing Scorecard (task_shape x model), ModelTurnTracker, side-effect
-# detection, all 6 extractors (META_SCHEMA_VERSION == 11), scorecard rules,
+# detection, all 6 extractors (META_SCHEMA_VERSION == 12), scorecard rules,
 # HTML card placement, agent brief, terminal summary, and snapshot diffs.
 set -euo pipefail
 
@@ -48,10 +48,10 @@ from debrief_routing import (
     detect_side_effects,
 )
 
-assert META_SCHEMA_VERSION == 11, META_SCHEMA_VERSION
+assert META_SCHEMA_VERSION == 12, META_SCHEMA_VERSION
 
-# --- 7 task shapes + precedence ---
-assert len(VALID_TASK_SHAPES) == 7
+# --- 8 task shapes + precedence (orthogonal has_side_effects) ---
+assert len(VALID_TASK_SHAPES) == 8
 assert classify_task_shape(tools={}, tool_calls=0) == "conversation_only"
 assert classify_task_shape(tools={"Read": 3, "Grep": 2}, prompts=["Where is foo defined?"]) == "lookup_read_only"
 assert classify_task_shape(tools={"Read": 4, "EnterPlanMode": 1}, prompts=["Design the new routing plan"]) == "planning_or_review"
@@ -59,6 +59,7 @@ assert classify_task_shape(tools={"Read": 2}, prompts=["Please review PR #42 arc
 assert classify_task_shape(tools={"Read": 1, "Edit": 2}, edited_files={"README.md"}, prompts=["Fix typo"]) == "small_edit_or_format"
 assert classify_task_shape(tools={"Bash": 1}, commands=["gofmt -w main.go"], prompts=["Format code"]) == "small_edit_or_format"
 assert classify_task_shape(tools={"Read": 2, "Edit": 3}, edited_files={"a.py", "b.py", "c.py"}, prompts=["Add feature X"]) == "multi_file_impl"
+assert classify_task_shape(tools={"Read": 2, "Edit": 15}, edited_files={"big.py"}, prompts=["Refactor parser"]) == "single_file_impl"
 assert classify_task_shape(tools={"Bash": 3, "Edit": 2}, errors={"Bash": 2}, edited_files={"a.py", "b.py"}, prompts=["Fix failing test"]) == "debugging"
 assert classify_task_shape(tools={"Bash": 2}, commands=["pytest tests/"], prompts=["Diagnose crash in parser"]) == "debugging"
 assert classify_task_shape(
@@ -67,6 +68,11 @@ assert classify_task_shape(
     errors={"Bash": 3},
     edited_files={"a.py", "b.py", "c.py"},
     prompts=["Fix bug and push"],
+) == "debugging"
+assert classify_task_shape(
+    side_effects=[{"kind": "git_push", "command": "git push"}],
+    tools={"Bash": 1},
+    prompts=["Push branch"],
 ) == "irreversible_side_effect"
 
 # --- ModelTurnTracker + tiers + transitions ---
@@ -76,15 +82,16 @@ assert classify_model_tier("gemini-2.5-flash") == "fast"
 assert classify_model_tier("claude-sonnet-4-6") == "standard"
 assert classify_model_tier("gpt-4o") == "standard"
 assert classify_model_tier("claude-opus-4-6") == "frontier"
+assert classify_model_tier("claude-opus-4-fast") == "frontier"
 assert classify_model_tier("gpt-5.2-codex") == "frontier"
 assert classify_model_tier("gemini-2.5-pro") == "frontier"
 assert classify_model_tier("my-internal-xyz") == "unknown"
-# Muse model tiers (muse-ember=fast, muse-spark=standard, muse-wonder=frontier) + codex-spark stays fast
+# Muse model tiers (muse-ember=fast, muse-spark=standard, muse-wonder=frontier) + frontier/standard families beat spark/fast
 assert classify_model_tier("muse-ember-1.0") == "fast"
 assert classify_model_tier("muse-spark-1.3") == "standard"
 assert classify_model_tier("muse-wonder-full-1.0") == "frontier"
-assert classify_model_tier("gpt-5.3-codex-spark") == "fast"
-assert classify_model_tier("codex-spark") == "fast"
+assert classify_model_tier("gpt-5.3-codex-spark") == "frontier"
+assert classify_model_tier("codex-spark") == "standard"
 assert classify_model_tier("<synthetic>") == "unknown"
 assert classify_model_tier("<synthetic-fast>") == "unknown"
 
@@ -342,7 +349,7 @@ else
 	no "task shapes, ModelTurnTracker, tier overrides, and side-effect detection"
 fi
 
-# 2. All 6 extractors emit META_SCHEMA_VERSION == 11 and full routing metadata while staying backward-compatible.
+# 2. All 6 extractors emit META_SCHEMA_VERSION == 12 and full routing metadata while staying backward-compatible.
 if python3 -B - "${LIB}" "${WORK}" <<'PYEOF'
 import json
 import os
@@ -361,7 +368,8 @@ import debrief_extract_pi as ex_pi
 
 REQUIRED = {
     "tokens_by_model", "primary_model", "model_tier", "model_transitions",
-    "task_shape", "side_effects", "checked_by_stronger_tier",
+    "task_shape", "has_side_effects", "side_effects", "checked_by_stronger_tier",
+    "interjection_reasons_by_skill",
 }
 
 # Claude: fast -> frontier escalation after error + git push
@@ -385,8 +393,8 @@ with open(cl_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 cl_m, _ = ex_claude.extract_session(cl_p, mtime=1000.0)
-assert cl_m["meta_version"] == 11 and REQUIRED <= set(cl_m), cl_m
-assert cl_m["task_shape"] == "irreversible_side_effect"
+assert cl_m["meta_version"] == 12 and REQUIRED <= set(cl_m), cl_m
+assert cl_m["task_shape"] == "debugging" and cl_m["has_side_effects"] is True, cl_m
 assert cl_m["primary_model"] == "claude-opus-4-6" and cl_m["model_tier"] == "frontier", cl_m
 assert cl_m["checked_by_stronger_tier"] is True, cl_m
 assert len(cl_m["model_transitions"]) == 1 and cl_m["model_transitions"][0]["direction"] == "up"
@@ -456,9 +464,9 @@ with open(cx_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 cx_m, _ = ex_codex.extract_session(cx_p, mtime=1000.0)
-assert cx_m["meta_version"] == 11 and REQUIRED <= set(cx_m), cx_m
+assert cx_m["meta_version"] == 12 and REQUIRED <= set(cx_m), cx_m
 assert cx_m["primary_model"] == "gpt-5-mini" and cx_m["model_tier"] == "fast"
-assert cx_m["task_shape"] == "irreversible_side_effect" and cx_m["checked_by_stronger_tier"] is False
+assert cx_m["task_shape"] == "irreversible_side_effect" and cx_m["has_side_effects"] is True and cx_m["checked_by_stronger_tier"] is False
 assert cx_m["tokens_by_model"]["gpt-5-mini"]["input"] == 400
 
 # Codex JSON-encoded multi-file apply_patch splits escaped newlines accurately -> multi_file_impl
@@ -509,7 +517,7 @@ con.execute("INSERT INTO part VALUES ('mc1', 'oc-v1c', 1764320002000, ?)", (json
 con.commit()
 con.close()
 oc_m, _ = ex_oc.extract_session(f"{oc_db}#v2:oc-1", mtime=1000.0)
-assert oc_m["meta_version"] == 11 and REQUIRED <= set(oc_m), oc_m
+assert oc_m["meta_version"] == 12 and REQUIRED <= set(oc_m), oc_m
 assert oc_m["primary_model"] == "claude-sonnet-4-6" and oc_m["model_tier"] == "standard"
 assert oc_m["task_shape"] == "multi_file_impl"
 oc_v1a, _ = ex_oc.extract_session(f"{oc_db}#v1:oc-v1a", mtime=1000.0)
@@ -531,7 +539,7 @@ with open(agy_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 agy_m, _ = ex_agy.extract_session(agy_p, mtime=1000.0)
-assert agy_m["meta_version"] == 11 and REQUIRED <= set(agy_m), agy_m
+assert agy_m["meta_version"] == 12 and REQUIRED <= set(agy_m), agy_m
 assert agy_m["primary_model"] == "gemini-2.5-pro" and agy_m["model_tier"] == "frontier"
 assert agy_m["task_shape"] == "lookup_read_only"
 
@@ -546,7 +554,7 @@ with open(muse_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 muse_m, muse_d = ex_muse.extract_session(muse_p, mtime=1000.0)
-assert muse_m["meta_version"] == 11 and REQUIRED <= set(muse_m), muse_m
+assert muse_m["meta_version"] == 12 and REQUIRED <= set(muse_m), muse_m
 assert muse_m["primary_model"] == "claude-sonnet-4-6" and muse_m["model_tier"] == "standard"
 assert muse_m["task_shape"] == "conversation_only"
 assert muse_d["user_prompts"] == ["Explain CAP theorem"], muse_d["user_prompts"]
@@ -578,7 +586,7 @@ with open(pi_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 pi_m, _ = ex_pi.extract_session(pi_p, mtime=1000.0)
-assert pi_m["meta_version"] == 11 and REQUIRED <= set(pi_m), pi_m
+assert pi_m["meta_version"] == 12 and REQUIRED <= set(pi_m), pi_m
 assert pi_m["model"] == "anthropic/claude-sonnet-4-6"
 assert pi_m["task_shape"] == "small_edit_or_format"
 assert len(pi_m["model_transitions"]) == 1 and pi_m["model_transitions"][0]["direction"] == "up"
@@ -660,9 +668,9 @@ assert all(not r["model"].startswith("<") for r in sc_nested["by_shape_model"]),
 assert all(not r["model"].startswith("<") for r in sc_nested["by_role_model"]), sc_nested["by_role_model"]
 PYEOF
 then
-	ok "all 6 extractors emit meta_version 11, routing metadata, synthetic filtering, and nested Claude subagents"
+	ok "all 6 extractors emit meta_version 12, routing metadata, synthetic filtering, and nested Claude subagents"
 else
-	no "all 6 extractors emit meta_version 11, routing metadata, synthetic filtering, and nested Claude subagents"
+	no "all 6 extractors emit meta_version 12, routing metadata, synthetic filtering, and nested Claude subagents"
 fi
 
 # 3. compute_routing_scorecard: ESCALATE, DOWNGRADE, ADD_CHECK, n<3 guards, topology check, within-harness isolation.
@@ -675,8 +683,8 @@ from debrief_routing import compute_routing_scorecard, render_model_routing_card
 metas = {}
 facets = {}
 
-# A. Claude frontier on lookup_read_only (n=3, clean -> DOWNGRADE within claude)
-for i in range(3):
+# A. Claude frontier on lookup_read_only (n=5 >= MIN_ROUTING_FACETS, clean -> DOWNGRADE within claude)
+for i in range(5):
     k = f"claude__cl-ro-{i}"
     metas[k] = {
         "id": f"cl-ro-{i}", "harness": "claude",
@@ -886,7 +894,7 @@ m1, f1, m2, f2, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sy
 def write_pair(md, fd, sid, harness, model, tier, shape, errs, trans, se, outcome):
     with open(os.path.join(md, f"{harness}__{sid}.json"), "w", encoding="utf-8") as fh:
         json.dump({
-            "meta_version": 11, "id": sid, "harness": harness,
+            "meta_version": 12, "id": sid, "harness": harness,
             "project": "/tmp/demo", "workspaces": ["/tmp/demo"],
             "first_ts": "2026-11-25T10:00:00Z", "last_ts": "2026-11-25T10:05:00Z",
             "first_epoch": now - 600, "last_epoch": now - 300, "source_mtime": now - 300,
@@ -911,9 +919,10 @@ def write_pair(md, fd, sid, harness, model, tier, shape, errs, trans, se, outcom
             "primary_success": "none", "session_type": "single_task", "brief_summary": "ok",
         }, fh)
 
-# Window 1: high overrouted frontier (100%), 1 unchecked fast side effect, 3 escalations -> ADD_CHECK + ESCALATE + DOWNGRADE
-for i in range(3):
+# Window 1: high overrouted frontier (100%, n=5 facets), 1 unchecked fast side effect, 3 escalations -> ADD_CHECK + ESCALATE + DOWNGRADE
+for i in range(5):
     write_pair(m1, f1, f"ro-{i}", "claude", "claude-opus-4-6", "frontier", "lookup_read_only", 0, [], [], "fully_achieved")
+for i in range(3):
     write_pair(
         m1, f1, f"dbg-{i}", "codex", "gpt-5-mini", "fast", "debugging", 3,
         [{"from": "gpt-5-mini", "to": "gpt-5.2-codex", "from_tier": "fast", "to_tier": "frontier", "direction": "up", "turn": 2, "preceding_errors": 3}],

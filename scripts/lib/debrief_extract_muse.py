@@ -10,11 +10,12 @@ from debrief_common import (
     canon_skill,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
     load_json_lines,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_read_path,
@@ -303,6 +304,7 @@ def extract_session(path, mtime=0.0):
     user_prompts = []
     seen_user_msgs = set()
     interjection_reasons = Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     intent_classified = 0
     assistant_tail = []
     subagent_runs = []
@@ -333,12 +335,11 @@ def extract_session(path, mtime=0.0):
 
         if pt == "runtime.user_intent.accepted":
             prompts += 1
-            utxt = truncate_text(
-                inner.get("text") or inner.get("prompt") or inner.get("content") or inner.get("message") or "",
-                260,
-            )
-            if prompts >= 2 and utxt:
-                interjection_reasons[classify_interjection(utxt)] += 1
+            raw_u = inner.get("text") or inner.get("prompt") or inner.get("content") or inner.get("message") or ""
+            raw_u_str = str(raw_u) if raw_u else ""
+            utxt = truncate_text(raw_u_str, 260)
+            if prompts >= 2 and raw_u_str.strip():
+                record_interjection(interjection_reasons, interjection_by_skill, raw_u_str, skill_loads)
                 intent_classified += 1
             if utxt and utxt not in seen_user_msgs:
                 seen_user_msgs.add(utxt)
@@ -454,11 +455,12 @@ def extract_session(path, mtime=0.0):
                 msgs = ev.get("messages")
                 if isinstance(msgs, list):
                     for m in msgs:
-                        txt = truncate_text(m, 260)
+                        raw_m = str(m or "")
+                        txt = truncate_text(raw_m, 260)
                         if txt and txt not in seen_user_msgs:
                             seen_user_msgs.add(txt)
                             if len(seen_user_msgs) >= 2 and intent_classified == 0:
-                                interjection_reasons[classify_interjection(txt)] += 1
+                                record_interjection(interjection_reasons, interjection_by_skill, raw_m, skill_loads)
                             if len(user_prompts) < 8:
                                 user_prompts.append(txt)
                             hr = epoch_to_utc_hour(ep)
@@ -555,8 +557,8 @@ def extract_session(path, mtime=0.0):
                     elif tname in ("bash", "run_command", "shell"):
                         cmd = _extract_cmd_from_args(args)
                         if cmd:
-                            mc_tracker.record_command(cmd, tool_use_id=cid)
-                            fb_tracker.record_command(cmd, tool_use_id=cid)
+                            mc_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
+                            fb_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -593,6 +595,7 @@ def extract_session(path, mtime=0.0):
         tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch=branch, base_commit=commit,
+        assistant_turns=max(assistants, model_turns),
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -647,6 +650,7 @@ def extract_session(path, mtime=0.0):
             for sk in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

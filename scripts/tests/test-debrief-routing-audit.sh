@@ -613,7 +613,7 @@ def write_sess(sid, harness, model, tier, shape, tcalls=5, cf=0, npe=0, goal="Ta
     brs = list(cmd_branches) if cmd_branches is not None else ([br] if br else [])
     with open(os.path.join(mdir, f"{harness}__{sid}.json"), "w", encoding="utf-8") as fh:
         json.dump({
-            "meta_version": 11, "id": sid, "harness": harness, "project": project, "workspaces": ws,
+            "meta_version": 12, "id": sid, "harness": harness, "project": project, "workspaces": ws,
             "branch": br, "branches": brs, "pr_refs": [], "commits": [],
             "first_ts": "2026-11-28T10:00:00Z", "last_ts": "2026-11-28T10:05:00Z",
             "first_epoch": now - 600, "last_epoch": now - 300, "source_mtime": now - 300,

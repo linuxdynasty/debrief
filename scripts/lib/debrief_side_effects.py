@@ -11,7 +11,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from debrief_common import safe_int  # noqa: E402
+from debrief_common import safe_float, safe_int  # noqa: E402
 
 _TIER_RANK = {"unknown": 0, "fast": 1, "standard": 2, "frontier": 3}
 
@@ -559,16 +559,16 @@ def detect_side_effects(
     subagent_tiers=None,
 ):
     """Detect irreversible side effects in shell commands / tool calls (content-free)."""
-    found, seen, known_exec_tiers = [], set(), []
+    found, seen_idx, known_exec_tiers = [], {}, []
     has_untyped_se = False
 
-    def _add(kind, label, turn=None, tier=None):
+    def _add(kind, label, turn=None, tier=None, epoch=None):
         nonlocal has_untyped_se
         t_clean = str(tier or "").strip().lower() if tier is not None else ""
         has_tier = t_clean in ("fast", "standard", "frontier")
+        ep_val = safe_float(epoch, 0.0) if epoch is not None else 0.0
         key = (kind, label, t_clean if has_tier else "")
-        if key not in seen:
-            seen.add(key)
+        if key not in seen_idx:
             entry = {"kind": kind, "command": label}
             if has_tier:
                 entry["tier"] = t_clean
@@ -577,13 +577,21 @@ def detect_side_effects(
                 known_exec_tiers.append(t_clean)
             else:
                 has_untyped_se = True
+            if ep_val > 0.0:
+                entry["epoch"] = round(ep_val, 3)
+            seen_idx[key] = len(found)
             found.append(entry)
+        elif ep_val > 0.0:
+            prev = found[seen_idx[key]]
+            if ep_val > safe_float(prev.get("epoch"), 0.0):
+                prev["epoch"] = round(ep_val, 3)
 
     for item in (commands or []):
         if isinstance(item, (tuple, list)) and len(item) >= 3:
             raw_cmd, cmd_turn, exec_tier = item[0], item[1], item[2]
+            cmd_epoch = item[3] if len(item) >= 4 else None
         else:
-            raw_cmd, cmd_turn, exec_tier = item, None, None
+            raw_cmd, cmd_turn, exec_tier, cmd_epoch = item, None, None, None
         if not isinstance(raw_cmd, str) or not raw_cmd.strip():
             continue
         env_vars, cmd_has_local_pg_ctl = {}, False
@@ -600,41 +608,41 @@ def detect_side_effects(
                 continue
             if _GIT_PUSH_RE.match(seg):
                 if not _DRY_RUN_RE.search(seg) and not _GIT_PUSH_N_RE.search(seg):
-                    _add("git_push", "git push", cmd_turn, exec_tier)
+                    _add("git_push", "git push", cmd_turn, exec_tier, cmd_epoch)
             elif _GH_PR_MERGE_RE.match(seg):
-                _add("gh_pr_merge", "gh pr merge", cmd_turn, exec_tier)
+                _add("gh_pr_merge", "gh pr merge", cmd_turn, exec_tier, cmd_epoch)
             else:
                 m_rel = _GH_RELEASE_RE.match(seg)
                 if m_rel:
-                    _add("gh_release", f"gh release {m_rel.group(1)}", cmd_turn, exec_tier)
+                    _add("gh_release", f"gh release {m_rel.group(1)}", cmd_turn, exec_tier, cmd_epoch)
                 m_pub = _PUBLISH_RE.match(seg)
                 if m_pub and not _DRY_RUN_RE.search(seg):
                     if m_pub.group(1):
-                        _add("publish", f"{m_pub.group(1)} publish", cmd_turn, exec_tier)
+                        _add("publish", f"{m_pub.group(1)} publish", cmd_turn, exec_tier, cmd_epoch)
                     elif m_pub.group(2):
-                        _add("publish", "twine upload", cmd_turn, exec_tier)
+                        _add("publish", "twine upload", cmd_turn, exec_tier, cmd_epoch)
                     elif m_pub.group(3):
                         if m_pub.group(3) != "docker" or not _is_local_docker_push(seg, env_vars):
-                            _add("publish", f"{m_pub.group(3)} push", cmd_turn, exec_tier)
+                            _add("publish", f"{m_pub.group(3)} push", cmd_turn, exec_tier, cmd_epoch)
                 m_tf = _TERRAFORM_RE.match(seg)
                 if m_tf:
-                    _add("infra_apply", f"{m_tf.group(1)} {m_tf.group(2)}", cmd_turn, exec_tier)
+                    _add("infra_apply", f"{m_tf.group(1)} {m_tf.group(2)}", cmd_turn, exec_tier, cmd_epoch)
                 m_kb = _KUBECTL_RE.match(seg)
                 if m_kb and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, env_vars):
-                    _add("k8s_mutate", f"kubectl {m_kb.group(1)}", cmd_turn, exec_tier)
+                    _add("k8s_mutate", f"kubectl {m_kb.group(1)}", cmd_turn, exec_tier, cmd_epoch)
                 m_hl = _HELM_RE.match(seg)
                 if m_hl and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, env_vars):
-                    _add("helm_deploy", f"helm {m_hl.group(1)}", cmd_turn, exec_tier)
+                    _add("helm_deploy", f"helm {m_hl.group(1)}", cmd_turn, exec_tier, cmd_epoch)
                 m_rm = _RM_CMD_RE.match(seg)
                 if m_rm and _is_rm_rf(m_rm.group(1), env_vars):
-                    _add("destructive_rm", "rm -rf", cmd_turn, exec_tier)
+                    _add("destructive_rm", "rm -rf", cmd_turn, exec_tier, cmd_epoch)
             if not _is_local_db_target(raw_seg, seg, env_vars, seg_env, cmd_has_local_pg_ctl):
                 ddl_text = _expand_tracked_vars_in_text(seg, env_vars)
                 for m_ddl in _DDL_SQL_RE.finditer(ddl_text):
-                    _add("ddl_migration", re.sub(r"\s+", " ", m_ddl.group(1).upper()), cmd_turn, exec_tier)
+                    _add("ddl_migration", re.sub(r"\s+", " ", m_ddl.group(1).upper()), cmd_turn, exec_tier, cmd_epoch)
                 for m_mig in _DDL_CLI_RE.finditer(seg):
                     if not _DRY_RUN_RE.search(seg):
-                        _add("ddl_migration", re.sub(r"\s+", " ", m_mig.group(1).lower()), cmd_turn, exec_tier)
+                        _add("ddl_migration", re.sub(r"\s+", " ", m_mig.group(1).lower()), cmd_turn, exec_tier, cmd_epoch)
 
     tool_names = [k for k, v in tool_calls.items() if safe_int(v, 0) > 0] if isinstance(tool_calls, dict) else list(tool_calls or [])
     for tn in tool_names:

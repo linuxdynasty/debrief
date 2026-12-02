@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hermetic regression tests for Wave A1:
 # Canonical disjoint token & turn accounting across all 7 extractors
-# (META_SCHEMA_VERSION == 11), cache-rate bounds, uniform session_models
+# (META_SCHEMA_VERSION == 12), cache-rate bounds, uniform session_models
 # turn counting, and Per-Harness Activity total token rendering.
 set -euo pipefail
 
@@ -64,7 +64,7 @@ sys.path.insert(0, sys.argv[1])
 from debrief_extract_claude import extract_session
 
 m3, _ = extract_session(sys.argv[2], 1000.0)
-assert m3["meta_version"] == 11, m3["meta_version"]
+assert m3["meta_version"] == 12, m3["meta_version"]
 assert m3["assistant_messages"] == 1, m3["assistant_messages"]
 assert m3["session_models"] == {"claude-sonnet-4-6": 1}, m3["session_models"]
 assert m3["tokens_input_fresh"] == 100, m3
@@ -135,7 +135,7 @@ from debrief_skill_costs import attribute_skill_costs
 from debrief_coaching import session_health_stats
 
 mp, _ = extract_session(sys.argv[2], 1000.0)
-assert mp["meta_version"] == 11, mp["meta_version"]
+assert mp["meta_version"] == 12, mp["meta_version"]
 assert mp["tokens_input_fresh"] == 1000, mp
 assert mp["tokens_cache_read"] == 90000, mp
 assert mp["tokens_cache_write"] == 10000, mp
@@ -206,7 +206,7 @@ sys.path.insert(0, sys.argv[1])
 from debrief_extract_cursor import _usage_tuple, extract_session
 
 mo, _ = extract_session(sys.argv[2], 1000.0)
-assert mo["meta_version"] == 11, mo["meta_version"]
+assert mo["meta_version"] == 12, mo["meta_version"]
 # Turn 1: fresh=200, cr=800, total=1000; Turn 2: fresh=300, cr=1200, total=1500
 assert mo["tokens_input_fresh"] == 500, mo
 assert mo["tokens_cache_read"] == 2000, mo
@@ -325,7 +325,7 @@ from debrief_extract_codex import extract_session as ex_codex
 from debrief_extract_muse import _parse_muse_usage, extract_session as ex_muse
 
 cx, _ = ex_codex(sys.argv[2], 1000.0)
-assert cx["meta_version"] == 11, cx["meta_version"]
+assert cx["meta_version"] == 12, cx["meta_version"]
 assert cx["tokens_in_total"] == 9000 and cx["tokens_in"] == 9000, cx
 assert cx["tokens_cache_read"] == 7000 and cx["tokens_input_fresh"] == 2000 and cx["tokens_cache_write"] == 0, cx
 assert cx["tokens_out"] == 550, cx
@@ -354,7 +354,7 @@ assert cxb["tokens_by_model"]["gpt-5.4"]["turns"] == 2, cxb["tokens_by_model"]
 # Turn 1 has raw_in=2000 >= cr(500)+cw(200) -> MUST be exclusive (fresh=2000, cr=500, cw=200, total_in=2700)
 # Turn 2: fresh=100, cr=2500, cw=100, total_in=2700
 ma, _ = ex_muse(sys.argv[5], 1000.0)
-assert ma["meta_version"] == 11, ma["meta_version"]
+assert ma["meta_version"] == 12, ma["meta_version"]
 assert ma["tokens_input_fresh"] == 2100, ma
 assert ma["tokens_cache_read"] == 3000, ma
 assert ma["tokens_cache_write"] == 300, ma
@@ -366,7 +366,7 @@ assert ma["session_models"] == {"claude-sonnet-4-5": 2}, ma["session_models"]
 # Turn 1: input_tokens=1000, cr=600, cw=150 -> inclusive (fresh=250, cr=600, cw=150, total_in=1000)
 # Turn 2: prompt_tokens=1200, cached_tokens=800 -> inclusive (fresh=400, cr=800, cw=0, total_in=1200)
 mb, _ = ex_muse(sys.argv[6], 1000.0)
-assert mb["meta_version"] == 11, mb["meta_version"]
+assert mb["meta_version"] == 12, mb["meta_version"]
 assert mb["tokens_input_fresh"] == 650, mb
 assert mb["tokens_cache_read"] == 1400, mb
 assert mb["tokens_cache_write"] == 150, mb
@@ -438,7 +438,7 @@ results = [
 CANON = {"tokens_input_fresh", "tokens_cache_read", "tokens_cache_write", "tokens_in_total", "tokens_in", "tokens_out"}
 for meta, want_models in results:
     h = meta["harness"]
-    assert meta["meta_version"] == 11, (h, meta["meta_version"])
+    assert meta["meta_version"] == 12, (h, meta["meta_version"])
     assert CANON <= set(meta), (h, CANON - set(meta))
     assert meta["tokens_in"] == meta["tokens_in_total"], (h, meta)
     assert meta["tokens_input_fresh"] + meta["tokens_cache_read"] + meta["tokens_cache_write"] == meta["tokens_in_total"], (h, meta)
@@ -462,7 +462,7 @@ mdir = sys.argv[1]
 now = 1795800000
 # Skill-free Codex harness burning 50M input + 1.2M output tokens
 json.dump({
-    "meta_version": 11, "id": "cx-big", "harness": "codex", "project": "/repo/app",
+    "meta_version": 12, "id": "cx-big", "harness": "codex", "project": "/repo/app",
     "first_ts": "2026-11-28T10:00:00Z", "last_ts": "2026-11-28T10:30:00Z",
     "first_epoch": now - 1800, "last_epoch": now, "source_mtime": now,
     "duration_minutes": 30.0, "prompts": 12, "assistant_messages": 15,
@@ -476,7 +476,7 @@ json.dump({
 
 # Skill-bearing Claude harness
 json.dump({
-    "meta_version": 11, "id": "cl-sk", "harness": "claude", "project": "/repo/app",
+    "meta_version": 12, "id": "cl-sk", "harness": "claude", "project": "/repo/app",
     "first_ts": "2026-11-28T11:00:00Z", "last_ts": "2026-11-28T11:10:00Z",
     "first_epoch": now - 600, "last_epoch": now, "source_mtime": now,
     "duration_minutes": 10.0, "prompts": 3, "assistant_messages": 4,

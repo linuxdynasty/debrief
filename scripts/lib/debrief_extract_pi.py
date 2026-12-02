@@ -14,10 +14,11 @@ from debrief_common import (
     canon_skill,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_read_path,
@@ -242,6 +243,7 @@ def extract_session(path, mtime=0.0):
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles = Counter()
     msg_hours, interjection_reasons = Counter(), Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, subagent_runs, error_samples = [], [], [], []
@@ -306,8 +308,8 @@ def extract_session(path, mtime=0.0):
                     gaps.append(round(ep - last_assistant_ep, 2))
                     last_assistant_ep = None
                 short = truncate_text(text, 260)
-                if prompts >= 2 and short:
-                    interjection_reasons[classify_interjection(short)] += 1
+                if prompts >= 2 and text.strip():
+                    record_interjection(interjection_reasons, interjection_by_skill, text, skill_loads)
                 if short and len(user_prompts) < 8:
                     user_prompts.append(short)
                 for match in _SLASH_SKILL_RE.finditer(text):
@@ -384,7 +386,7 @@ def extract_session(path, mtime=0.0):
                     if isinstance(command, str):
                         call_id = str(block.get("id") or "")
                         if command:
-                            model_tracker.record_command(command, tool_use_id=call_id)
+                            model_tracker.record_command(command, tool_use_id=call_id, epoch=ep)
                         if call_id and command:
                             call_triggers[call_id] = command_families(command) or tool_name
                         if _GIT_COMMIT_RE.search(command):
@@ -450,6 +452,7 @@ def extract_session(path, mtime=0.0):
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch="", base_commit="",
+        assistant_turns=assistants,
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -505,6 +508,7 @@ def extract_session(path, mtime=0.0):
             for name in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

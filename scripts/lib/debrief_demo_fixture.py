@@ -340,8 +340,8 @@ def _build_demo_model_routing():
     # (count, harness, model, tier, shape, tokens_in, tokens_out, tool_calls, errors,
     #  outcome, parent_id, subagent_role, transitions, side_effects)
     cohorts = (
-        # P1 ADD_CHECK: fast-tier irreversible side effects without stronger-tier verification.
-        (2, "muse", "atlas-mini", "fast", "irreversible_side_effect", 48_000, 14_000, 14, 1,
+        # P1 ADD_CHECK: fast-tier multi-file sessions with unchecked git push (orthogonal has_side_effects).
+        (2, "muse", "atlas-mini", "fast", "multi_file_impl", 48_000, 14_000, 14, 1,
          "mostly_achieved", None, "", (), ({"kind": "git_push", "command": "git push", "tier": "fast"},)),
         # P2 ESCALATE (agy): fast model struggling on debugging with mid-session upward escalations.
         (2, "agy", "quarry-flash", "fast", "debugging", 112_000, 34_000, 16, 5,
@@ -360,8 +360,8 @@ def _build_demo_model_routing():
         # P2 DOWNGRADE (claude): frontier model cleanly answering read-only lookups.
         (5, "claude", "signal-opus", "frontier", "lookup_read_only", 64_000, 18_000, 9, 0,
          "fully_achieved", None, "", (), ()),
-        # P2 DOWNGRADE (muse): frontier model cleanly doing small edits / formatting.
-        (4, "muse", "atlas-pro", "frontier", "small_edit_or_format", 78_000, 22_000, 11, 0,
+        # P2 DOWNGRADE (muse): frontier model cleanly doing small edits / formatting (>=5 facets).
+        (5, "muse", "atlas-pro", "frontier", "small_edit_or_format", 78_000, 22_000, 11, 0,
          "fully_achieved", None, "", (), ()),
         # Healthy main-session baselines across shapes & tiers (including one downward handoff).
         (1, "muse", "atlas-pro", "frontier", "multi_file_impl", 265_000, 88_000, 42, 2,
@@ -388,11 +388,11 @@ def _build_demo_model_routing():
          "fully_achieved", None, "", (), ()),
         # Linked child subagent sessions so Main vs Subagent Role Routing renders cleanly.
         (4, "muse", "atlas-mini", "fast", "lookup_read_only", 28_000, 9_000, 11, 0,
-         "fully_achieved", "demo-route-020", "researcher", (), ()),
+         "fully_achieved", "demo-route-021", "researcher", (), ()),
         (3, "claude", "signal-sonnet", "standard", "multi_file_impl", 118_000, 39_000, 22, 1,
-         "fully_achieved", "demo-route-049", "implementer", (), ()),
+         "fully_achieved", "demo-route-050", "implementer", (), ()),
         (3, "agy", "quarry-balanced", "standard", "planning_or_review", 72_000, 24_000, 14, 0,
-         "fully_achieved", "demo-route-036", "verifier", (), ()),
+         "fully_achieved", "demo-route-037", "verifier", (), ()),
     )
     metas = {}
     facets = {}
@@ -416,6 +416,7 @@ def _build_demo_model_routing():
                 "parent_session": parent_id,
                 "subagent_role": sub_role,
                 "model_transitions": [dict(t) for t in transitions],
+                "has_side_effects": bool(side_effects),
                 "side_effects": [dict(se) for se in side_effects],
                 "checked_by_stronger_tier": False,
             }
