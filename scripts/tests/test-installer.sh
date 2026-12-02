@@ -242,11 +242,13 @@ echo "ok - opt-in --merge-muse-hooks merges idempotently, respects missing/inval
 
 # 5. Uninstall removes debrief skills & hooks while preserving user hooks.
 node "${CLI}" uninstall --all >/dev/null
-python3 -B - "${HOME}" "${XDG_CONFIG_HOME}" <<'PY'
+python3 -B - "${HOME}" "${XDG_CONFIG_HOME}" "${XDG_DATA_HOME}" <<'PY'
 import json, os, sys
-home, cfg = sys.argv[1:3]
+home, cfg, data = sys.argv[1:4]
 assert not os.path.exists(os.path.join(home, ".claude", "skills", "debrief"))
 assert not os.path.exists(os.path.join(cfg, "opencode", "plugins", "debrief-telemetry.js"))
+assert not os.path.lexists(os.path.join(home, ".local", "bin", "debrief")), "managed CLI symlink should be removed"
+assert not os.path.exists(os.path.join(data, "debrief", "runtime")), "staged runtime should be removed"
 cl = json.load(open(os.path.join(home, ".claude", "settings.json")))
 assert len(cl["hooks"]["PostToolUse"]) == 1 and "keep-claude" in json.dumps(cl)
 assert "StopFailure" not in cl["hooks"]
@@ -292,10 +294,23 @@ echo "ok - staged runtime stays under XDG_DATA_HOME/debrief/runtime even when DE
 # 7. The package excludes local bytecode but includes the offline font runtime.
 mkdir -p "$(dirname "${probe}")"
 printf 'packaging probe' >"${probe}"
-npm pack --dry-run --json >"${work}/pack.json"
+(cd "${ROOT}" && npm pack --dry-run --json) >"${work}/pack.json"
 python3 -B - "${work}/pack.json" <<'PY'
 import json, sys
-pack = json.load(open(sys.argv[1]))[0]
+
+def extract_pack(payload):
+    if isinstance(payload, list):
+        assert payload, "empty npm pack --json list"
+        return payload[0]
+    if isinstance(payload, dict):
+        return payload
+    raise AssertionError(f"unexpected npm pack --json payload: {type(payload).__name__}")
+
+# Verify both npm <=11 list-shaped and npm 12+ dict-shaped payloads are supported.
+assert extract_pack([{"files": [{"path": "a"}]}])["files"] == [{"path": "a"}]
+assert extract_pack({"files": [{"path": "b"}]})["files"] == [{"path": "b"}]
+
+pack = extract_pack(json.load(open(sys.argv[1])))
 files = {entry["path"] for entry in pack["files"]}
 assert not any(path.endswith((".pyc", ".pyo")) or "__pycache__" in path for path in files), sorted(files)
 required = {
@@ -492,4 +507,366 @@ fi
 rm -f "${HOME}/.codex/sessions/2026/11/rollout-2026-11-26T10-00-00-00000000-0000-0000-0000-000000000001.jsonl.zst"
 echo "ok - doctor warns on Codex .jsonl.zst archives when zstd is missing and stays clean when zstd is present"
 
-echo "PASS test-installer: 10 checks green"
+# 10. Atomic stageRuntime: clean upgrade, failure preservation, rename rollback, self-staging, no leftover siblings.
+atomic_parent="${work}/atomic-rt"
+atomic_dest="${atomic_parent}/runtime"
+mkdir -p "${atomic_parent}"
+for tag in v1 v2 v3; do
+	pkg="${work}/pkg-${tag}"
+	mkdir -p "${pkg}/bin" "${pkg}/hooks" "${pkg}/lib" "${pkg}/scripts" "${pkg}/skills/debrief"
+	printf '#!/usr/bin/env node\nconsole.log("%s");\n' "${tag}" >"${pkg}/bin/debrief.mjs"
+	chmod 755 "${pkg}/bin/debrief.mjs"
+	printf '#!/usr/bin/env bash\necho "%s"\n' "${tag}" >"${pkg}/scripts/debrief.sh"
+	chmod 755 "${pkg}/scripts/debrief.sh"
+	printf '#!/usr/bin/env bash\necho "hook-%s"\n' "${tag}" >"${pkg}/hooks/skill-loaded.sh"
+	chmod 755 "${pkg}/hooks/skill-loaded.sh"
+	printf 'export const tag = "%s";\n' "${tag}" >"${pkg}/lib/marker.mjs"
+	printf '# skill %s\n' "${tag}" >"${pkg}/skills/debrief/SKILL.md"
+	printf '{"name":"@linuxdynasty/debrief","version":"0.0.%s"}\n' "${tag#v}" >"${pkg}/package.json"
+done
+
+DEBRIEF_RUNTIME_DIR="${atomic_dest}" node --input-type=module - "${ROOT}/lib/installer.mjs" "${atomic_parent}" "${atomic_dest}" "${work}/pkg-v1" "${work}/pkg-v2" "${work}/pkg-v3" <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const [installerPath, parentDir, runtimeDir, pkgV1, pkgV2, pkgV3] = process.argv.slice(2);
+const { stageRuntime } = await import(installerPath);
+
+const noLeftovers = () => {
+  const entries = fs.readdirSync(parentDir);
+  const bad = entries.filter((e) => e.includes(".staging.") || e.includes(".old."));
+  assert.deepEqual(bad, [], `unexpected leftover staging/backup dirs: ${bad.join(", ")}`);
+};
+
+const readVer = () => JSON.parse(fs.readFileSync(path.join(runtimeDir, "package.json"), "utf8")).version;
+
+// 10a. Initial stage (v1) and atomic upgrade (v2) with executable permissions preserved.
+assert.equal(stageRuntime(pkgV1, false), path.resolve(runtimeDir));
+assert.equal(readVer(), "0.0.1");
+noLeftovers();
+
+assert.equal(stageRuntime(pkgV2, false), path.resolve(runtimeDir));
+assert.equal(readVer(), "0.0.2");
+assert.equal(fs.statSync(path.join(runtimeDir, "bin", "debrief.mjs")).mode & 0o111, 0o111);
+assert.equal(fs.statSync(path.join(runtimeDir, "hooks", "skill-loaded.sh")).mode & 0o111, 0o111);
+noLeftovers();
+
+// 10b. Copy failure mid-staging leaves live v2 runtime untouched and cleans staging dir.
+const origCopy = fs.copyFileSync;
+let copies = 0;
+fs.copyFileSync = (...args) => {
+  copies += 1;
+  if (copies === 2) {
+    const err = new Error("simulated disk full");
+    err.code = "ENOSPC";
+    throw err;
+  }
+  return origCopy(...args);
+};
+try {
+  assert.throws(() => stageRuntime(pkgV3, false), /simulated disk full/);
+} finally {
+  fs.copyFileSync = origCopy;
+}
+assert.equal(readVer(), "0.0.2", "live runtime must survive copy failure");
+assert.ok(fs.existsSync(path.join(runtimeDir, "bin", "debrief.mjs")));
+noLeftovers();
+
+// 10c. Rename failure after moving live -> backup restores backup to live runtime.
+const origRename = fs.renameSync;
+let renames = 0;
+fs.renameSync = (...args) => {
+  renames += 1;
+  if (renames === 2) {
+    const err = new Error("simulated swap failure");
+    err.code = "EPERM";
+    throw err;
+  }
+  return origRename(...args);
+};
+try {
+  assert.throws(() => stageRuntime(pkgV3, false), /simulated swap failure/);
+} finally {
+  fs.renameSync = origRename;
+}
+assert.equal(readVer(), "0.0.2", "rollback must restore live runtime after swap failure");
+assert.ok(fs.existsSync(path.join(runtimeDir, "scripts", "debrief.sh")));
+noLeftovers();
+
+// 10d. Self-staging (pkgRoot === runtimeDir) succeeds without destroying live runtime.
+assert.equal(stageRuntime(runtimeDir, false), path.resolve(runtimeDir));
+assert.equal(readVer(), "0.0.2");
+noLeftovers();
+JS
+echo "ok - atomic stageRuntime preserves live runtime on copy/swap failure and leaves no staging/backup dirs"
+
+# 11. Narrow isDebriefHookEntry ownership: never deletes user hooks under a path containing /debrief/hooks/.
+own_work="${work}/ownership"
+own_home="${own_work}/home"
+own_data="${own_work}/xdg-data"
+own_cfg="${own_work}/xdg-config"
+mkdir -p "${own_home}/.claude" "${own_home}/.codex" "${own_home}/.cursor"
+
+cat >"${own_home}/.claude/settings.json" <<'EOF'
+{
+  "hooks": {
+    "PostToolUse": [
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash \"/Users/someone/debrief/hooks/custom-guard.sh\""}]}
+    ]
+  }
+}
+EOF
+cat >"${own_home}/.codex/hooks.json" <<'EOF'
+{
+  "hooks": {
+    "PostToolUse": [
+      {"hooks": [{"type": "command", "command": "/Users/someone/debrief/hooks/custom-guard.sh"}]}
+    ]
+  }
+}
+EOF
+cat >"${own_home}/.cursor/hooks.json" <<'EOF'
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {"command": "/Users/someone/debrief/hooks/custom-guard.sh"}
+    ]
+  }
+}
+EOF
+
+# Direct unit checks on isDebriefHookEntry.
+HOME="${own_home}" XDG_DATA_HOME="${own_data}" XDG_CONFIG_HOME="${own_cfg}" \
+	node --input-type=module - "${ROOT}/lib/installer.mjs" "${own_data}" <<'JS'
+import assert from "node:assert/strict";
+import path from "node:path";
+
+const [installerPath, xdgData] = process.argv.slice(2);
+const { isDebriefHookEntry } = await import(installerPath);
+
+// Unrelated user hooks in a repo named "debrief" must NEVER match.
+assert.equal(isDebriefHookEntry({ command: "/Users/someone/debrief/hooks/custom-guard.sh" }), false);
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Bash",
+    hooks: [{ type: "command", command: 'bash "/Users/someone/debrief/hooks/custom-guard.sh"' }],
+  }),
+  false,
+);
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Bash",
+    hooks: [{ type: "command", command: "/work/debrief/hooks/my-custom.sh" }],
+  }),
+  false,
+);
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Bash",
+    hooks: [{ type: "command", command: "/work/debrief/runtime/hooks/custom.sh" }],
+  }),
+  false,
+);
+
+// Debrief's own marked hooks and managed runtime hooks MUST match.
+assert.equal(isDebriefHookEntry({ _managed_by: "debrief-telemetry-hook" }), true);
+assert.equal(
+  isDebriefHookEntry({ command: 'bash "/any/path/cursor/skill-loaded.sh" # debrief-telemetry-hook' }),
+  true,
+);
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Skill|Read",
+    hooks: [{ type: "command", command: 'bash "/any/path/skill-loaded.sh" # debrief-telemetry-hook' }],
+  }),
+  true,
+);
+const managedHook = path.join(xdgData, "debrief", "runtime", "hooks", "skill-loaded.sh");
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Skill|Read",
+    hooks: [{ type: "command", command: `bash "${managedHook}"` }],
+  }),
+  true,
+);
+JS
+
+# Doctor must classify user's /Users/someone/debrief/hooks/custom-guard.sh as external (not installed).
+own_doc_before="$(HOME="${own_home}" XDG_DATA_HOME="${own_data}" XDG_CONFIG_HOME="${own_cfg}" node "${CLI}" doctor)"
+for h in claude codex cursor; do
+	echo "${own_doc_before}" | grep -Eq -- "- ${h}[[:space:]].*hooks=external"
+done
+
+# Install twice (upgrade/idempotency), then uninstall; user hook must survive every step.
+HOME="${own_home}" XDG_DATA_HOME="${own_data}" XDG_CONFIG_HOME="${own_cfg}" \
+	node "${CLI}" install --harness claude,codex,cursor --with-hooks --copy >/dev/null
+HOME="${own_home}" XDG_DATA_HOME="${own_data}" XDG_CONFIG_HOME="${own_cfg}" \
+	node "${CLI}" install --harness claude,codex,cursor --with-hooks --copy >/dev/null
+
+python3 -B - "${own_home}" <<'PY'
+import json, os, sys
+home = sys.argv[1]
+cl = json.load(open(os.path.join(home, ".claude", "settings.json")))
+assert len(cl["hooks"]["PostToolUse"]) == 2, cl["hooks"]["PostToolUse"]
+assert any("/Users/someone/debrief/hooks/custom-guard.sh" in json.dumps(e) for e in cl["hooks"]["PostToolUse"])
+assert any("debrief-telemetry-hook" in json.dumps(e) for e in cl["hooks"]["PostToolUse"])
+
+cx = json.load(open(os.path.join(home, ".codex", "hooks.json")))
+assert len(cx["hooks"]["PostToolUse"]) == 2, cx["hooks"]["PostToolUse"]
+assert any("/Users/someone/debrief/hooks/custom-guard.sh" in json.dumps(e) for e in cx["hooks"]["PostToolUse"])
+assert any("debrief-telemetry-hook" in json.dumps(e) for e in cx["hooks"]["PostToolUse"])
+
+cu = json.load(open(os.path.join(home, ".cursor", "hooks.json")))
+assert len(cu["hooks"]["postToolUse"]) == 2, cu["hooks"]["postToolUse"]
+assert any("/Users/someone/debrief/hooks/custom-guard.sh" in e.get("command", "") for e in cu["hooks"]["postToolUse"])
+assert any("debrief-telemetry-hook" in e.get("command", "") for e in cu["hooks"]["postToolUse"])
+PY
+
+HOME="${own_home}" XDG_DATA_HOME="${own_data}" XDG_CONFIG_HOME="${own_cfg}" \
+	node "${CLI}" uninstall --harness claude,codex,cursor >/dev/null
+
+python3 -B - "${own_home}" <<'PY'
+import json, os, sys
+home = sys.argv[1]
+cl = json.load(open(os.path.join(home, ".claude", "settings.json")))
+assert len(cl["hooks"]["PostToolUse"]) == 1, cl["hooks"]["PostToolUse"]
+assert "/Users/someone/debrief/hooks/custom-guard.sh" in json.dumps(cl["hooks"]["PostToolUse"])
+assert "debrief-telemetry-hook" not in json.dumps(cl)
+
+cx = json.load(open(os.path.join(home, ".codex", "hooks.json")))
+assert len(cx["hooks"]["PostToolUse"]) == 1, cx["hooks"]["PostToolUse"]
+assert "/Users/someone/debrief/hooks/custom-guard.sh" in json.dumps(cx["hooks"]["PostToolUse"])
+assert "debrief-telemetry-hook" not in json.dumps(cx)
+
+cu = json.load(open(os.path.join(home, ".cursor", "hooks.json")))
+assert len(cu["hooks"]["postToolUse"]) == 1, cu["hooks"]["postToolUse"]
+assert cu["hooks"]["postToolUse"][0]["command"] == "/Users/someone/debrief/hooks/custom-guard.sh"
+assert "debrief-telemetry-hook" not in json.dumps(cu)
+PY
+echo "ok - isDebriefHookEntry preserves user hooks containing /debrief/hooks/ while managing debrief hooks"
+
+# 12. Safe $ replacement in hook template substitution (XDG_DATA_HOME with $&, $$, $', $`).
+dollar_work="${work}/dollar-test"
+dollar_home="${dollar_work}/home"
+dollar_cfg="${dollar_work}/xdg-config"
+# Build path with literal $&, $$, $', and $` without triggering SC2016 warnings.
+dollar_seg="$(printf 'dir\044&\044\044_\044\047_\044\140_test')"
+dollar_data="${dollar_work}/${dollar_seg}"
+mkdir -p "${dollar_home}/.claude" "${dollar_home}/.codex" "${dollar_home}/.gemini/config" \
+	"${dollar_cfg}/opencode" "${dollar_cfg}/muse" "${dollar_home}/.cursor" "${dollar_home}/.pi/agent"
+
+HOME="${dollar_home}" XDG_DATA_HOME="${dollar_data}" XDG_CONFIG_HOME="${dollar_cfg}" \
+	node "${CLI}" install --all --with-hooks --copy >/dev/null
+
+python3 -B - "${dollar_home}" "${dollar_cfg}" "${dollar_data}" <<'PY'
+import json, os, sys
+home, cfg, data = sys.argv[1:4]
+expected_hooks_dir = os.path.join(data, "debrief", "runtime", "hooks")
+
+# OpenCode JS plugin
+oc_txt = open(os.path.join(cfg, "opencode", "plugins", "debrief-telemetry.js"), encoding="utf-8").read()
+assert "%%HOOKS_DIR%%" not in oc_txt, oc_txt
+assert f'const HOOKS_DIR = "{expected_hooks_dir}";' in oc_txt, oc_txt
+
+# Pi TS extension
+pi_txt = open(os.path.join(home, ".pi", "agent", "extensions", "debrief-telemetry.ts"), encoding="utf-8").read()
+assert "%%HOOKS_DIR%%" not in pi_txt, pi_txt
+assert f'const HOOKS_DIR = "{expected_hooks_dir}";' in pi_txt, pi_txt
+
+# Muse managed hooks JSON (3 occurrences of %%HOOKS_DIR%%)
+muse_path = os.path.join(data, "debrief", "muse-hooks.json")
+muse_txt = open(muse_path, encoding="utf-8").read()
+assert "%%HOOKS_DIR%%" not in muse_txt, muse_txt
+muse_doc = json.loads(muse_txt)
+muse_cmds = [
+    h["command"]
+    for ev_list in muse_doc["hooks"].values()
+    for entry in ev_list
+    for h in entry.get("hooks", [])
+]
+assert len(muse_cmds) == 3, muse_cmds
+for cmd in muse_cmds:
+    assert expected_hooks_dir in cmd, (expected_hooks_dir, cmd)
+
+# Claude, Codex, Agy, Cursor hook JSON configs
+cl = json.load(open(os.path.join(home, ".claude", "settings.json"), encoding="utf-8"))
+assert expected_hooks_dir in cl["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+assert expected_hooks_dir in cl["hooks"]["StopFailure"][0]["hooks"][0]["command"]
+
+cx = json.load(open(os.path.join(home, ".codex", "hooks.json"), encoding="utf-8"))
+assert expected_hooks_dir in cx["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+
+ag = json.load(open(os.path.join(home, ".gemini", "config", "hooks.json"), encoding="utf-8"))
+assert expected_hooks_dir in ag["debrief"]["PostToolUse"][0]["hooks"][0]["command"]
+
+cu = json.load(open(os.path.join(home, ".cursor", "hooks.json"), encoding="utf-8"))
+assert expected_hooks_dir in cu["hooks"]["postToolUse"][0]["command"]
+PY
+echo "ok - hook template substitution writes paths containing \$&, \$\$, \$', and \$\` verbatim without corruption"
+
+# 13. Complete --uninstall cleanup: removes managed CLI symlink & staged runtime while preserving user data & unrelated binaries.
+uninst_work="${work}/uninstall-cleanup"
+uninst_home="${uninst_work}/home"
+uninst_data="${uninst_work}/xdg-data"
+uninst_cfg="${uninst_work}/xdg-config"
+mkdir -p "${uninst_home}/.claude" "${uninst_home}/.pi/agent" "${uninst_data}/debrief/cache" \
+	"${uninst_data}/debrief/debrief-cache/meta" "${uninst_data}/debrief/debrief-reports/snapshots"
+
+# Seed user telemetry, cache, and snapshots alongside staged runtime.
+printf '{"skill":"debrief"}\n' >"${uninst_data}/debrief/skills-usage.jsonl"
+printf '{"ok":true}\n' >"${uninst_data}/debrief/cache/meta.json"
+printf '{"session":"s1"}\n' >"${uninst_data}/debrief/debrief-cache/meta/s1.json"
+printf '{"snap":1}\n' >"${uninst_data}/debrief/debrief-reports/snapshots/snap-1.json"
+
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" install --harness claude,pi --with-hooks --copy >/dev/null
+test -L "${uninst_home}/.local/bin/debrief"
+test -d "${uninst_data}/debrief/runtime"
+
+# 13a. Partial uninstall (--harness pi) keeps CLI symlink & staged runtime while claude remains installed.
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" uninstall --harness pi >/dev/null
+test -L "${uninst_home}/.local/bin/debrief"
+test -d "${uninst_data}/debrief/runtime"
+test -f "${uninst_home}/.claude/skills/debrief/SKILL.md"
+
+# 13b. --dry-run previews CLI link & runtime removal without deleting anything.
+dry_uninst_out="$(HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" install --uninstall --harness claude --dry-run)"
+echo "${dry_uninst_out}" | grep -q "\[dry-run\] remove CLI link:"
+echo "${dry_uninst_out}" | grep -q "\[dry-run\] remove runtime:"
+test -L "${uninst_home}/.local/bin/debrief"
+test -d "${uninst_data}/debrief/runtime"
+
+# 13c. Uninstalling the last remaining harness (via --uninstall) removes CLI symlink & runtime, keeping user data intact.
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" install --uninstall --harness claude >/dev/null
+test ! -L "${uninst_home}/.local/bin/debrief"
+test ! -e "${uninst_home}/.local/bin/debrief"
+test ! -e "${uninst_data}/debrief/runtime"
+test -f "${uninst_data}/debrief/skills-usage.jsonl"
+test -f "${uninst_data}/debrief/cache/meta.json"
+test -f "${uninst_data}/debrief/debrief-cache/meta/s1.json"
+test -f "${uninst_data}/debrief/debrief-reports/snapshots/snap-1.json"
+
+# 13d. Safety guard: --uninstall NEVER deletes an unrelated user binary or unrelated symlink at ~/.local/bin/debrief.
+mkdir -p "${uninst_home}/.local/bin" "${uninst_work}/other-tool"
+printf '#!/bin/sh\necho custom-binary\n' >"${uninst_home}/.local/bin/debrief"
+chmod +x "${uninst_home}/.local/bin/debrief"
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" uninstall --all >/dev/null
+test -f "${uninst_home}/.local/bin/debrief"
+grep -q "custom-binary" "${uninst_home}/.local/bin/debrief"
+
+printf '#!/bin/sh\necho other-tool\n' >"${uninst_work}/other-tool/debrief"
+chmod +x "${uninst_work}/other-tool/debrief"
+ln -sf "${uninst_work}/other-tool/debrief" "${uninst_home}/.local/bin/debrief"
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" uninstall --all >/dev/null
+test -L "${uninst_home}/.local/bin/debrief"
+test "$(readlink "${uninst_home}/.local/bin/debrief")" = "${uninst_work}/other-tool/debrief"
+echo "ok - --uninstall removes managed CLI symlink & staged runtime while preserving user data and unrelated binaries"
+
+echo "PASS test-installer: 14 checks green"
