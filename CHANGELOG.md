@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
 ### Added
 - **Failure Evidence Capture & SKILL.md Frontmatter/Hook Inventory (`scripts/lib/debrief_evidence.py`, `META_SCHEMA_VERSION` 12 → 13)**:
   - Captures redacted per-session failure signatures (`tool`, `category`, normalized `command`, sanitized `reason`, `count`, `recovered`, `models`) across all 7 extractors (excluding `Hook Blocked` and `User Rejected` noise and redacting secrets, tokens, URL credentials, headers, and home paths) and rolls them up into `aggregate.failure_evidence` (`top`, `by_shape_model`, `by_skill`).
@@ -200,7 +202,8 @@ Copy this block under a new `## [X.Y.Z] - YYYY-MM-DD` heading when cutting a rel
 - **New or resolved upstream limitations:** <document any newly added, changed, or resolved upstream limitations and operational caveats.>
 ```
 
-[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/linuxdynasty/debrief/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/linuxdynasty/debrief/compare/v0.1.12...v0.2.0
 [0.1.12]: https://github.com/linuxdynasty/debrief/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/linuxdynasty/debrief/compare/v0.1.10...v0.1.11
