@@ -125,7 +125,7 @@ m_poly = re.search(r'<polygon points="([^"]+)" class="series-current-area"', svg
 assert m_poly, svg_html
 pts = m_poly.group(1).split()
 assert len(pts) == 5, f"expected 5 vertices (omitting None cache axis), got {len(pts)}: {pts}"
-assert "plot-grid-missing" in svg_html and ">n/a</text>" in svg_html, "missing axis indicator absent"
+assert "plot-grid-missing" in svg_html and 'class="plot-muted plot-na"' in svg_html and ">n/a</text>" in svg_html, "missing axis indicator absent or missing dark-mode plot-muted class"
 assert "Eval Benchmarks (separate from live radar)" in svg_html
 # Real 0.0 alignment axis has a dot at center; cache (None) has no dot at all.
 dots = re.findall(r'<circle[^>]+><title>([^<]+)</title></circle>', svg_html)
@@ -160,8 +160,27 @@ fi
 if python3 -B - "${LIB}" "${TMP}" <<'PY'; then
 import os, subprocess, sys
 sys.path.insert(0, sys.argv[1])
-from debrief_changepoints import compute_changepoint_impact, discover_changepoints
+from debrief_changepoints import (
+    _fisher_exact_two_sided,
+    _prop_z_significant,
+    _welch_significant,
+    compute_changepoint_impact,
+    discover_changepoints,
+)
 from debrief_insights import build_skill_recommendations
+from debrief_summary import format_terminal_summary
+
+# Direct statistical unit checks: Fisher's exact for sparse tables + Welch zero-diff guard.
+assert abs(_fisher_exact_two_sided(3, 5, 0, 5) - (1.0 / 6.0)) < 1e-9
+assert _prop_z_significant(3, 5, 0, 5) == 0, "3/5 vs 0/5 (Fisher p=0.167) must NOT be significant"
+assert abs(_fisher_exact_two_sided(5, 5, 0, 5) - (2.0 / 252.0)) < 1e-9
+assert _prop_z_significant(5, 5, 0, 5) == 1, "5/5 vs 0/5 (Fisher p=0.0079) must be significant improvement (+1)"
+assert _prop_z_significant(0, 5, 5, 5) == -1, "0/5 vs 5/5 (Fisher p=0.0079) must be significant regression (-1)"
+assert _prop_z_significant(30, 40, 10, 40) == 1, "large-sample z-test improvement"
+assert _prop_z_significant(21, 40, 20, 40) == 0, "large-sample z-test non-significant"
+# Imbalanced large table with expected cell < 5 uses exact int division without float overflow.
+assert _prop_z_significant(3, 30, 997, 10000, min_delta_pct=0.0) == 0
+assert _welch_significant([1.0] * 5, [1.0] * 5, 0.0) == 0, "zero-diff constant arrays must return 0"
 
 repo = os.path.join(sys.argv[2], "cp-repo")
 os.makedirs(os.path.join(repo, "skills", "ref-skill", "references"))
@@ -226,6 +245,8 @@ cp_fake = {"skills": {
     "short-pre": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "bbb2222", "source": "git"},
     "noisy-err": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "ccc3333", "source": "git"},
     "noisy-forced": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "ddd4444", "source": "git"},
+    "sparse-ns-forced": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "ddd4445", "source": "git"},
+    "sparse-sig-forced": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "eee5554", "source": "git"},
     "sig-forced": {"edited_epoch": float(t1), "edited_at": "2025-10-15T00:00:00+00:00", "edited_sha": "eee5555", "source": "git"},
 }, "hooks": None}
 
@@ -248,7 +269,12 @@ import datetime
 def iso(ep):
     return datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc).isoformat(timespec="seconds")
 
-for sk, pre_n, pre_f, post_n, post_f in (("noisy-forced", 5, 3, 5, 2), ("sig-forced", 10, 9, 10, 1)):
+for sk, pre_n, pre_f, post_n, post_f in (
+    ("noisy-forced", 5, 3, 5, 2),
+    ("sparse-ns-forced", 5, 3, 5, 0),
+    ("sparse-sig-forced", 5, 5, 5, 0),
+    ("sig-forced", 10, 9, 10, 1),
+):
     for i in range(pre_n):
         ep = t1 - 5000 + i * 10
         sid = f"{sk}-pre-{i}"
@@ -269,8 +295,12 @@ assert imp_stat["skills"]["short-post"]["verdict"] == "awaiting_data", imp_stat[
 assert imp_stat["skills"]["short-pre"]["verdict"] == "insufficient_baseline", imp_stat["skills"]["short-pre"]
 assert imp_stat["skills"]["noisy-err"]["verdict"] == "unchanged", imp_stat["skills"]["noisy-err"]
 assert imp_stat["skills"]["noisy-forced"]["verdict"] == "unchanged", imp_stat["skills"]["noisy-forced"]
+assert imp_stat["skills"]["sparse-ns-forced"]["verdict"] == "unchanged", imp_stat["skills"]["sparse-ns-forced"]
+assert imp_stat["skills"]["sparse-sig-forced"]["verdict"] == "improved", imp_stat["skills"]["sparse-sig-forced"]
 assert imp_stat["skills"]["sig-forced"]["verdict"] == "improved", imp_stat["skills"]["sig-forced"]
 assert imp_stat["summary"]["insufficient_baseline"] == 1, imp_stat["summary"]
+term_sum = format_terminal_summary({"meta": {"total_sessions": 10}, "changepoints": imp_stat})
+assert "1 insufficient baseline" in term_sum, term_sum
 
 # awaiting_data suppresses stale operational nags, but MUST still emit MODIFY for failing blind A/B evals & open papercuts!
 skill_rows = [
@@ -373,6 +403,16 @@ for r in snap_legacy["recommendations"]:
 diff_leg = diff_snapshots(snap_legacy, snap2, skills_dirs=[skills_dir])
 leg_acct = {r["target"]: r for r in diff_leg["accountability"]}
 assert leg_acct["redir-skill"]["status"] == "not_done", leg_acct["redir-skill"]
+
+# Legacy redirect_interjections with baseline=None must stay None (never fabricated as 0.0).
+snap_leg_none = build_snapshot(agg1, skills_dirs=[skills_dir], snapshot_id="s-legacy-none")
+for r in snap_leg_none["recommendations"]:
+    if r["target"] == "redir-skill":
+        r["target_metric"] = {"name": "redirect_interjections", "baseline": None, "direction": "min", "skill": "redir-skill"}
+diff_leg_none = diff_snapshots(snap_leg_none, snap2, skills_dirs=[skills_dir])
+leg_none_acct = {r["target"]: r for r in diff_leg_none["accountability"]}
+assert leg_none_acct["redir-skill"]["metric"]["prev"] is None, leg_none_acct["redir-skill"]
+assert leg_none_acct["redir-skill"]["metric"]["curr"] is None, leg_none_acct["redir-skill"]
 
 # Repo CREATE attribution: skill-bearing friction must NEVER be blamed on skill-free sessions!
 metas_repo = {}

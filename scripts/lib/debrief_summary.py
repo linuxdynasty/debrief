@@ -163,6 +163,7 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
                 f"  Skills   : {edited_n} edited in window "
                 f"({safe_int(cp_sum.get('improved'), 0)} improved, "
                 f"{safe_int(cp_sum.get('awaiting_data'), 0)} awaiting data, "
+                f"{safe_int(cp_sum.get('insufficient_baseline'), 0)} insufficient baseline, "
                 f"{safe_int(cp_sum.get('unchanged'), 0)} unchanged, "
                 f"{safe_int(cp_sum.get('regressed'), 0)} regressed)"
             )

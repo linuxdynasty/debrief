@@ -331,7 +331,7 @@ def render_radar_card(agg):
             mx, my = _xy(cx, cy, max_r * 0.55, i, n)
             svg.append(
                 f'<text x="{mx:.1f}" y="{my:.1f}" text-anchor="middle" dy="0.35em" '
-                f'class="plot-na" font-size="11" opacity="0.7">n/a</text>'
+                f'class="plot-muted plot-na" font-size="11" opacity="0.7">n/a</text>'
             )
         else:
             svg.append(f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" class="plot-grid" stroke-width="1"/>')

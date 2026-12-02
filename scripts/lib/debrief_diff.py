@@ -390,7 +390,7 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
             # Upgrade legacy raw-count snapshots to per-session redirect rate so fewer sessions never falsely verify.
             p_loads = safe_int((prev_sm or {}).get("mined_loads"), 0)
             c_loads = safe_int((curr_sm or {}).get("mined_loads"), 0)
-            if p_loads > 0 and c_loads > 0:
+            if base_v is not None and p_loads > 0 and c_loads > 0:
                 mname = "redirect_rate_per_session"
                 base_v = round(safe_float(base_v, 0.0) / float(p_loads), 4)
                 curr_v = (curr_sm or {}).get("redirect_rate_per_session")

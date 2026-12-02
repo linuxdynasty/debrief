@@ -48,7 +48,7 @@ def _welch_significant(pre_vals, post_vals, min_delta):
     m1 = sum(pre_vals) / float(n1)
     m2 = sum(post_vals) / float(n2)
     diff = m1 - m2  # positive = lower in post (improved)
-    if abs(diff) < min_delta:
+    if diff == 0.0 or abs(diff) < min_delta:
         return 0
     v1 = sum((x - m1) ** 2 for x in pre_vals) / float(n1 - 1)
     v2 = sum((y - m2) ** 2 for y in post_vals) / float(n2 - 1)
@@ -65,17 +65,48 @@ def _welch_significant(pre_vals, post_vals, min_delta):
     return 0
 
 
+def _fisher_exact_two_sided(k1, n1, k2, n2):
+    """Two-sided Fisher's exact p-value for a 2x2 table using math.comb."""
+    total = n1 + n2
+    col_hits = k1 + k2
+    denom = math.comb(total, col_hits)
+    if denom == 0:
+        return 1.0
+    p_obs = (math.comb(n1, k1) * math.comb(n2, k2)) / denom
+    lo = max(0, col_hits - n2)
+    hi = min(n1, col_hits)
+    eps = 1e-12
+    p_val = 0.0
+    for x in range(lo, hi + 1):
+        px = (math.comb(n1, x) * math.comb(n2, col_hits - x)) / denom
+        if px <= p_obs + eps:
+            p_val += px
+    return min(1.0, p_val)
+
+
 def _prop_z_significant(pre_hits, pre_n, post_hits, post_n, min_delta_pct=10.0):
-    """Two-proportion z-test (alpha=0.05) + practical delta for forced_pct."""
-    if pre_n < MIN_CHANGEPOINT_LOADS or post_n < MIN_CHANGEPOINT_LOADS:
+    """Exact Fisher (sparse/small samples) or two-proportion z-test (alpha=0.05) + practical delta."""
+    n1, n2 = int(pre_n), int(post_n)
+    k1, k2 = int(pre_hits), int(post_hits)
+    if n1 < MIN_CHANGEPOINT_LOADS or n2 < MIN_CHANGEPOINT_LOADS:
         return 0
-    p1 = float(pre_hits) / float(pre_n)
-    p2 = float(post_hits) / float(post_n)
+    if k1 < 0 or k1 > n1 or k2 < 0 or k2 > n2:
+        return 0
+    p1 = float(k1) / float(n1)
+    p2 = float(k2) / float(n2)
     diff_pct = (p1 - p2) * 100.0  # positive = forced_pct dropped (improved)
-    if abs(diff_pct) < min_delta_pct:
+    if diff_pct == 0.0 or abs(diff_pct) < min_delta_pct:
         return 0
-    p_pool = float(pre_hits + post_hits) / float(pre_n + post_n)
-    se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / float(pre_n) + 1.0 / float(post_n))))
+    total = n1 + n2
+    col_hits = k1 + k2
+    col_miss = total - col_hits
+    min_expected = min(n1 * col_hits, n1 * col_miss, n2 * col_hits, n2 * col_miss) / float(total)
+    if min(n1, n2) < 30 or min_expected < 5.0:
+        if _fisher_exact_two_sided(k1, n1, k2, n2) < 0.05:
+            return 1 if diff_pct > 0 else -1
+        return 0
+    p_pool = float(col_hits) / float(total)
+    se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / float(n1) + 1.0 / float(n2))))
     if se == 0.0:
         return 0
     if abs(p1 - p2) / se >= 1.96:

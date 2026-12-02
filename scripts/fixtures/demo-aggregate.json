@@ -51,7 +51,7 @@
         },
         "pre": {
           "errors_per_session": 1.25,
-          "loads": 4,
+          "loads": 8,
           "redirects_per_session": 0.5
         },
         "source": "git",
@@ -62,12 +62,12 @@
         "edited_sha": "3c2b1a0",
         "post": {
           "errors_per_session": 2.0,
-          "loads": 4,
-          "redirects_per_session": 0.75
+          "loads": 5,
+          "redirects_per_session": 0.8
         },
         "pre": {
           "errors_per_session": 1.0,
-          "loads": 3,
+          "loads": 6,
           "redirects_per_session": 0.33
         },
         "source": "git",
@@ -77,6 +77,7 @@
     "summary": {
       "awaiting_data": 0,
       "improved": 1,
+      "insufficient_baseline": 0,
       "regressed": 1,
       "skills_edited_in_window": 2,
       "unchanged": 0
@@ -316,54 +317,94 @@
     },
     "prev_snapshot_id": "2026-01-29-demo",
     "radar_diff": {
-      "area_curr": 0.44,
-      "area_delta_pct": 7.3,
-      "area_prev": 0.41,
+      "area_curr": 0.7648,
+      "area_delta_pct": 5.2,
+      "area_prev": 0.7273,
       "axes": {
         "alignment": {
-          "curr": 0.82,
-          "delta": 0.06,
+          "curr": 0.8158,
+          "curr_raw": "0.23 redirects/session (14 / 62)",
+          "delta": 0.0558,
           "direction": "improved",
-          "prev": 0.76
+          "label": "Goal Alignment",
+          "prev": 0.76,
+          "prev_raw": "0.31 redirects/session (18 / 58)"
         },
         "cache": {
-          "curr": 0.73,
-          "delta": 0.04,
+          "curr": 0.7412,
+          "curr_raw": "74.1% cache hit",
+          "delta": 0.0472,
           "direction": "improved",
-          "prev": 0.69
+          "label": "Cache Efficiency",
+          "prev": 0.694,
+          "prev_raw": "69.4% cache hit"
         },
         "efficiency": {
-          "curr": 0.71,
-          "delta": 0.0,
+          "curr": 0.9996,
+          "curr_raw": "0.00M overhead/load (102 loads across 18 skills)",
+          "delta": 0.0001,
           "direction": "flat",
-          "prev": 0.71
+          "label": "Token Efficiency",
+          "prev": 0.9995,
+          "prev_raw": "0.00M overhead/load (96 loads across 18 skills)"
         },
         "quality": {
-          "curr": 0.58,
-          "delta": 0.04,
+          "curr": 0.749,
+          "curr_raw": "74.9% goal completion (51 reviewed)",
+          "delta": 0.049,
           "direction": "improved",
-          "prev": 0.54
+          "label": "Outcome Quality",
+          "prev": 0.7,
+          "prev_raw": "70.0% goal completion (46 reviewed)"
         },
         "reliability": {
-          "curr": 0.62,
-          "delta": 0.07,
+          "curr": 0.4806,
+          "curr_raw": "2.16 errors/session (134 / 62)",
+          "delta": 0.0606,
           "direction": "improved",
-          "prev": 0.55
+          "label": "Reliability",
+          "prev": 0.42,
+          "prev_raw": "2.76 errors/session (160 / 58)"
         },
         "trigger": {
-          "curr": 0.64,
-          "delta": 0.0,
+          "curr": 0.8024,
+          "curr_raw": "80.2% unnudged (86 loads across 18 skills)",
+          "delta": 0.0124,
           "direction": "flat",
-          "prev": 0.64
+          "label": "Trigger Precision",
+          "prev": 0.79,
+          "prev_raw": "79.0% unnudged (78 loads across 18 skills)"
+        }
+      },
+      "eval_axes": {
+        "eval_win_rate": {
+          "curr": 0.5824,
+          "curr_raw": "58.2% eval win rate (17 skills)",
+          "delta": 0.0424,
+          "label": "Eval Win Rate",
+          "prev": 0.54,
+          "prev_raw": "54.0% eval win rate (17 skills)"
+        },
+        "trigger_f1": {
+          "curr": 0.76,
+          "curr_raw": "F1 0.760 (9 skill-deciders)",
+          "delta": 0.02,
+          "label": "Trigger F1",
+          "prev": 0.74,
+          "prev_raw": "F1 0.740 (9 skill-deciders)"
         }
       },
       "improved_axes": [
-        "Quality",
+        "Outcome Quality",
         "Reliability",
-        "Alignment",
-        "Cache"
+        "Goal Alignment",
+        "Cache Efficiency"
       ],
-      "regressed_axes": []
+      "mean_score_curr": 0.7648,
+      "mean_score_prev": 0.7273,
+      "regressed_axes": [],
+      "score_delta_pct": 5.2,
+      "shared_axes_count": 6
     },
     "scope_warnings": []
   },
