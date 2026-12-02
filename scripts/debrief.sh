@@ -12,7 +12,7 @@
 #               multi-agent parallelism, optional --repo git rollups, and --compare-prev.
 #   diff        Compare two report snapshots (or a prior snapshot vs current aggregate)
 #               to verify recommendation accountability and radar trajectory deltas.
-#   render      Render offline interactive HTML from aggregate + synthesis JSON
+#   render      Render offline interactive HTML from aggregate JSON (+ optional synthesis JSON)
 #               into $XDG_DATA_HOME/debrief/debrief-reports/.
 set -euo pipefail
 
@@ -33,8 +33,8 @@ Examples:
   bash scripts/debrief.sh aggregate --days 30 --repo /path/to/repo --compare-prev --out agg.json
   bash scripts/debrief.sh sample-routing --days 30 --tier fast,standard --limit 10 --out sample.json
   bash scripts/debrief.sh diff --prev snap-a.json --curr agg-b.json --repo /path/to/repo
-  bash scripts/debrief.sh render --aggregate agg.json --synthesis syn.json
-  bash scripts/debrief.sh summary --aggregate agg.json --synthesis syn.json
+  bash scripts/debrief.sh render --aggregate agg.json [--synthesis syn.json]
+  bash scripts/debrief.sh summary --aggregate agg.json [--synthesis syn.json]
 EOF
 }
 

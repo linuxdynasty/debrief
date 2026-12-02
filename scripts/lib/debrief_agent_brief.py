@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Structured, content-free workflow-optimization brief for downstream agents and humans."""
+from debrief_briefing import resolve_briefing
 from debrief_common import safe_float, safe_int
 from debrief_format import extract_cache_pct, html_escape as _e
 from debrief_hook_report import hook_explanations
@@ -7,8 +8,14 @@ from debrief_hook_report import hook_explanations
 
 def _clean_text(val):
     if isinstance(val, list):
-        return " ".join(str(x).strip() for x in val if str(x).strip())
-    return str(val or "").strip()
+        return " ".join(
+            str(x).strip()
+            for x in val
+            if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+        )
+    if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+        return str(val).strip()
+    return ""
 
 
 def build_agent_brief(agg, syn=None):
@@ -24,8 +31,8 @@ def build_agent_brief(agg, syn=None):
     radar = (agg.get("radar_profile") or {}).get("axes") or {}
     rdiff = (diff.get("radar_diff") or {}).get("axes") or {}
 
-    total_sessions = safe_int(meta.get("total_sessions"), 0)
-    top_sessions = safe_int(meta.get("top_level_sessions"), total_sessions)
+    total_sessions = max(0, safe_int(meta.get("total_sessions"), 0))
+    top_sessions = max(0, safe_int(meta.get("top_level_sessions"), total_sessions))
     total_errors = sum(safe_int(v.get("errors"), 0) for v in by_h.values() if isinstance(v, dict))
     total_tools = sum(safe_int(v.get("tool_calls"), 0) for v in by_h.values() if isinstance(v, dict))
     total_prompts = sum(safe_int(v.get("prompts"), 0) for v in by_h.values() if isinstance(v, dict))
@@ -75,10 +82,8 @@ def build_agent_brief(agg, syn=None):
                 "Revert or fix the regressed skill version and re-run replay evals.",
             )
 
-    hooks_rows = hh.get("hooks") or []
+    hooks_rows = [h for h in hh.get("hooks") if isinstance(h, dict)] if isinstance(hh.get("hooks"), list) else []
     for h in hooks_rows:
-        if not isinstance(h, dict):
-            continue
         if h.get("failing"):
             _add_action(
                 "P0",
@@ -100,7 +105,11 @@ def build_agent_brief(agg, syn=None):
             )
 
     # P1: Guard-cause upstream fixes (top 3 busiest guards) + slow/looping hooks.
-    explained = hook_explanations(hh)
+    explained = (
+        hook_explanations(hh)
+        if isinstance(hh.get("explanations"), list)
+        else hook_explanations(hh, rows=hooks_rows)
+    )
     for ex in explained[:3]:
         sugs = [str(s).strip() for s in (ex.get("suggestions") or []) if str(s).strip()]
         if sugs:
@@ -114,7 +123,7 @@ def build_agent_brief(agg, syn=None):
 
     # P1: Model routing safety checks (fast-tier unchecked irreversible side effects).
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
-    mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
+    mr_recs = [r for r in mr.get("recommendations") if isinstance(r, dict)] if isinstance(mr.get("recommendations"), list) else []
     for rec in mr_recs:
         act = str(rec.get("action") or "").strip().lower()
         if act == "add_check":
@@ -142,8 +151,8 @@ def build_agent_brief(agg, syn=None):
                 )
 
     # P2: Coaching playbook agent-side fixes + top skill recommendations.
-    pb = agg.get("coaching_playbook") or {}
-    for card in (pb.get("for_agents") or [])[:4]:
+    pb = agg.get("coaching_playbook") if isinstance(agg.get("coaching_playbook"), dict) else {}
+    for card in (pb.get("for_agents") if isinstance(pb.get("for_agents"), list) else [])[:4]:
         if isinstance(card, dict):
             _add_action(
                 "P2",
@@ -164,7 +173,7 @@ def build_agent_brief(agg, syn=None):
                 rec.get("suggestion") or "",
             )
 
-    for rec in (agg.get("skill_recommendations") or [])[:6]:
+    for rec in (agg.get("skill_recommendations") if isinstance(agg.get("skill_recommendations"), list) else [])[:6]:
         if isinstance(rec, dict):
             _add_action(
                 "P2",
@@ -174,7 +183,8 @@ def build_agent_brief(agg, syn=None):
                 rec.get("suggestion") or "",
             )
 
-    aag_raw = syn.get("at_a_glance") if isinstance(syn.get("at_a_glance"), dict) else {}
+    briefing = resolve_briefing(agg, syn)
+    aag_raw = briefing.get("at_a_glance") if isinstance(briefing.get("at_a_glance"), dict) else {}
     aag = {k: _clean_text(aag_raw.get(k)) for k in ("working", "hindering", "quick_wins", "ambitious") if _clean_text(aag_raw.get(k))}
 
     friction_rems = []
@@ -187,9 +197,12 @@ def build_agent_brief(agg, syn=None):
             })
 
     hook_brief = None
-    if hh.get("summary") or hooks_rows:
+    hh_sum = hh.get("summary") if isinstance(hh.get("summary"), list) else []
+    hh_comp = hh.get("compaction") if isinstance(hh.get("compaction"), dict) else {}
+    comp_fail = hh_comp.get("failing_hooks") if isinstance(hh_comp.get("failing_hooks"), list) else []
+    if hh_sum or hooks_rows:
         hook_brief = {
-            "summary": list(hh.get("summary") or []),
+            "summary": list(hh_sum),
             "failing_now": [h["hook"] for h in hooks_rows if isinstance(h, dict) and h.get("failing")],
             "retry_loops": [
                 {"hook": h["hook"], "loops": safe_int(h.get("retry_loops"), 0), "blocks": safe_int(h.get("blocked"), 0)}
@@ -200,7 +213,11 @@ def build_agent_brief(agg, syn=None):
                 for h in sorted(hooks_rows, key=lambda r: -safe_int(r.get("timed_out"), 0))[:3]
                 if isinstance(h, dict) and safe_int(h.get("timed_out"), 0) > 0
             ],
-            "compaction_failing_hooks": list(((hh.get("compaction") or {}).get("failing_hooks")) or []),
+            "compaction_failing_hooks": [
+                str(x).strip()
+                for x in comp_fail
+                if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+            ],
         }
 
     review_brief = None
@@ -248,28 +265,33 @@ def build_agent_brief(agg, syn=None):
                 "silent_miss_rate_pct": safe_float(sh_aud.get("silent_miss_rate_pct"), 0.0),
             }
 
+    raw_harnesses = meta.get("harnesses") if isinstance(meta.get("harnesses"), list) and meta.get("harnesses") else sorted(by_h.keys())
     out = {
         "schema_version": 1,
         "window": {
             "from": meta.get("from"),
             "to": meta.get("to"),
-            "days_active": safe_int(meta.get("days_active"), 0),
+            "days_active": max(0, safe_int(meta.get("days_active"), 0)),
             "project": meta.get("project"),
-            "harnesses": list(meta.get("harnesses") or sorted(by_h.keys())),
+            "harnesses": [
+                str(x).strip()
+                for x in raw_harnesses
+                if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+            ],
         },
         "coverage": {
             "total_sessions": total_sessions,
             "top_level_sessions": top_sessions,
-            "facets_analyzed": safe_int(meta.get("facets_analyzed"), 0),
+            "facets_analyzed": max(0, safe_int(meta.get("facets_analyzed"), 0)),
             "prompts": total_prompts,
             "tool_calls": total_tools,
             "errors": total_errors,
             "errors_per_session": round(total_errors / float(total_sessions), 3) if total_sessions else 0.0,
             "cache_hit_pct": extract_cache_pct(agg, as_percent=True, decimals=1),
         },
-        "scope_warnings": list(diff.get("scope_warnings") or []),
+        "scope_warnings": list(diff.get("scope_warnings")) if isinstance(diff.get("scope_warnings"), list) else [],
         "radar": radar_out,
-        "key_insight": _clean_text(syn.get("key_insight")),
+        "key_insight": _clean_text(briefing.get("key_insight")),
         "at_a_glance": aag,
         "priority_actions": priority_actions[:12],
         "hook_health": hook_brief,
