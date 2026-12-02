@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """HTML renderer for the Model Routing Scorecard (task_shape x model) card."""
-import html
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_float, safe_int  # noqa: E402
+from debrief_format import fmt_pct as _fmt_pct, fmt_tokens as _fmt_tokens, html_escape as _e  # noqa: E402
 
 _SHAPE_LABELS = {
     "irreversible_side_effect": "Irreversible Side Effect",
@@ -30,27 +30,6 @@ _ACTION_BADGE = {
     "ESCALATE": "status-warn",
     "DOWNGRADE": "status-good",
 }
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
-
-
-def _fmt_tokens(val):
-    n = safe_float(val, 0.0)
-    if n >= 1_000_000_000:
-        return f"{n / 1_000_000_000:.1f}B"
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.1f}k"
-    return f"{int(round(n)):,}"
-
-
-def _fmt_pct(val):
-    if val is None:
-        return "—"
-    return f"{safe_float(val, 0.0):.1f}%"
 
 
 def _fmt_review_escapes(row):

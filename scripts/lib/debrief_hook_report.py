@@ -4,11 +4,17 @@
 Split from ``debrief_hook_health.py`` (classification and aggregation) to keep
 both modules under the 500-line limit.
 """
-import html
-
 from debrief_common import safe_int
+from debrief_format import html_escape as _e
 from debrief_hook_causes import POST_COMPACT_CALLS
-from debrief_hook_health import BROKEN_MIN, REASON_LABELS, RETRY_LOOP_MIN, SLOW_MIN
+from debrief_hook_health import (
+    BROKEN_MIN,
+    BROKEN_RATE_MIN_PCT,
+    REASON_LABELS,
+    RESOLVED_OK_MIN,
+    RETRY_LOOP_MIN,
+    SLOW_MIN,
+)
 
 
 def _names(rows, limit=3):
@@ -277,7 +283,7 @@ def render_hook_health_card(agg):
     hooks = hh.get("hooks") or []
     if not hooks:
         return ""
-    e = lambda v: html.escape(str(v), quote=True)  # noqa: E731
+    e = _e
     rows = []
     for r in hooks:
         lbl, fg = _VERDICT_STYLE.get(r.get("verdict"), (str(r.get("verdict") or "").upper(), "var(--ink)"))
@@ -334,12 +340,16 @@ def render_hook_health_card(agg):
         )
     more = safe_int(hh.get("hooks_total"), 0) - len(hooks)
     foot = f'<p class="chart-foot">Showing {len(hooks)} of {len(hooks) + more} hooks, worst first.</p>' if more > 0 else ""
+    rate_pct = f"{BROKEN_RATE_MIN_PCT:g}%"
     return (
         '<div class="chart-card" id="section-hook-health">'
         '<div class="chart-title">Hook Health</div>'
         '<div class="card-hint">'
         "A block is a guard doing its job and is not counted as an error. "
-        f"<strong>Broken</strong>: failed to run {BROKEN_MIN}+ times. "
+        f"<strong>Broken</strong>: failed to run {BROKEN_MIN}+ times at &ge;{rate_pct} failure rate "
+        f"(or {BROKEN_MIN}+ times when total runs are unobservable). "
+        f"<strong>Flaky</strong>: {BROKEN_MIN}+ failures below the {rate_pct} broken rate threshold. "
+        f"<strong>Resolved</strong>: historical pre-fix failures followed by {RESOLVED_OK_MIN}+ clean runs. "
         f"<strong>Friction</strong>: the same guard blocked {RETRY_LOOP_MIN}+ times in a row (a retry loop). "
         f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops."
         "</div>"

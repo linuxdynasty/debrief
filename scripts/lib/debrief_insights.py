@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Repository breakdown, interjection intent analysis, and Create/Modify/Remove skill actions."""
-import html
 import os
 import re
 from collections import Counter, defaultdict
 
 from debrief_common import VALID_HARNESSES, canon_skill, safe_float, safe_int
+from debrief_format import fmt_tokens as _fmt_tok, html_escape as _e
 
 INTERJECTION_LABELS = {
     "redirect_goal": "Redirecting / Re-following Goal",
@@ -47,21 +47,6 @@ _WT_SUFFIX_RE = re.compile(
     r"(?:--?(?:claude|muse|codex|agy|opencode|pi)(?:-worktrees-.*)?|--?worktrees-.*|-wt-[A-Za-z0-9._-]+)$",
     re.IGNORECASE,
 )
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
-
-
-def _fmt_tok(val):
-    num = safe_float(val, 0.0)
-    if num >= 1_000_000_000:
-        return f"{num / 1_000_000_000.0:.2f}B"
-    if num >= 1_000_000:
-        return f"{num / 1_000_000.0:.1f}M"
-    if num >= 1000:
-        return f"{num / 1000.0:.1f}k"
-    return str(int(round(num)))
 
 
 def normalize_repo_name(raw):

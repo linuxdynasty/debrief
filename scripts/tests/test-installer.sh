@@ -91,6 +91,8 @@ for p in expected_skills:
 
 # Staged runtime & ~/.local/bin/debrief exist.
 assert os.path.isfile(os.path.join(data, "debrief", "runtime", "scripts", "debrief.sh"))
+assert os.path.isfile(os.path.join(data, "debrief", "runtime", "scripts", "assets", "report.css"))
+assert os.path.isfile(os.path.join(data, "debrief", "runtime", "scripts", "assets", "report.js"))
 assert os.path.islink(os.path.join(home, ".local", "bin", "debrief"))
 
 # Claude hooks merged non-destructively and idempotently.
@@ -336,6 +338,10 @@ pack = extract_pack(json.load(open(sys.argv[1])))
 files = {entry["path"] for entry in pack["files"]}
 assert not any(path.endswith((".pyc", ".pyo")) or "__pycache__" in path for path in files), sorted(files)
 required = {
+    "scripts/assets/report.css",
+    "scripts/assets/report.js",
+    "scripts/lib/debrief_format.py",
+    "scripts/lib/debrief_html_assets.py",
     "scripts/lib/debrief_fonts.py",
     "scripts/lib/assets/fonts/archivo.woff2",
     "scripts/lib/assets/fonts/ibm-plex-mono.woff2",

@@ -21,6 +21,8 @@ jobs:
           shellcheck -S warning install.sh scripts/debrief.sh scripts/run-tests.sh \
             hooks/*.sh hooks/lib/*.sh hooks/agy/*.sh hooks/codex/*.sh hooks/cursor/*.sh hooks/muse/*.sh \
             scripts/tests/*.sh
+      - name: Check JS report asset syntax
+        run: node --check scripts/assets/report.js
       - name: Run full test suite
         run: npm test
       - name: Verify packed npm tarball contents and CLI smoke test
@@ -44,6 +46,10 @@ jobs:
             "bin/debrief.mjs"
             "lib/installer.mjs"
             "scripts/debrief.sh"
+            "scripts/assets/report.css"
+            "scripts/assets/report.js"
+            "scripts/lib/debrief_format.py"
+            "scripts/lib/debrief_html_assets.py"
             "scripts/lib/debrief_pipeline.py"
             "scripts/lib/debrief_meta_index.py"
             "scripts/lib/debrief_render.py"

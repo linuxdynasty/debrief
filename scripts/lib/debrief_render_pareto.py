@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
 """Offline inline-SVG plots and HTML card renderer for /debrief Pareto & observational scatter."""
-import html
 import math
 
 from debrief_common import safe_float
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
+from debrief_format import html_escape as _e
 
 
 def _fmt_ov_tick(val):

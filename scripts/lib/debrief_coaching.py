@@ -1,26 +1,11 @@
 #!/usr/bin/env python3
 """Humanized two-sided coaching playbook, session health outliers, and model/cache telemetry."""
-import html
 from collections import Counter
 
 from debrief_common import safe_float, safe_int
+from debrief_format import fmt_tokens as _fmt_tok, html_escape as _e
 from debrief_hook_report import hook_coaching_cards
 from debrief_insights import _SYNTHETIC_REPOS, normalize_repo_name
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
-
-
-def _fmt_tok(val):
-    num = safe_float(val, 0.0)
-    if num >= 1_000_000_000:
-        return f"{num / 1_000_000_000.0:.2f}B"
-    if num >= 1_000_000:
-        return f"{num / 1_000_000.0:.1f}M"
-    if num >= 1000:
-        return f"{num / 1000.0:.1f}k"
-    return str(int(round(num)))
 
 
 def _fmt_dur(minutes):

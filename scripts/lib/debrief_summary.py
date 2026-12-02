@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
 from debrief_common import read_json, safe_float, safe_int
+from debrief_format import extract_cache_pct as _extract_cache_pct, fmt_pct
 
 AXIS_SPEC = (
     ("quality", "Outcome Quality"),
@@ -39,9 +40,7 @@ def _axis_score(entry):
 
 
 def _fmt_pct(val):
-    if val is None:
-        return "n/a"
-    return f"{round(safe_float(val, 0.0) * 100):3d}%"
+    return fmt_pct(val, decimals=0, scale_ratio=True, none_str="n/a", width=3)
 
 
 def _fmt_delta_pct(entry):
@@ -56,30 +55,6 @@ def _fmt_delta_pct(entry):
     pts = round(safe_float(val, 0.0) * 100)
     sign = "+" if pts > 0 else ""
     return f" ({sign}{pts}pp)"
-
-
-def _extract_cache_pct(agg):
-    sh = agg.get("session_health") or {}
-    cbh = sh.get("cache_by_harness") or {}
-    c_hits, c_tot = 0.0, 0.0
-    if isinstance(cbh, dict):
-        for row in cbh.values():
-            if not isinstance(row, dict):
-                continue
-            tin = safe_float(row.get("tokens_in"), 0.0)
-            hpct = row.get("cache_hit_pct")
-            if tin > 0 and hpct is not None:
-                c_hits += tin * (safe_float(hpct, 0.0) / 100.0)
-                c_tot += tin
-    if c_tot <= 0:
-        totals = (agg.get("skill_costs") or {}).get("totals") or {}
-        tin = safe_float(totals.get("tokens_in"), 0.0)
-        cr = safe_float(totals.get("tokens_cache_read"), 0.0)
-        if tin > 0 and cr > 0:
-            c_hits, c_tot = min(cr, tin), tin
-    if c_tot <= 0:
-        return None
-    return min(1.0, max(0.0, c_hits / c_tot))
 
 
 def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, snapshot_path=None):

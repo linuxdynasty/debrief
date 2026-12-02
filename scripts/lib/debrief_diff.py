@@ -2,13 +2,13 @@
 """Report snapshots, report-to-report diffs, and recommendation accountability verification."""
 import datetime
 import hashlib
-import html
 import json
 import os
 import subprocess
 import sys
 
 from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int
+from debrief_format import extract_cache_pct
 from debrief_radar import compare_radar_profiles, compute_radar_profile
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -130,19 +130,7 @@ def _extract_kpis(agg):
     redirs = safe_int((charts.get("interjection_reasons") or {}).get("redirect_goal"), 0)
     totals = (agg.get("skill_costs") or {}).get("totals") or {}
     tot_tokens = safe_int(totals.get("tokens_in"), 0) + safe_int(totals.get("tokens_out"), 0)
-    c_hits = c_tot = 0.0
-    for hv in (health.get("cache_by_harness") or {}).values():
-        if isinstance(hv, dict):
-            tin = safe_float(hv.get("tokens_in"), 0.0)
-            hpct = hv.get("cache_hit_pct")
-            if tin > 0 and hpct is not None:
-                c_hits += tin * (safe_float(hpct, 0.0) / 100.0)
-                c_tot += tin
-    if c_tot <= 0:
-        cr = safe_float(totals.get("tokens_cache_read"), 0.0)
-        tin = safe_float(totals.get("tokens_in"), 0.0)
-        if tin > 0 and cr > 0:
-            c_hits, c_tot = min(cr, tin), tin
+    cache_hit_pct = extract_cache_pct(agg, as_percent=True, decimals=2)
     eval_wrs = [safe_float(r.get("eval_win_rate"), -1.0) for r in skills if r.get("eval_win_rate") is not None]
     eval_wrs = [w for w in eval_wrs if 0.0 <= w <= 1.0]
     f1s = [safe_float(r.get("trigger_f1"), -1.0) for r in skills if r.get("trigger_f1") is not None]
@@ -164,7 +152,7 @@ def _extract_kpis(agg):
         "redirect_per_session": round(redirs / top_sess, 4) if top_sess > 0 else None,
         "median_gap_s": charts.get("median_response_gap_s"),
         "total_tokens": tot_tokens,
-        "cache_hit_pct": round((c_hits / c_tot) * 100.0, 2) if c_tot > 0 else None,
+        "cache_hit_pct": cache_hit_pct,
         "eval_mean_win_rate": round(sum(eval_wrs) / len(eval_wrs), 4) if eval_wrs else None,
         "trigger_mean_f1": round(sum(f1s) / len(f1s), 4) if f1s else None,
         "review_escape_rate_pct": rev.get("escape_rate_pct"),
