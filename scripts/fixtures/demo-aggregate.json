@@ -991,9 +991,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 67.6,
         "task_shape": "lookup_read_only",
+        "tier_source": "heuristic",
         "tokens": 336000,
         "tool_calls": 76,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 203875,
@@ -1027,9 +1029,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 67.6,
         "task_shape": "multi_file_impl",
+        "tier_source": "heuristic",
         "tokens": 1631000,
         "tool_calls": 211,
-        "tool_errors": 8
+        "tool_errors": 8,
+        "top_failures": []
       },
       {
         "avg_tokens": 321286,
@@ -1063,9 +1067,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 64.6,
         "task_shape": "multi_file_impl",
+        "tier_source": "heuristic",
         "tokens": 2249000,
         "tool_calls": 270,
-        "tool_errors": 14
+        "tool_errors": 14,
+        "top_failures": []
       },
       {
         "avg_tokens": 283000,
@@ -1099,9 +1105,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 56.6,
         "task_shape": "debugging",
+        "tier_source": "heuristic",
         "tokens": 1415000,
         "tool_calls": 170,
-        "tool_errors": 10
+        "tool_errors": 10,
+        "top_failures": []
       },
       {
         "avg_tokens": 82000,
@@ -1135,9 +1143,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 56.6,
         "task_shape": "lookup_read_only",
+        "tier_source": "heuristic",
         "tokens": 410000,
         "tool_calls": 45,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 176000,
@@ -1171,9 +1181,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 56.6,
         "task_shape": "planning_or_review",
+        "tier_source": "heuristic",
         "tokens": 880000,
         "tool_calls": 95,
-        "tool_errors": 5
+        "tool_errors": 5,
+        "top_failures": []
       },
       {
         "avg_tokens": 100000,
@@ -1207,9 +1219,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 56.6,
         "task_shape": "small_edit_or_format",
+        "tier_source": "heuristic",
         "tokens": 500000,
         "tool_calls": 55,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 33000,
@@ -1243,9 +1257,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 51.0,
         "task_shape": "conversation_only",
+        "tier_source": "heuristic",
         "tokens": 132000,
         "tool_calls": 8,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 135500,
@@ -1280,9 +1296,11 @@
         "success_rate_ci_high": 49.0,
         "success_rate_ci_low": 0.0,
         "task_shape": "debugging",
+        "tier_source": "heuristic",
         "tokens": 542000,
         "tool_calls": 60,
-        "tool_errors": 18
+        "tool_errors": 18,
+        "top_failures": []
       },
       {
         "avg_tokens": 41000,
@@ -1316,9 +1334,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 51.0,
         "task_shape": "lookup_read_only",
+        "tier_source": "heuristic",
         "tokens": 164000,
         "tool_calls": 28,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 220000,
@@ -1352,9 +1372,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 51.0,
         "task_shape": "multi_file_impl",
+        "tier_source": "heuristic",
         "tokens": 880000,
         "tool_calls": 108,
-        "tool_errors": 8
+        "tool_errors": 8,
+        "top_failures": []
       },
       {
         "avg_tokens": 152500,
@@ -1388,9 +1410,11 @@
         "success_rate_ci_high": 49.0,
         "success_rate_ci_low": 0.0,
         "task_shape": "multi_file_impl",
+        "tier_source": "heuristic",
         "tokens": 610000,
         "tool_calls": 68,
-        "tool_errors": 18
+        "tool_errors": 18,
+        "top_failures": []
       },
       {
         "avg_tokens": 334000,
@@ -1424,9 +1448,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 43.8,
         "task_shape": "debugging",
+        "tier_source": "heuristic",
         "tokens": 1002000,
         "tool_calls": 108,
-        "tool_errors": 6
+        "tool_errors": 6,
+        "top_failures": []
       },
       {
         "avg_tokens": 96000,
@@ -1460,9 +1486,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 43.8,
         "task_shape": "planning_or_review",
+        "tier_source": "heuristic",
         "tokens": 288000,
         "tool_calls": 42,
-        "tool_errors": 0
+        "tool_errors": 0,
+        "top_failures": []
       },
       {
         "avg_tokens": 62000,
@@ -1496,9 +1524,11 @@
         "success_rate_ci_high": 100.0,
         "success_rate_ci_low": 34.2,
         "task_shape": "multi_file_impl",
+        "tier_source": "heuristic",
         "tokens": 124000,
         "tool_calls": 28,
-        "tool_errors": 2
+        "tool_errors": 2,
+        "top_failures": []
       }
     ],
     "escalations": {
@@ -1577,23 +1607,48 @@
         "action_counts": {
           "git push": 2
         },
+        "evidence_packet": {
+          "check_failures": 0,
+          "check_runs": 0,
+          "review_escapes": 0,
+          "sample_sessions": [
+            "demo-route-001",
+            "demo-route-002"
+          ],
+          "tier_source": "heuristic",
+          "top_failures": []
+        },
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
         "priority": "P1",
-        "reason": "2 fast-tier atlas-mini session(s) in muse ran remote/non-temp irreversible side effects (git push \u00d72; sessions: demo-route-001, demo-route-002) without stronger-tier verification.",
+        "reason": "2 atlas-mini session(s) in muse ran remote/non-temp irreversible side effects (git push \u00d72; sessions: demo-route-001, demo-route-002) with no verification checks recorded and no stronger-tier gate.",
         "sample_sessions": [
           "demo-route-001",
           "demo-route-002"
         ],
         "sessions": 2,
         "suggested_tier": "standard_or_frontier_check",
-        "suggestion": "Add a stronger-tier check (e.g. atlas-pro) or pre-action gate within muse before atlas-mini executes git push.",
+        "suggestion": "Add a pre-action check, verification command, or hook gate within muse before atlas-mini executes git push.",
         "target": "muse:atlas-mini (irreversible_side_effect)",
-        "task_shape": "irreversible_side_effect"
+        "task_shape": "irreversible_side_effect",
+        "tier_source": "heuristic"
       },
       {
         "action": "ESCALATE",
+        "evidence_packet": {
+          "check_failures": 0,
+          "check_retry_loops": 0,
+          "check_runs": 0,
+          "higher_tier_available": true,
+          "non_path_error_rate_pct": 30.0,
+          "review_escapes": 2,
+          "sample_sessions": [
+            "demo-route-0"
+          ],
+          "tier_source": "heuristic",
+          "top_failures": []
+        },
         "harness": "agy",
         "model": "quarry-flash",
         "model_tier": "fast",
@@ -1607,19 +1662,19 @@
       },
       {
         "action": "ESCALATE",
-        "harness": "agy",
-        "model": "quarry-balanced",
-        "model_tier": "standard",
-        "priority": "P2",
-        "reason": "4 standard-tier quarry-balanced sessions in agy on multi_file_impl: 2.0 non-path errors/sess (7% error rate).",
-        "sessions": 4,
-        "suggested_tier": "frontier",
-        "suggestion": "Route multi_file_impl tasks in agy up to frontier tier (e.g. quarry-ultra) instead of quarry-balanced.",
-        "target": "agy:quarry-balanced (multi_file_impl)",
-        "task_shape": "multi_file_impl"
-      },
-      {
-        "action": "ESCALATE",
+        "evidence_packet": {
+          "check_failures": 0,
+          "check_retry_loops": 0,
+          "check_runs": 0,
+          "higher_tier_available": true,
+          "non_path_error_rate_pct": 26.5,
+          "review_escapes": 1,
+          "sample_sessions": [
+            "demo-route-0"
+          ],
+          "tier_source": "heuristic",
+          "top_failures": []
+        },
         "harness": "claude",
         "model": "signal-haiku",
         "model_tier": "fast",
@@ -1637,7 +1692,7 @@
         "model": "signal-opus",
         "model_tier": "frontier",
         "priority": "P2",
-        "reason": "5 frontier signal-opus sessions in claude on simple lookup_read_only tasks ran cleanly (0.0 errors/sess, 0 escapes, 100% success (5/5 facets)).",
+        "reason": "5 frontier signal-opus sessions in claude on simple lookup_read_only tasks ran cleanly (0.0 errors/sess, 0 escapes, 100% success (5/5 reviewed)).",
         "sessions": 5,
         "suggested_tier": "fast",
         "suggestion": "Downgrade lookup_read_only tasks in claude from signal-opus to a fast-tier model (e.g. signal-haiku) within claude.",
@@ -1650,7 +1705,7 @@
         "model": "atlas-pro",
         "model_tier": "frontier",
         "priority": "P2",
-        "reason": "5 frontier atlas-pro sessions in muse on simple small_edit_or_format tasks ran cleanly (0.0 errors/sess, 0 escapes, 100% success (5/5 facets)).",
+        "reason": "5 frontier atlas-pro sessions in muse on simple small_edit_or_format tasks ran cleanly (0.0 errors/sess, 0 escapes, 100% success (5/5 reviewed)).",
         "sessions": 5,
         "suggested_tier": "standard",
         "suggestion": "Downgrade small_edit_or_format tasks in muse from atlas-pro to a standard-tier model (e.g. atlas-medium) within muse.",
@@ -1663,9 +1718,12 @@
     "shadow_audit": null,
     "unchecked_side_effects": [
       {
+        "check_failures": 0,
+        "check_runs": 0,
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
+        "review_escapes": 0,
         "session_id": "demo-route-001",
         "side_effects": [
           {
@@ -1673,12 +1731,17 @@
             "kind": "git_push",
             "tier": "fast"
           }
-        ]
+        ],
+        "task_shape": "multi_file_impl",
+        "tier_source": "heuristic"
       },
       {
+        "check_failures": 0,
+        "check_runs": 0,
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
+        "review_escapes": 0,
         "session_id": "demo-route-002",
         "side_effects": [
           {
@@ -1686,7 +1749,9 @@
             "kind": "git_push",
             "tier": "fast"
           }
-        ]
+        ],
+        "task_shape": "multi_file_impl",
+        "tier_source": "heuristic"
       }
     ],
     "unchecked_side_effects_count": 2

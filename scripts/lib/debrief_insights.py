@@ -250,6 +250,36 @@ def _is_harness_filtered(harness_filter):
     return True
 
 
+_EXCLUDED_FAILURE_CATS = frozenset({"File Not Found", "Hook Blocked", "User Rejected"})
+
+
+def _top_skill_failures(failure_evidence, sk, limit=2):
+    """Return up to `limit` top non-File-Not-Found failure signatures for a skill."""
+    by_sk = (failure_evidence or {}).get("by_skill") if isinstance(failure_evidence, dict) else None
+    if not isinstance(by_sk, dict) or not sk:
+        return []
+    out = []
+    for row in (by_sk.get(sk) or ()):
+        if not isinstance(row, dict):
+            continue
+        cat = str(row.get("category") or "Other").strip() or "Other"
+        if cat in _EXCLUDED_FAILURE_CATS:
+            continue
+        cnt = max(0, safe_int(row.get("count"), 0))
+        if cnt <= 0:
+            continue
+        out.append({
+            "command": str(row.get("command") or row.get("tool") or "").strip(),
+            "reason": str(row.get("reason") or "").strip(),
+            "category": cat,
+            "count": cnt,
+            "recovered": min(cnt, max(0, safe_int(row.get("recovered"), 0))),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def build_skill_recommendations(
     skill_table,
     repos,
@@ -261,17 +291,24 @@ def build_skill_recommendations(
     review_escapes=None,
     active_skills=None,
     harness_filter=None,
+    skill_inventory=None,
+    failure_evidence=None,
 ):
-    """Generate evidence-backed Create / Modify / Remove skill recommendations."""
+    """Generate evidence-backed Create / Create Hook / Modify / Remove skill recommendations."""
     recs = []
     seen = set()
+    skill_inv = skill_inventory if isinstance(skill_inventory, dict) else {}
 
-    def add(action, target, reason, suggestion):
+    def add(action, target, reason, suggestion, **extra):
         key = (action, target)
         if key in seen:
             return
         seen.add(key)
-        recs.append({"action": action, "target": target, "reason": reason, "suggestion": suggestion})
+        item = {"action": action, "target": target, "reason": reason, "suggestion": suggestion}
+        for ek, ev in extra.items():
+            if ev is not None:
+                item[ek] = ev
+        recs.append(item)
 
     # Global REMOVE recommendations require at least a 14-day observation window
     # and an unfiltered multi-harness scope: a skill unused in a short window or
@@ -280,14 +317,20 @@ def build_skill_recommendations(
 
     cp_skills = (changepoints or {}).get("skills") or {} if isinstance(changepoints, dict) else {}
     pareto_dom_by_skill = {}
+    regressed_skills = set()
     if isinstance(pareto, dict):
         for reg in pareto.get("head_regressions") or []:
             peers = ", ".join(reg.get("dominated_by") or [])
+            reg_sk = reg.get("skill") or ""
+            if reg_sk:
+                regressed_skills.add(reg_sk)
+            reg_fails = _top_skill_failures(failure_evidence, reg_sk, limit=2)
             add(
                 "modify",
-                reg.get("skill") or "",
+                reg_sk,
                 f"Pareto HEAD regression on {reg.get('harness')}: current SHA {reg.get('head_sha')} is strictly dominated by prior version(s) {peers}.",
                 f"Revert to {peers} or beat its quality/cost/friction frontier before keeping this edit.",
+                evidence_failures=reg_fails or None,
             )
         for dom in pareto.get("portfolio_dominated") or []:
             if dom.get("quality_source") not in ("eval_win_rate", "trigger_f1"):
@@ -297,14 +340,16 @@ def build_skill_recommendations(
                 continue
             pareto_dom_by_skill[dsk] = dom
 
-    # 1. MODIFY: existing skills with concrete quality, overhead, nudge, error, redirect, or eval issues.
+    # 1. CREATE_HOOK / MODIFY: existing skills with concrete trigger, overhead, error, redirect, or eval issues.
     # Seed used_skills from the untruncated active_skills list so skills ranked #26+
     # (outside the top-25 display skill_table) are never misclassified as 0-load REMOVE.
     used_skills = {str(sk) for sk in (active_skills or ()) if sk}
+    seen_table_skills = set()
     for row in skill_table:
         sk = row.get("skill") or ""
         if not sk:
             continue
+        seen_table_skills.add(sk)
         mined = safe_int(row.get("mined_loads"), 0)
         loads = mined + safe_int(row.get("hook_loads"), 0)
         if loads > 0:
@@ -335,12 +380,58 @@ def build_skill_recommendations(
         need = 5
         reasons = []
         suggestions = []
+        attach_fm = False
+        wants_create_hook = False
+        ch_reason = ""
+        ch_suggestion = ""
+        ch_frontmatter = None
+        inv = skill_inv.get(sk) if isinstance(skill_inv.get(sk), dict) else {}
         is_review_diag = sk in _REVIEW_DIAGNOSTIC_SKILLS
         if not suppress_operational:
             fp = row.get("forced_pct")
-            if fp is not None and safe_int(row.get("hook_loads"), 0) >= 3 and safe_float(fp, 0.0) >= 25.0:
-                reasons.append(f"{fp}% nudged loads{cp_note}")
-                suggestions.append("tighten frontmatter description trigger keywords")
+            high_nudge = fp is not None and safe_int(row.get("hook_loads"), 0) >= 3 and safe_float(fp, 0.0) >= 25.0
+            demand_blocks = safe_int(inv.get("hook_demand_blocks"), 0)
+            high_demand_no_guard = demand_blocks >= 3 and not inv.get("has_guard_hook")
+            if high_nudge or high_demand_no_guard:
+                fm_qual = str(inv.get("frontmatter_quality") or "").strip().lower()
+                words = safe_int(inv.get("description_words"), 0)
+                if fm_qual == "strong" and not inv.get("has_guard_hook"):
+                    fm_desc = f"strong SKILL.md frontmatter ({words} words with trigger cues)" if words else "strong SKILL.md frontmatter"
+                    wants_create_hook = True
+                    ch_reason = (
+                        f"{fp}% nudged loads{cp_note} despite {fm_desc}; no trigger/guard hook enforces it"
+                        if high_nudge else
+                        f"{demand_blocks} guard-hook demand(s){cp_note} despite {fm_desc}; no trigger/guard hook enforces it"
+                    )
+                    ch_suggestion = "Create a PreToolUse or UserPromptSubmit hook to trigger or enforce this skill instead of rewriting its frontmatter"
+                    ch_frontmatter = dict(inv)
+                elif fm_qual == "strong" and inv.get("has_guard_hook"):
+                    guards = [str(g) for g in (inv.get("guard_hooks") or []) if str(g).strip()]
+                    g_str = ", ".join(guards[:3])
+                    fm_desc = f"strong SKILL.md frontmatter ({words} words with trigger cues)" if words else "strong SKILL.md frontmatter"
+                    reasons.append(f"{fp}% nudged loads{cp_note} despite {fm_desc} and guard hook ({g_str or 'configured'})")
+                    suggestions.append(
+                        f"tune existing guard hook ({g_str}) or add this skill to subagent briefs instead of rewriting frontmatter"
+                        if g_str else
+                        "tune existing guard hook or add this skill to subagent briefs instead of rewriting frontmatter"
+                    )
+                    attach_fm = True
+                else:
+                    if fm_qual == "weak":
+                        cues_txt = "with trigger cues" if inv.get("has_trigger_cues") else "no trigger cues"
+                        fm_note = f" (SKILL.md frontmatter description is weak: {words} words, {cues_txt})"
+                        attach_fm = True
+                    elif fm_qual == "missing":
+                        fm_note = " (SKILL.md frontmatter description is missing)"
+                        attach_fm = True
+                    else:
+                        fm_note = ""
+                    reasons.append(
+                        f"{fp}% nudged loads{cp_note}{fm_note}"
+                        if high_nudge else
+                        f"{demand_blocks} guard-hook demand(s){cp_note}{fm_note}"
+                    )
+                    suggestions.append("tighten frontmatter description trigger keywords")
             tax = safe_float(row.get("estimated_context_tax_tokens"), 0.0)
             if tax >= 50_000_000:
                 sz = safe_int((skill_sizes or {}).get(sk), 0)
@@ -396,8 +487,67 @@ def build_skill_recommendations(
                 f"fric={dom.get('friction_per_load'):.2f})"
             )
             suggestions.append(f"trim overhead or reduce friction to reach the frontier defined by {peers}")
-        if reasons:
-            add("modify", sk, "; ".join(reasons) + ".", "; ".join(dict.fromkeys(suggestions)).capitalize() + ".")
+        if wants_create_hook and sk not in regressed_skills:
+            ev_fails = _top_skill_failures(failure_evidence, sk, limit=2)
+            all_reasons = [ch_reason] + reasons
+            all_suggestions = list(dict.fromkeys([ch_suggestion] + suggestions))
+            add(
+                "create_hook",
+                sk,
+                "; ".join(all_reasons) + ".",
+                "; ".join(all_suggestions) + ".",
+                frontmatter=ch_frontmatter,
+                evidence_failures=ev_fails or None,
+            )
+        elif reasons:
+            ev_fails = _top_skill_failures(failure_evidence, sk, limit=2)
+            add(
+                "modify",
+                sk,
+                "; ".join(reasons) + ".",
+                "; ".join(dict.fromkeys(suggestions)).capitalize() + ".",
+                evidence_failures=ev_fails or None,
+                frontmatter=dict(inv) if (attach_fm and inv) else None,
+            )
+
+    # 1a. Inventory-only skills with repeated guard-hook demands and no guard hook configured.
+    for sk, inv in sorted(skill_inv.items()):
+        if not sk or sk in seen_table_skills or sk in regressed_skills or not isinstance(inv, dict):
+            continue
+        cp_inv = cp_skills.get(sk)
+        if isinstance(cp_inv, dict) and cp_inv.get("verdict") == "awaiting_data":
+            continue
+        demand_blocks = safe_int(inv.get("hook_demand_blocks"), 0)
+        if demand_blocks < 3 or inv.get("has_guard_hook"):
+            continue
+        fm_qual = str(inv.get("frontmatter_quality") or "").strip().lower()
+        words = safe_int(inv.get("description_words"), 0)
+        ev_fails = _top_skill_failures(failure_evidence, sk, limit=2)
+        if fm_qual == "strong":
+            fm_desc = f"strong SKILL.md frontmatter ({words} words with trigger cues)" if words else "strong SKILL.md frontmatter"
+            add(
+                "create_hook",
+                sk,
+                f"{demand_blocks} guard-hook demand(s) despite {fm_desc}; no trigger/guard hook enforces it.",
+                "Create a PreToolUse or UserPromptSubmit hook to trigger or enforce this skill instead of rewriting its frontmatter.",
+                frontmatter=dict(inv),
+                evidence_failures=ev_fails or None,
+            )
+        else:
+            cues_txt = "with trigger cues" if inv.get("has_trigger_cues") else "no trigger cues"
+            fm_note = (
+                f" (SKILL.md frontmatter description is weak: {words} words, {cues_txt})"
+                if fm_qual == "weak"
+                else (" (SKILL.md frontmatter description is missing)" if fm_qual == "missing" else "")
+            )
+            add(
+                "modify",
+                sk,
+                f"{demand_blocks} guard-hook demand(s){fm_note}.",
+                "Tighten frontmatter description trigger keywords.",
+                frontmatter=dict(inv),
+                evidence_failures=ev_fails or None,
+            )
 
     # 1b. POST-PUSH PR REVIEW ESCAPES: surface real post-push catches ahead of generic backlog items.
     if isinstance(review_escapes, dict) and safe_int(review_escapes.get("prs_reviewed"), 0) > 0:
@@ -575,20 +725,63 @@ def render_interjection_reasons_card(agg):
     )
 
 
+def _render_skill_rec_proof(rec):
+    """Render compact HTML-escaped failure/frontmatter proof strip for a skill recommendation."""
+    parts = []
+    for f in (rec.get("evidence_failures") or ())[:2]:
+        if not isinstance(f, dict):
+            continue
+        cmd = str(f.get("command") or "").strip()
+        rsn = str(f.get("reason") or "").strip()
+        cnt = safe_int(f.get("count"), 0)
+        rec_n = safe_int(f.get("recovered"), 0)
+        if not cmd or cnt <= 0:
+            continue
+        if rsn:
+            parts.append(f"<code>{_e(cmd)}</code>: {_e(rsn)} ({cnt}&times;, {rec_n} recovered)")
+        else:
+            parts.append(f"<code>{_e(cmd)}</code> ({cnt}&times;, {rec_n} recovered)")
+    fm = rec.get("frontmatter") if isinstance(rec.get("frontmatter"), dict) else None
+    if fm and fm.get("frontmatter_quality"):
+        qual = str(fm.get("frontmatter_quality") or "unknown")
+        words = safe_int(fm.get("description_words"), 0)
+        cues = "trigger cues" if fm.get("has_trigger_cues") else "no trigger cues"
+        guards = [str(g) for g in (fm.get("guard_hooks") or ()) if str(g).strip()]
+        guard_txt = (
+            f"guard: {', '.join(guards[:2])}"
+            if guards
+            else ("guard configured" if fm.get("has_guard_hook") else "no guard hook")
+        )
+        parts.append(f"frontmatter: {_e(qual)} ({words}w, {_e(cues)}; {_e(guard_txt)})")
+    return f'<div class="rec-proof">{" &middot; ".join(parts)}</div>' if parts else ""
+
+
 def render_skill_recommendations_card(agg):
-    """Render Recommended Skill Actions (Create / Modify / Remove) card."""
+    """Render Recommended Skill Actions (Create / Create Hook / Modify / Remove) card."""
     recs = agg.get("skill_recommendations") or []
     if not recs:
         return ""
     rows = []
     for r in recs:
         act = str(r.get("action") or "modify").lower()
-        cls = "act-create" if act == "create" else "act-remove" if act == "remove" else "act-modify"
+        if act == "create_hook":
+            cls = "act-create_hook rec-action-create_hook"
+            label = "CREATE HOOK"
+        elif act == "create":
+            cls = "act-create"
+            label = "CREATE"
+        elif act == "remove":
+            cls = "act-remove"
+            label = "REMOVE"
+        else:
+            cls = "act-modify"
+            label = act.upper()
+        proof_html = _render_skill_rec_proof(r)
         rows.append(
             f'<tr>'
-            f'<td><span class="action-pill {cls}">{_e(act.upper())}</span></td>'
+            f'<td><span class="action-pill {cls}">{_e(label)}</span></td>'
             f'<td><code>{_e(r.get("target"))}</code></td>'
-            f'<td>{_e(r.get("reason"))}</td>'
+            f'<td>{_e(r.get("reason"))}{proof_html}</td>'
             f'<td>{_e(r.get("suggestion"))}</td></tr>'
         )
     return (

@@ -333,6 +333,10 @@ def cmd_aggregate(args):
         subagent_loads=subagent_skill_loads,
     )
 
+    hook_health = aggregate_hook_health(metas.values())
+    failure_evidence = rollup_failure_evidence(metas.values())
+    skill_inventory = load_skill_inventory(skills_dirs=skills_dirs, repo_paths=repo_paths, hook_health=hook_health)
+
     no_gh_cache = bool(getattr(args, "no_github_cache", False))
     cached_rev, cached_pc = ([], []) if no_gh_cache else discover_cached_github_files(args.repo or [], cache_dir=cache_dir)
     pc_src = (getattr(args, "papercuts", "") or "") or (cached_pc if cached_pc else "")
@@ -342,7 +346,7 @@ def cmd_aggregate(args):
     review_escapes = review_escape_stats(rev_paths, metas=metas, since_epoch=since_ep)
     routing_evals = load_routing_evals(getattr(args, "routing_evals", None) or [])
     model_routing = compute_routing_scorecard(
-        metas, facets, review_escapes, children, routing_evals=routing_evals
+        metas, facets, review_escapes, children, routing_evals=routing_evals, failure_evidence=failure_evidence
     )
     rev_by_skill = review_escapes["per_skill"] if review_escapes else {}
     eval_records = []
@@ -389,6 +393,8 @@ def cmd_aggregate(args):
         review_escapes=review_escapes,
         active_skills=hooks_summary.get("active_skills"),
         harness_filter=harness_filter,
+        skill_inventory=skill_inventory,
+        failure_evidence=failure_evidence,
     )
     sess_health = session_health_stats(metas.values(), skill_costs)
     scope_meta = build_scope_meta(
@@ -401,9 +407,6 @@ def cmd_aggregate(args):
         missing_sessions=missing_specs,
     )
     sess_details = session_detail_rows(metas, children, facets, limit=25) if (explicit_sessions or len(top_metas) == 1) else []
-    hook_health = aggregate_hook_health(metas.values())
-    failure_evidence = rollup_failure_evidence(metas.values())
-    skill_inventory = load_skill_inventory(skills_dirs=skills_dirs, repo_paths=repo_paths, hook_health=hook_health)
 
     agg = {
         "meta": {

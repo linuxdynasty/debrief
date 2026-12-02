@@ -149,38 +149,43 @@ def clean_model_name(model):
     return s
 
 
-def classify_model_tier(model, overrides=None):
-    """Classify a model name into 'fast' | 'standard' | 'frontier' | 'unknown'."""
+def classify_model_tier_with_source(model, overrides=None):
+    """Classify a model name into (tier, source) where source is 'override' | 'heuristic' | 'unknown'."""
     name = clean_model_name(model).lower()
     if not name:
-        return "unknown"
+        return "unknown", "unknown"
     ov = overrides if isinstance(overrides, dict) else load_model_tier_overrides()
     if ov:
         if name in ov:
-            return ov[name]
+            return ov[name], "override"
         globs = sorted((k for k in ov if any(ch in k for ch in "*?[")), key=len, reverse=True)
         for pat in globs:
             if fnmatch.fnmatchcase(name, pat):
-                return ov[pat]
+                return ov[pat], "override"
         subs = sorted((k for k in ov if not any(ch in k for ch in "*?[")), key=len, reverse=True)
         for sub in subs:
             if sub in name:
-                return ov[sub]
+                return ov[sub], "override"
     if _MUSE_FAST_RE.search(name):
-        return "fast"
+        return "fast", "heuristic"
     if _MUSE_STANDARD_RE.search(name):
-        return "standard"
+        return "standard", "heuristic"
     if _MUSE_FRONTIER_RE.search(name):
-        return "frontier"
+        return "frontier", "heuristic"
     if _FAST_TIER_RE.search(name):
-        return "fast"
+        return "fast", "heuristic"
     if _FRONTIER_TIER_RE.search(name):
-        return "frontier"
+        return "frontier", "heuristic"
     if _STANDARD_TIER_RE.search(name):
-        return "standard"
+        return "standard", "heuristic"
     if _GENERIC_FAST_TIER_RE.search(name):
-        return "fast"
-    return "unknown"
+        return "fast", "heuristic"
+    return "unknown", "unknown"
+
+
+def classify_model_tier(model, overrides=None):
+    """Classify a model name into 'fast' | 'standard' | 'frontier' | 'unknown'."""
+    return classify_model_tier_with_source(model, overrides=overrides)[0]
 
 
 def _transition_direction(from_tier, to_tier):
@@ -552,7 +557,9 @@ def finalize_routing_meta(
     }
 
 
-def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=None, routing_evals=None):
+def compute_routing_scorecard(
+    metas, facets=None, review_escapes=None, children=None, routing_evals=None, failure_evidence=None
+):
     """Lazy re-export of aggregate routing scorecard (avoids circular imports)."""
     from debrief_routing_scorecard import compute_routing_scorecard as _impl
     return _impl(
@@ -561,6 +568,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         review_escapes=review_escapes,
         children=children,
         routing_evals=routing_evals,
+        failure_evidence=failure_evidence,
     )
 
 

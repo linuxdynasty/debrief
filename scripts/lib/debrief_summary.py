@@ -234,12 +234,23 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
                 f"{safe_int(sh_aud.get('matches'), 0)} matched"
             )
         mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
-        for rec in mr_recs[:3]:
+        for rec in mr_recs[:4]:
             act = str(rec.get("action") or "CHECK").upper()
             tgt = str(rec.get("target") or "")
             sug = str(rec.get("suggestion") or rec.get("reason") or "").strip()
-            if len(sug) > 105:
-                sug = sug[:102].rstrip() + "..."
+            ev_pkt = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else {}
+            top_f = ev_pkt.get("top_failures") if isinstance(ev_pkt.get("top_failures"), list) else []
+            if act == "INVESTIGATE" and top_f and isinstance(top_f[0], dict):
+                f0 = top_f[0]
+                cmd = str(f0.get("command") or f0.get("tool") or "").strip()
+                rsn = str(f0.get("reason") or "").strip()
+                cnt = safe_int(f0.get("count"), 0)
+                rec_n = safe_int(f0.get("recovered"), 0)
+                if cmd and cnt > 0:
+                    proof = f"{cmd}: {rsn} ({cnt}x, {rec_n} recovered)" if rsn else f"{cmd} ({cnt}x, {rec_n} recovered)"
+                    sug = f"Top failure: {proof}. {sug}"
+            if len(sug) > 130:
+                sug = sug[:127].rstrip() + "..."
             lines.append(f"    - [{act}] {tgt} — {sug}")
 
     hh = agg.get("hook_health") or {}
@@ -293,11 +304,12 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
         lines.append("")
         lines.append(f"TOP RECOMMENDED ACTIONS ({min(5, len(recs))} of {len(recs)})")
         for idx, rec in enumerate(recs[:5], 1):
-            act = str(rec.get("action") or "action").upper()
+            raw_act = str(rec.get("action") or "action").strip().lower()
+            act = "CREATE HOOK" if raw_act == "create_hook" else raw_act.upper()
             tgt = str(rec.get("target") or "")
             reason = str(rec.get("reason") or "").strip()
-            if len(reason) > 110:
-                reason = reason[:107].rstrip() + "..."
+            if len(reason) > 120:
+                reason = reason[:117].rstrip() + "..."
             lines.append(f"  {idx}. [{act}] {tgt} — {reason}")
 
     rules = syn.get("agents_md_additions") or []
