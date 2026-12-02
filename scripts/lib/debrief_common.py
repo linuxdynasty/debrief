@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 
-META_SCHEMA_VERSION = 12
+META_SCHEMA_VERSION = 13
 FIXTURE_SESSIONS = frozenset({"abcdefghijkl", "ses9"})
 FIXTURE_SESSION_RE = re.compile(r"^t[0-9]{4,}$")
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -319,7 +319,27 @@ def lang_from_path(path):
 def categorize_error(tool_name, text=""):
     t = str(tool_name or "").lower()
     s = str(text or "").lower()
-    if any(k in s for k in ("skill-nudge", "load skill", "blocked by hook", "hook blocked", "pretooluse")):
+    if any(
+        k in s
+        for k in (
+            "skill-nudge",
+            "load skill",
+            "blocked by hook",
+            "hook blocked",
+            "pretooluse",
+            "denied by pre-tool",
+            "denied by post-tool",
+            "blocked (auto-hook)",
+            "hook denied",
+            "denied by hook",
+        )
+    ) or (
+        ("pre-tool hook" in s or "post-tool hook" in s)
+        and any(
+            k in s
+            for k in ("blocked", "denied", "deny", "rejected", "policy", "guard", "forbidden", "disallowed")
+        )
+    ):
         return "Hook Blocked"
     if any(k in s for k in ("rejected by user", "user rejected", "denied by user")):
         return "User Rejected"

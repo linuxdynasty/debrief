@@ -27,6 +27,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -273,8 +274,10 @@ def extract_session(path, mtime=0.0):
     interjection_by_skill = defaultdict(lambda: defaultdict(float))
     skill_loads, touched_seen = set(), set()
     skill_first_turn, call_tools, call_turns, call_triggers = {}, {}, {}, {}
+    call_cmds, call_models = {}, {}
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
     model_tracker = ModelTurnTracker()
+    evidence_tracker = FailureEvidenceTracker()
     edited_files = set()
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     tokens_fresh = tokens_out = tokens_cr = tokens_cw = 0
@@ -402,6 +405,7 @@ def extract_session(path, mtime=0.0):
             if cid:
                 call_tools[cid] = tname
                 call_turns[cid] = call_batch
+                call_models[cid] = model_tracker.active_model()
             raw_arg = str(pl.get("arguments") or pl.get("input") or "")
             try:
                 parsed = json.loads(raw_arg) if raw_arg.strip().startswith("{") else {}
@@ -428,6 +432,8 @@ def extract_session(path, mtime=0.0):
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
                 if cmd_txt:
                     model_tracker.record_command(cmd_txt, tool_use_id=cid, epoch=ep)
+                    if cid:
+                        call_cmds[cid] = cmd_txt
                 read_skills = skills_from_read_command(cmd_txt)
             elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
                 for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
@@ -472,10 +478,12 @@ def extract_session(path, mtime=0.0):
             in_call_batch = False
             cid = str(pl.get("call_id") or "")
             tname = call_tools.get(cid, "exec")
+            tcmd = call_cmds.get(cid, "")
+            tturn = call_turns.get(cid) or assistants
             out_txt = _output_text(pl.get("output"))
             hooks.call_result(cid, not _output_is_error(out_txt))
             if _output_is_error(out_txt):
-                if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=call_turns.get(cid) or assistants or None, trigger=call_triggers.get(cid, tname)):
+                if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=tturn or None, trigger=call_triggers.get(cid, tname)):
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
@@ -485,12 +493,19 @@ def extract_session(path, mtime=0.0):
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
                         post_err[sk] += share
-                error_cats[categorize_error(tname, out_txt)] += 1
+                cat = categorize_error(tname, out_txt)
+                error_cats[cat] += 1
+                evidence_tracker.record_failure(
+                    tname, cat, cmd=tcmd, error_text=out_txt,
+                    model=call_models.get(cid) or model_tracker.active_model(),
+                    turn=tturn,
+                )
                 if len(error_samples) < 8:
                     error_samples.append(f"{tname}: {truncate_text(out_txt, 140)}")
             else:
                 hooks.tool_ran()
                 model_tracker.note_command_ok(cid)
+                evidence_tracker.record_success(tname, cmd=tcmd, turn=tturn)
 
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
@@ -564,6 +579,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
+        "failure_evidence": evidence_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

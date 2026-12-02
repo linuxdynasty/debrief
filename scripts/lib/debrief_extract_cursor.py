@@ -16,6 +16,7 @@ from debrief_common import (
     load_json_lines, record_interjection, safe_int, session_models_from_tokens_by_model,
     skill_from_read_path, skills_from_read_command, truncate_text, ts_to_epoch,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
@@ -313,9 +314,10 @@ def extract_session(path, mtime=0.0):
     gaps, user_prompts, assistant_tail = [], [], []
     subagent_runs, error_samples, touched_files = [], [], []
     touched_seen, edited_files = set(), set()
-    use_id_to_tool, call_triggers = {}, {}
+    use_id_to_tool, call_triggers, use_id_to_cmd, use_id_to_model = {}, {}, {}, {}
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
+    evidence_tracker = FailureEvidenceTracker()
     first_ep = last_ep = last_assistant_ep = None
     git_commits = git_pushes = 0
     tokens = [0, 0, 0, 0]  # [fresh_in, out, cache_read, cache_write]
@@ -359,9 +361,11 @@ def extract_session(path, mtime=0.0):
 
     def _record_tool_result(tuid, tname, is_err, etxt, ep):
         hooks.call_result(tuid, not is_err)
+        tcmd = use_id_to_cmd.get(tuid, "")
         if not is_err:
             hooks.tool_ran()
             model_tracker.note_command_ok(tuid)
+            evidence_tracker.record_success(tname, cmd=tcmd, turn=assistants)
             return
         if hooks.tool_error(
             etxt, tool=tname, ep=ep, turn=assistants or None,
@@ -376,7 +380,13 @@ def extract_session(path, mtime=0.0):
             share = 1.0 / float(len(skill_loads))
             for sk in skill_loads:
                 post_err[sk] += share
-        error_cats[categorize_error(tname, etxt)] += 1
+        cat = categorize_error(tname, etxt)
+        error_cats[cat] += 1
+        evidence_tracker.record_failure(
+            tname, cat, cmd=tcmd, error_text=etxt,
+            model=use_id_to_model.get(tuid) or model_tracker.active_model(),
+            turn=assistants,
+        )
         if len(error_samples) < 8:
             error_samples.append(f"{tname}: {truncate_text(etxt, 140)}")
 
@@ -461,6 +471,7 @@ def extract_session(path, mtime=0.0):
                 tools[tname] += 1
                 if uid:
                     use_id_to_tool[uid] = tname
+                    use_id_to_model[uid] = cleaned_mdl or model_tracker.active_model()
                 tl = tname.strip().lower()
                 if tl in _READ_TOOLS or tl in _WRITE_TOOLS:
                     fp = _extract_path(inp)
@@ -484,6 +495,7 @@ def extract_session(path, mtime=0.0):
                         model_tracker.record_command(cmd, tool_use_id=uid, epoch=ep)
                         if uid:
                             call_triggers[uid] = command_families(cmd) or tname
+                            use_id_to_cmd[uid] = cmd
                         for sk in skills_from_read_command(cmd):
                             hooks.skill_attempt(uid, sk)
                             skill_loads.add(sk)
@@ -631,6 +643,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
+        "failure_evidence": evidence_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {
