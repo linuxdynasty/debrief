@@ -84,7 +84,7 @@ def _session_review_escape_info(review_escapes, key, sid):
     src = ps if isinstance(ps, dict) else review_escapes
     for cand in (key, sid):
         val = src.get(cand)
-        if isinstance(val, int):
+        if isinstance(val, int) and not isinstance(val, bool):
             n = max(0, val)
             return True, None, n, 0, n, 0
         if isinstance(val, dict):
@@ -214,7 +214,12 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
         tier = row["model_tier"]
         sr = row["success_rate"]
         esc_rate = row["sessions_with_escalation"] / float(n)
-        rev_esc_cnt = safe_int(row.get("review_escapes"), 0)
+        esc_unavail = (
+            row.get("pr_join_coverage") == "unavailable"
+            or row.get("review_escapes") is None
+            or ("escaped_p1" in row and row.get("escaped_p1") is None)
+        )
+        rev_esc_cnt = 0 if esc_unavail else safe_int(row.get("review_escapes"), 0)
         escape_rate = rev_esc_cnt / float(n)
         cf = row["check_failures"]
         cf_per_sess = cf / float(n)
@@ -234,7 +239,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
             if cf_per_sess >= 1.0 or c_loops >= 2 or (c_runs >= 3 and c_fail_rate >= 0.35):
                 loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
                 reasons.append(f"{cf} check failure(s) ({cf_per_sess:.1f}/sess{loop_txt})")
-            if rev_esc_cnt >= 1 and escape_rate >= 0.30:
+            if not esc_unavail and rev_esc_cnt >= 1 and escape_rate >= 0.30:
                 reasons.append(f"{rev_esc_cnt} PR review escape(s)")
             if srow and srow["sampled"] >= 3 and srow["miss_rate_pct"] >= 20.0:
                 reasons.append(f"{srow['misses']}/{srow['sampled']} shadow-rerun silent misses ({srow['miss_rate_pct']:.1f}%)")
@@ -266,9 +271,14 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 if sh_h == harness and sh_s == shape
             ]
             shadow_ok = (not shape_shadow_misses) or (max(shape_shadow_misses) < 10.0)
+            escapes_ok = (
+                (not esc_unavail and rev_esc_cnt == 0)
+                if shape == "small_edit_or_format"
+                else (esc_unavail or rev_esc_cnt == 0)
+            )
             if (
                 clean_outcome
-                and rev_esc_cnt == 0
+                and escapes_ok
                 and row["sessions_with_escalation"] == 0
                 and cf_per_sess <= 0.1
                 and c_loops == 0
@@ -280,6 +290,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 alt = _same_harness_model_hint(models_by_harness_tier, harness, lower_tier)
                 alt_hint = f" (e.g. {alt})" if alt else ""
                 sr_txt = f", {sr:.0f}% success" if sr is not None else ""
+                esc_txt = "PR escapes n/a" if esc_unavail else "0 escapes"
                 recs.append({
                     "action": "DOWNGRADE",
                     "priority": "P2",
@@ -290,7 +301,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                     "suggested_tier": lower_tier,
                     "sessions": n,
                     "target": f"{harness}:{model} ({shape})",
-                    "reason": f"{n} frontier {model} sessions in {harness} on simple {shape} tasks ran cleanly ({row['errors_per_session']:.1f} errors/sess, 0 escapes{sr_txt}).",
+                    "reason": f"{n} frontier {model} sessions in {harness} on simple {shape} tasks ran cleanly ({row['errors_per_session']:.1f} errors/sess, {esc_txt}{sr_txt}).",
                     "suggestion": f"Downgrade {shape} tasks in {harness} from {model} to a {lower_tier}-tier model{alt_hint} within {harness}.",
                 })
 
@@ -549,14 +560,15 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         cov_hint = rev_cov_map.get(h) if isinstance(rev_cov_map, dict) and isinstance(rev_cov_map.get(h), dict) else {}
         bh_hint = rev_bh_map.get(h) if isinstance(rev_bh_map, dict) and isinstance(rev_bh_map.get(h), dict) else {}
         joinable_n = max(harness_joinable_sessions[h], safe_int(cov_hint.get("joinable_sessions"), 0))
-        joined_pr_n = max(
-            harness_matched_sessions[h],
-            safe_int(cov_hint.get("joined_prs"), 0),
-            safe_int(bh_hint.get("prs"), 0),
+        hint_prs = max(safe_int(cov_hint.get("joined_prs"), 0), safe_int(bh_hint.get("prs"), 0))
+        joined_pr_n = (
+            hint_prs
+            if (cov_hint or bh_hint)
+            else (len(harness_escapes[h]["pr_escapes"]) or harness_matched_sessions[h])
         )
         if not has_reviews:
             cov = "not_loaded"
-        elif joinable_n > 0 or joined_pr_n > 0:
+        elif joinable_n > 0 or joined_pr_n > 0 or harness_matched_sessions[h] > 0:
             cov = "available"
         else:
             cov = "unavailable"

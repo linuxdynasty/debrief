@@ -319,7 +319,7 @@ def parse_finding_meta(body, author_login="", reviewer_source="", path=""):
 
     is_advisory = any(
         p in low[:260]
-        for p in ("advisory", "non-blocking", "non blocking", "not blocking", "isn't blocking", "not a blocker")
+        for p in ("advisory", "non-blocking", "non blocking", "not blocking", "isn't blocking", "isn’t blocking", "not a blocker")
     )
     is_timing_noise = cat in ("runtime-proof-gap", "missing-proof") and any(
         p in low for p in _timing_noise_phrases()
