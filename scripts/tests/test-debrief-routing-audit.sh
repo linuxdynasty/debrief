@@ -353,7 +353,8 @@ with open(rev_prop_file, "w", encoding="utf-8") as fh:
 rev_prop = review_escape_stats([rev_prop_file], metas=sc_metas)
 sc = compute_routing_scorecard(sc_metas, review_escapes=rev_prop)
 acts = {(r["action"], r["harness"], r["task_shape"]) for r in sc["recommendations"]}
-assert ("ESCALATE", "claude", "multi_file_impl") in acts, sc["recommendations"]
+assert ("INVESTIGATE", "claude", "multi_file_impl") in acts, sc["recommendations"]
+assert ("ESCALATE", "claude", "multi_file_impl") not in acts, sc["recommendations"]
 assert ("DOWNGRADE", "claude", "small_edit_or_format") not in acts, sc["recommendations"]
 PYEOF
 then

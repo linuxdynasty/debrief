@@ -28,8 +28,40 @@ _TIER_BADGE = {
 _ACTION_BADGE = {
     "ADD_CHECK": "status-bad",
     "ESCALATE": "status-warn",
+    "INVESTIGATE": "rec-action-investigate",
     "DOWNGRADE": "status-good",
 }
+
+
+def _render_routing_rec_proof(rec):
+    """Render compact HTML-escaped evidence proof line for routing recommendations."""
+    ev = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else None
+    if not ev:
+        return ""
+    parts = []
+    c_runs = safe_int(ev.get("check_runs"), 0)
+    c_fails = safe_int(ev.get("check_failures"), 0)
+    c_loops = safe_int(ev.get("check_retry_loops"), 0)
+    if c_runs > 0 or c_fails > 0:
+        passed = max(0, c_runs - c_fails)
+        chk = f"checks: {passed:,} passed / {c_fails:,} failed ({c_runs:,} run)"
+        if c_loops > 0:
+            chk += f", {c_loops:,} retry loop{'s' if c_loops != 1 else ''}"
+        parts.append(_e(chk))
+    for f in (ev.get("top_failures") or ())[:3]:
+        if not isinstance(f, dict):
+            continue
+        cmd = str(f.get("command") or f.get("tool") or "").strip()
+        rsn = str(f.get("reason") or "").strip()
+        cnt = safe_int(f.get("count"), 0)
+        rec_n = safe_int(f.get("recovered"), 0)
+        if not cmd or cnt <= 0:
+            continue
+        if rsn:
+            parts.append(f"<code>{_e(cmd)}</code>: {_e(rsn)} ({cnt}&times;, {rec_n} recovered)")
+        else:
+            parts.append(f"<code>{_e(cmd)}</code> ({cnt}&times;, {rec_n} recovered)")
+    return f'<div class="rec-proof">{" &middot; ".join(parts)}</div>' if parts else ""
 
 
 def _fmt_review_escapes(row):
@@ -109,7 +141,7 @@ def render_model_routing_card(agg):
         extra = f"<li>+{unck_cnt - len(sample_items)} more session(s)</li>" if unck_cnt > len(sample_items) else ""
         alert_html = (
             '<div class="notice notice-bad" style="margin-bottom:12px">'
-            f'<strong>Safety check:</strong> {unck_cnt} fast-tier session(s) ran irreversible side effects without stronger-tier verification.'
+            f'<strong>Safety check:</strong> {unck_cnt} fast-tier session(s) ran irreversible side effects without passing verification checks or a stronger-tier gate.'
             + (f'<ul>{"".join(sample_items)}{extra}</ul>' if sample_items else "")
             + "</div>"
         )
@@ -143,6 +175,7 @@ def render_model_routing_card(agg):
                         extras.append("sessions: " + ", ".join(s_parts))
                 if extras:
                     reason_html += f' <span class="muted">({"; ".join(extras)})</span>'
+            proof_html = _render_routing_rec_proof(rec)
             rec_rows.append(
                 f'<tr>'
                 f'<td><span class="status-badge {cls}">{_e(act)}</span></td>'
@@ -150,7 +183,7 @@ def render_model_routing_card(agg):
                 f'<td>{_e(_shape_label(rec.get("task_shape")))}</td>'
                 f'<td><code>{_e(rec.get("model"))}</code></td>'
                 f'<td class="num">{safe_int(rec.get("sessions"), 0)}</td>'
-                f'<td>{reason_html}</td>'
+                f'<td>{reason_html}{proof_html}</td>'
                 f'<td>{_e(rec.get("suggestion"))}</td>'
                 f'</tr>'
             )
@@ -315,11 +348,13 @@ def render_model_routing_card(agg):
     note = (
         '<details class="note"><summary>How to read</summary><p>'
         'Compares task complexity against model tier within each harness. '
-        '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3: low success with &ge;5 facets and Wilson 95% upper bound &lt;75%, '
-        'concrete check failures/retry loops, PR review escapes, shadow-rerun silent misses, or high non-path errors); '
-        '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (&ge;5 outcome facets with Wilson 95% lower bound &ge;50%); '
-        '<strong>ADD_CHECK</strong> flags fast-tier remote/non-temp irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
-        'without a causally gating or post-action stronger-tier check. Recommendations never cross harnesses. '
+        '<strong>ESCALATE</strong> fires only when an observed higher-tier model exists in the same harness and causal evidence shows struggles (n&ge;3: mid-session escalations, '
+        'shadow-rerun silent misses, concrete check failures/retry loops, or low reviewed outcome rate with &ge;5 reviewed sessions and Wilson 95% upper bound &lt;75%); '
+        '<strong>INVESTIGATE</strong> surfaces observational signals (PR review escapes, &ge;15% non-path error rate, or struggles with no higher-tier model observed in that harness) '
+        'with a failing-command proof packet before changing models; '
+        '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (&ge;5 reviewed sessions with Wilson 95% lower bound &ge;50%); '
+        '<strong>ADD_CHECK</strong> acts as a cost-of-mistake gate on unverified irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
+        'that lack passing verification checks or a stronger-tier gate. Recommendations never cross harnesses. '
         'Review Escapes shows <code>n/a</code> when a harness has no joinable branch, commit, or PR ref signals in the window.'
         '</p></details>'
     )

@@ -470,10 +470,24 @@ f_one_bad = {"claude__e10-0": {"outcome": "not_achieved"}}
 sc_one_bad = compute_routing_scorecard(m10, facets=f_one_bad)
 assert not any(r["action"] == "ESCALATE" for r in sc_one_bad["recommendations"]), sc_one_bad["recommendations"]
 
-# (f) ESCALATE DOES fire from 0/5 bad facets (facets_count == 5, Wilson high = 0.434 < 0.75)
+# (f) 0/5 bad facets WITHOUT an observed higher-tier model in claude emits INVESTIGATE (never ESCALATE);
+# WITH an observed higher-tier model in claude it DOES emit ESCALATE (facets_count == 5, Wilson high = 0.434 < 0.75)
 m5_bad = _make_fast_metas("e5", 5)
 f_five_bad = {k: {"outcome": "not_achieved"} for k in m5_bad}
-sc_five_bad = compute_routing_scorecard(m5_bad, facets=f_five_bad)
+sc_five_bad_no_alt = compute_routing_scorecard(m5_bad, facets=f_five_bad)
+assert not any(r["action"] == "ESCALATE" for r in sc_five_bad_no_alt["recommendations"]), sc_five_bad_no_alt["recommendations"]
+inv_no_alt = next(r for r in sc_five_bad_no_alt["recommendations"] if r["action"] == "INVESTIGATE")
+assert inv_no_alt["evidence_packet"]["higher_tier_available"] is False, inv_no_alt
+
+m5_bad_with_higher = dict(m5_bad)
+m5_bad_with_higher["claude__sonnet-ref"] = {
+    "id": "sonnet-ref", "harness": "claude",
+    "primary_model": "claude-sonnet-4-6", "model_tier": "standard",
+    "task_shape": "planning_or_review", "tokens_in": 1000, "tokens_out": 200,
+    "tool_calls": 4, "tools": {"Read": 4}, "errors": {},
+    "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
+}
+sc_five_bad = compute_routing_scorecard(m5_bad_with_higher, facets=f_five_bad)
 assert any(r["action"] == "ESCALATE" for r in sc_five_bad["recommendations"]), sc_five_bad["recommendations"]
 PYEOF
 then

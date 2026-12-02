@@ -195,8 +195,8 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
     unck_n = max(0, safe_int(mr.get("unchecked_side_effects_count"), 0))
     if unck_n > 0:
         hindering.append(
-            f"{unck_n:,} fast-tier {_plural(unck_n, 'session')} ran irreversible actions "
-            "without stronger-model verification."
+            f"{unck_n:,} fast-tier {_plural(unck_n, 'session')} ran irreversible side effects "
+            "without passing verification checks or a stronger-tier gate."
         )
 
     hooks_rows = [h for h in _as_list(hh.get("hooks")) if isinstance(h, dict)]
@@ -275,11 +275,16 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
 
 def _quick_win_bullets(agg, mr, has_data):
     quick_wins = []
+    # Never treat observational INVESTIGATE items as model-routing escalations in quick_wins.
     mr_recs = [
         r for r in _as_list(mr.get("recommendations"))
         if isinstance(r, dict) and str(r.get("action") or "").upper() in ("ADD_CHECK", "ESCALATE", "DOWNGRADE")
     ]
-    sk_recs = [r for r in _as_list(agg.get("skill_recommendations")) if isinstance(r, dict)]
+    raw_sk_recs = [r for r in _as_list(agg.get("skill_recommendations")) if isinstance(r, dict)]
+    sk_recs = sorted(
+        raw_sk_recs,
+        key=lambda r: (0 if str(r.get("action") or "").strip().lower() == "create_hook" else 1),
+    )
     for rec in mr_recs[:2]:
         sug = _humanize_shapes(str(rec.get("suggestion") or rec.get("reason") or "").strip())
         if not sug and rec.get("target"):
@@ -287,7 +292,8 @@ def _quick_win_bullets(agg, mr, has_data):
         if sug:
             quick_wins.append(sug)
     for rec in sk_recs[:2]:
-        act = str(rec.get("action") or "update").strip().capitalize()
+        raw_act = str(rec.get("action") or "update").strip().lower()
+        act = "Create hook for" if raw_act == "create_hook" else raw_act.capitalize()
         tgt = str(rec.get("target") or "").strip()
         sug = _humanize_shapes(str(rec.get("suggestion") or rec.get("reason") or "").strip())
         if tgt and sug:

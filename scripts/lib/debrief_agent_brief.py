@@ -18,6 +18,27 @@ def _clean_text(val):
     return ""
 
 
+def _format_failure_proof(items, limit=2):
+    """Format up to `limit` top failure signatures as concise plain text."""
+    if not isinstance(items, list):
+        return ""
+    parts = []
+    for f in items[:limit]:
+        if not isinstance(f, dict):
+            continue
+        cmd = str(f.get("command") or f.get("tool") or "").strip()
+        rsn = str(f.get("reason") or "").strip()
+        cnt = safe_int(f.get("count"), 0)
+        rec_n = safe_int(f.get("recovered"), 0)
+        if not cmd or cnt <= 0:
+            continue
+        if rsn:
+            parts.append(f"{cmd}: {rsn} ({cnt}x, {rec_n} recovered)")
+        else:
+            parts.append(f"{cmd} ({cnt}x, {rec_n} recovered)")
+    return "; ".join(parts)
+
+
 def build_agent_brief(agg, syn=None):
     """Build a deterministic, content-free optimization payload for downstream agents."""
     agg = agg if isinstance(agg, dict) else {}
@@ -121,17 +142,22 @@ def build_agent_brief(agg, syn=None):
                 " ".join(sugs[:2]),
             )
 
-    # P1: Model routing safety checks (fast-tier unchecked irreversible side effects).
+    # P1: Model routing safety checks (unchecked irreversible side effects).
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
     mr_recs = [r for r in mr.get("recommendations") if isinstance(r, dict)] if isinstance(mr.get("recommendations"), list) else []
     for rec in mr_recs:
         act = str(rec.get("action") or "").strip().lower()
         if act == "add_check":
+            ev_txt = str(rec.get("reason") or "").strip()
+            ev_pkt = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else {}
+            proof = _format_failure_proof(ev_pkt.get("top_failures"), limit=2)
+            if proof:
+                ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
             _add_action(
                 "P1",
                 "model_routing_add_check",
                 rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
-                rec.get("reason") or "",
+                ev_txt,
                 rec.get("suggestion") or "",
             )
 
@@ -164,22 +190,31 @@ def build_agent_brief(agg, syn=None):
 
     for rec in mr_recs:
         act = str(rec.get("action") or "").strip().lower()
-        if act in ("escalate", "downgrade"):
+        if act in ("escalate", "investigate", "downgrade"):
+            ev_txt = str(rec.get("reason") or "").strip()
+            ev_pkt = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else {}
+            proof = _format_failure_proof(ev_pkt.get("top_failures"), limit=2)
+            if proof:
+                ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
             _add_action(
                 "P2",
                 f"model_routing_{act}",
                 rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
-                rec.get("reason") or "",
+                ev_txt,
                 rec.get("suggestion") or "",
             )
 
     for rec in (agg.get("skill_recommendations") if isinstance(agg.get("skill_recommendations"), list) else [])[:6]:
         if isinstance(rec, dict):
+            ev_txt = str(rec.get("reason") or "").strip()
+            proof = _format_failure_proof(rec.get("evidence_failures"), limit=2)
+            if proof:
+                ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
             _add_action(
                 "P2",
                 f"skill_{str(rec.get('action') or 'modify').lower()}",
                 rec.get("target") or "",
-                rec.get("reason") or "",
+                ev_txt,
                 rec.get("suggestion") or "",
             )
 

@@ -1254,8 +1254,44 @@ td .card-hint, th .card-hint { margin: 0; font-size: var(--fs-6); }
   text-transform: uppercase;
 }
 .act-create { color: var(--evidence-ink); }
+.act-create_hook,
+.rec-action-create_hook {
+  color: var(--evidence-ink);
+  background: var(--evidence-soft);
+  border: 1px solid var(--evidence);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
 .act-modify { color: var(--direction); }
 .act-remove { color: var(--adverse-ink); }
+.status-badge.rec-action-investigate,
+.rec-action-investigate {
+  color: var(--briefing-ink);
+  background: var(--direction-soft);
+  border: 1px solid var(--direction);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.rec-proof {
+  margin-top: var(--s1);
+  padding: var(--s1) var(--s2);
+  background: var(--subtle);
+  border-left: 2px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-6);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.rec-proof code {
+  border: 0;
+  padding: 0;
+  color: var(--ink);
+  white-space: normal;
+}
 
 .coach-item {
   padding: 0 0 0 var(--s3);
