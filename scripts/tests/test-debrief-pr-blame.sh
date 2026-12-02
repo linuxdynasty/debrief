@@ -41,6 +41,10 @@ for body in [
     "Not a blocker for this release.",
     "Non-critical cleanup suggestion.",
     "High confidence that this matches the spec.",
+    "Not a real blocker for this release.",
+    "Not much of a blocker here.",
+    "Not really such a blocker in practice.",
+    "Not quite blocking, just a note.",
 ]:
     meta = gh.parse_finding_meta(body, author_login="reviewer")
     assert meta["severity"] != "P1", (body, meta)
@@ -69,11 +73,19 @@ with open(gh.__file__, encoding="utf-8") as fh:
 assert "eshu" not in src, "hardcoded eshu reference still present in debrief_github.py"
 
 # Generic test_dsn phrase + DEBRIEF_TIMING_NOISE_PHRASES env override work
-dsn_meta = gh.parse_finding_meta(
+for dsn_body in [
     "**P1** · runtime-proof-gap\nNeeds POSTGRES_TEST_DSN to run integration test.",
+    "**P1** · runtime-proof-gap: skipped because TEST_DSN is unset",
+]:
+    dsn_meta = gh.parse_finding_meta(dsn_body, author_login="reviewer")
+    assert dsn_meta["is_timing_noise"] is True, (dsn_body, dsn_meta)
+
+# Prose P1 mentioning test_dsn must NOT be coerced into runtime-proof-gap timing noise
+dsn_prose_meta = gh.parse_finding_meta(
+    "Critical: test_dsn is committed in plaintext in CI config",
     author_login="reviewer",
 )
-assert dsn_meta["is_timing_noise"] is True, dsn_meta
+assert dsn_prose_meta["severity"] == "P1" and dsn_prose_meta["is_timing_noise"] is False, dsn_prose_meta
 
 os.environ["DEBRIEF_TIMING_NOISE_PHRASES"] = "custom sandbox skip,offline lab"
 try:

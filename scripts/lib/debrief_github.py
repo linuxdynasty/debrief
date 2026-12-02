@@ -38,7 +38,7 @@ WORD_SEV_RE = re.compile(r"\b(critical|blocker|blocking|high|medium|warning|low|
 WORD_NEG_PREFIX_RE = re.compile(
     r"(?:\b(?:not|no|non|never|neither|nor|hardly|barely|without|"
     r"isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)"
-    r"(?:\s+(?:a|an|the|really|strictly|truly|very|necessarily|actually|currently|considered)){0,2}"
+    r"(?:\s+(?:a|an|the|really|real|strictly|truly|very|quite|such|much|of|necessarily|actually|currently|considered)){0,3}"
     r"[\s-]+)$",
     re.I,
 )
@@ -300,7 +300,7 @@ def parse_finding_meta(body, author_login="", reviewer_source="", path=""):
             sev = bm.group(1).upper()
         else:
             sev = _match_word_severity(txt[:400])
-        if any(k in low for k in ("ci pending", "not yet observed", "sandbox has no database", "blocked offline", "test_dsn")):
+        if any(k in low for k in ("ci pending", "not yet observed", "sandbox has no database", "blocked offline")):
             cat = "runtime-proof-gap"
         elif any(k in low for k in ("overclaim", "overstates", "contradicts", "pr description", "pr body", "claim")):
             cat = "evidence-overclaim"
