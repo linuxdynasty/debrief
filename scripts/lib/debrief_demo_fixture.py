@@ -77,13 +77,23 @@ def _derive_repositories(metas):
 def _derive_by_harness(metas):
     rows = {}
     for m in metas:
-        h = rows.setdefault(m["harness"], {"sessions": 0, "facets": 0, "prompts": 0, "tool_calls": 0, "errors": 0, "top_sessions": 0})
+        h = rows.setdefault(m["harness"], {
+            "sessions": 0, "facets": 0, "prompts": 0, "tool_calls": 0,
+            "errors": 0, "top_sessions": 0,
+            "tokens_in": 0, "tokens_out": 0,
+            "attributed_tokens_in": 0.0, "attributed_tokens_out": 0.0,
+        })
         h["sessions"] += 1
         h["top_sessions"] += 1
         h["facets"] += 1
         h["prompts"] += safe_int(m.get("prompts"))
         h["tool_calls"] += safe_int(m.get("tool_calls"))
         h["errors"] += sum(safe_int(v) for v in (m.get("error_categories") or {}).values())
+    for v in rows.values():
+        v["tokens_in"] = v["prompts"] * 9100
+        v["tokens_out"] = v["prompts"] * 3100
+        v["attributed_tokens_in"] = float(v["prompts"] * 7100)
+        v["attributed_tokens_out"] = float(v["prompts"] * 2400)
     return {k: rows[k] for k in sorted(rows)}
 
 

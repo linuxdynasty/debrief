@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from debrief_common import (
     META_SCHEMA_VERSION,
     canon_skill,
+    canonical_token_fields,
     categorize_error,
     classify_interjection,
     epoch_to_iso,
@@ -15,6 +16,7 @@ from debrief_common import (
     lang_from_path,
     load_json_lines,
     safe_int,
+    session_models_from_tokens_by_model,
     skill_from_read_path,
     truncate_text,
     ts_to_epoch,
@@ -94,11 +96,45 @@ def _skill_from_read_skill(args):
     return canon_skill(name)
 
 
-def _usage_cache_read(usage):
-    val = usage.get("cache_read_tokens")
-    if val is None:
-        val = usage.get("cached_tokens")
-    return max(0, safe_int(val, 0))
+def _parse_muse_usage(usage):
+    """Return disjoint (fresh_in, out, cache_read, cache_write) from Muse usage."""
+    if not isinstance(usage, dict):
+        return 0, 0, 0, 0
+    out_tok = max(0, safe_int(
+        usage.get("output_tokens") if usage.get("output_tokens") is not None else usage.get("completion_tokens"), 0
+    ))
+    pt_det = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    in_det = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
+    if usage.get("cache_read_input_tokens") is not None or usage.get("cache_creation_input_tokens") is not None:
+        fresh = max(0, safe_int(usage.get("input_tokens"), 0))
+        cr = max(0, safe_int(usage.get("cache_read_input_tokens"), 0))
+        cw = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))
+        return fresh, out_tok, cr, cw
+
+    cr_raw = (
+        usage.get("cache_read_tokens")
+        if usage.get("cache_read_tokens") is not None
+        else usage.get("cached_tokens")
+        if usage.get("cached_tokens") is not None
+        else usage.get("cached_input_tokens")
+        if usage.get("cached_input_tokens") is not None
+        else pt_det.get("cached_tokens")
+        if pt_det.get("cached_tokens") is not None
+        else in_det.get("cached_tokens")
+    )
+    cw_raw = (
+        usage.get("cache_write_tokens")
+        if usage.get("cache_write_tokens") is not None
+        else usage.get("cache_write_input_tokens")
+    )
+    cr = max(0, safe_int(cr_raw, 0))
+    cw = max(0, safe_int(cw_raw, 0))
+    has_prompt_tokens = usage.get("prompt_tokens") is not None and usage.get("input_tokens") is None
+    raw_in = max(0, safe_int(
+        usage.get("input_tokens") if usage.get("input_tokens") is not None else usage.get("prompt_tokens"), 0
+    ))
+    fresh = max(0, raw_in - cr - cw) if (has_prompt_tokens or raw_in >= cr + cw) else raw_in
+    return fresh, out_tok, cr, cw
 
 
 def extract_session(path, mtime=0.0):
@@ -117,7 +153,6 @@ def extract_session(path, mtime=0.0):
     languages = Counter()
     subagents = 0
     subagent_roles = Counter()
-    session_models = Counter()
     skill_loads = set()
     skill_first_model_turn = {}
     skill_first_asst = {}
@@ -138,8 +173,8 @@ def extract_session(path, mtime=0.0):
     git_pushes = 0
     model_turns = 0
     has_model_completed = False
-    mc_tokens_in = mc_tokens_out = mc_cache_read = mc_cache_write = 0
-    fb_tokens_in = fb_tokens_out = fb_cache_read = fb_cache_write = 0
+    mc_tokens_fresh = mc_tokens_out = mc_cache_read = mc_cache_write = 0
+    fb_tokens_fresh = fb_tokens_out = fb_cache_read = fb_cache_write = 0
     model_duration_ms = 0
     post_in = defaultdict(float)
     post_out = defaultdict(float)
@@ -217,7 +252,6 @@ def extract_session(path, mtime=0.0):
         elif pt == "run.model.configured":
             mid = inner.get("model_id")
             if isinstance(mid, str) and mid:
-                session_models[mid[:60]] += 1
                 mc_tracker.set_model(mid[:60])
                 fb_tracker.set_model(mid[:60])
         elif pt == "subagent.control.spawn_accepted":
@@ -248,12 +282,9 @@ def extract_session(path, mtime=0.0):
             elif len(subagent_runs) < 12 and (summ or errk):
                 subagent_runs.append({"role": "subagent", "summary": summ, "error_kind": errk})
         elif pt == "subagent.control.runtime_observed":
-            usage = inner.get("usage") if isinstance(inner.get("usage"), dict) else {}
-            f_in = max(0, safe_int(usage.get("input_tokens"), 0))
-            f_out = max(0, safe_int(usage.get("output_tokens"), 0))
-            f_cr = _usage_cache_read(usage)
-            f_cw = max(0, safe_int(usage.get("cache_write_tokens"), 0))
-            fb_tokens_in += f_in
+            f_fresh, f_out, f_cr, f_cw = _parse_muse_usage(inner.get("usage"))
+            f_in = f_fresh + f_cr + f_cw
+            fb_tokens_fresh += f_fresh
             fb_tokens_out += f_out
             fb_cache_read += f_cr
             fb_cache_write += f_cw
@@ -321,12 +352,9 @@ def extract_session(path, mtime=0.0):
             elif ek == "model_completed":
                 has_model_completed = True
                 model_turns += 1
-                usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-                t_in = max(0, safe_int(usage.get("input_tokens"), 0))
-                t_out = max(0, safe_int(usage.get("output_tokens"), 0))
-                t_cr = _usage_cache_read(usage)
-                t_cw = max(0, safe_int(usage.get("cache_write_tokens"), 0))
-                mc_tokens_in += t_in
+                t_fresh, t_out, t_cr, t_cw = _parse_muse_usage(ev.get("usage"))
+                t_in = t_fresh + t_cr + t_cw
+                mc_tokens_fresh += t_fresh
                 mc_tokens_out += t_out
                 mc_cache_read += t_cr
                 mc_cache_write += t_cw
@@ -429,11 +457,11 @@ def extract_session(path, mtime=0.0):
     error_samples = hooks.samples + error_samples
     dur_min = round((last_ep - first_ep) / 60.0, 2) if (first_ep and last_ep and last_ep >= first_ep) else 0.0
     if has_model_completed:
-        tokens_in, tokens_out = mc_tokens_in, mc_tokens_out
+        tokens_fresh, tokens_out = mc_tokens_fresh, mc_tokens_out
         tokens_cache_read, tokens_cache_write = mc_cache_read, mc_cache_write
         attr_in, attr_out, attr_cr, attr_cw = post_in, post_out, post_cr, post_cw
     else:
-        tokens_in, tokens_out = fb_tokens_in, fb_tokens_out
+        tokens_fresh, tokens_out = fb_tokens_fresh, fb_tokens_out
         tokens_cache_read, tokens_cache_write = fb_cache_read, fb_cache_write
         attr_in, attr_out, attr_cr, attr_cw = fb_post_in, fb_post_out, fb_post_cr, fb_post_cw
     turns_after_skill_load = {
@@ -445,6 +473,12 @@ def extract_session(path, mtime=0.0):
         for sk in sorted(skill_loads)
     }
 
+    routing_meta = finalize_routing_meta(
+        mc_tracker if has_model_completed else fb_tracker,
+        tools=tools, errors=errors, edited_files=edited_files,
+        prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit=commit,
+    )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
         "id": sess_id,
@@ -469,7 +503,7 @@ def extract_session(path, mtime=0.0):
         "skill_loads": sorted(skill_loads),
         "subagents": subagents,
         "subagent_roles": dict(subagent_roles),
-        "session_models": dict(session_models),
+        "session_models": session_models_from_tokens_by_model(routing_meta["tokens_by_model"]),
         "max_depth": max_depth,
         "parent_session": parent_id,
         "child_sessions": sorted(child_ids),
@@ -479,10 +513,12 @@ def extract_session(path, mtime=0.0):
         "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
-        "tokens_in": tokens_in,
-        "tokens_out": tokens_out,
-        "tokens_cache_read": tokens_cache_read,
-        "tokens_cache_write": tokens_cache_write,
+        **canonical_token_fields(
+            fresh=tokens_fresh,
+            cache_read=tokens_cache_read,
+            cache_write=tokens_cache_write,
+            out=tokens_out,
+        ),
         "model_duration_ms": model_duration_ms,
         "turns_after_skill_load": turns_after_skill_load,
         "post_load_attribution": {
@@ -497,12 +533,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
-    meta.update(finalize_routing_meta(
-        mc_tracker if has_model_completed else fb_tracker,
-        tools=tools, errors=errors, edited_files=edited_files,
-        prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
-        error_categories=error_cats, base_branch=branch, base_commit=commit,
-    ))
+    meta.update(routing_meta)
     digest = {
         "session_id": sess_id,
         "harness": "muse",

@@ -63,7 +63,8 @@ def session_health_stats(metas, skill_costs):
             if mod and c > 0 and mod != "<synthetic>":
                 models[str(mod)] += c
 
-        tok = safe_int(m.get("tokens_in"), 0) + safe_int(m.get("tokens_out"), 0)
+        tin_raw = m.get("tokens_in_total") if m.get("tokens_in_total") is not None else m.get("tokens_in")
+        tok = max(0, safe_int(tin_raw, 0)) + max(0, safe_int(m.get("tokens_out"), 0))
         errs = sum(safe_int(v, 0) for v in (m.get("errors") or {}).values())
         dur = safe_float(m.get("duration_minutes"), 0.0)
         prompts = safe_int(m.get("prompts"), 0)
@@ -93,17 +94,26 @@ def session_health_stats(metas, skill_costs):
 
     cache_by_harness = {}
     for h, c in sorted(((skill_costs or {}).get("by_harness") or {}).items()):
-        tin = safe_float(c.get("tokens_in"), 0.0)
-        cr = safe_float(c.get("tokens_cache_read"), 0.0)
-        cw = safe_float(c.get("tokens_cache_write"), 0.0)
-        if tin > 0:
-            hit_pct = round(100.0 * min(cr, tin) / tin, 1)
-            write_pct = round(100.0 * min(cw, tin) / tin, 1)
+        tin_raw = max(
+            0.0,
+            safe_float(
+                c.get("tokens_in_total") if c.get("tokens_in_total") is not None else c.get("tokens_in"),
+                0.0,
+            ),
+        )
+        cr = max(0.0, safe_float(c.get("tokens_cache_read"), 0.0))
+        cw = max(0.0, safe_float(c.get("tokens_cache_write"), 0.0))
+        denom = max(tin_raw, cr + cw)
+        if denom > 0:
+            hit_pct = round(100.0 * cr / denom, 1)
+            write_pct = round(100.0 * cw / denom, 1)
+            if hit_pct + write_pct > 100.0:
+                write_pct = round(max(0.0, 100.0 - hit_pct), 1)
             fresh_pct = round(max(0.0, 100.0 - hit_pct - write_pct), 1)
         else:
             hit_pct = write_pct = fresh_pct = 0.0
         cache_by_harness[h] = {
-            "tokens_in": int(round(tin)),
+            "tokens_in": int(round(denom)),
             "cache_hit_pct": hit_pct,
             "cache_write_pct": write_pct,
             "fresh_pct": fresh_pct,

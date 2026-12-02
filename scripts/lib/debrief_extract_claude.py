@@ -8,6 +8,7 @@ from pathlib import Path
 from debrief_common import (
     META_SCHEMA_VERSION,
     canon_skill,
+    canonical_token_fields,
     categorize_error,
     classify_interjection,
     epoch_to_iso,
@@ -16,6 +17,7 @@ from debrief_common import (
     load_json_lines,
     read_json,
     safe_int,
+    session_models_from_tokens_by_model,
     skill_from_path,
     skill_from_read_path,
     truncate_text,
@@ -24,7 +26,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
-from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
+from debrief_routing import ModelTurnTracker, finalize_routing_meta
 
 
 def _claude_config_dir():
@@ -286,19 +288,20 @@ def extract_session(path, mtime=0.0):
     skill_first_turn = {}
     subagents = 0
     subagent_roles = Counter()
-    session_models = Counter()
     msg_hours = Counter()
     gaps = []
     use_id_to_tool = {}
     use_id_to_turn = {}
     assistant_turn = 0
-    last_assistant_msg_id = None
+    seen_mids = set()
+    flushed_usage = {}
+    pending_msg = None
     first_ep = None
     last_ep = None
     last_assistant_ep = None
     git_commits = 0
     git_pushes = 0
-    tokens_in = 0
+    tokens_fresh = 0
     tokens_out = 0
     tokens_cache_read = 0
     tokens_cache_write = 0
@@ -307,6 +310,44 @@ def extract_session(path, mtime=0.0):
     post_cr = defaultdict(float)
     post_cw = defaultdict(float)
     post_err = defaultdict(float)
+
+    def _flush_pending():
+        nonlocal pending_msg, tokens_fresh, tokens_out, tokens_cache_read, tokens_cache_write
+        if pending_msg is None:
+            return
+        mid = pending_msg["mid"]
+        mdl = pending_msg["mdl"]
+        f = pending_msg["fresh"]
+        cr = pending_msg["cr"]
+        cw = pending_msg["cw"]
+        out = pending_msg["out"]
+        pending_msg = None
+        if mid:
+            pf, pcr, pcw, po = flushed_usage.get(mid, (0, 0, 0, 0))
+            df = max(0, f - pf)
+            dcr = max(0, cr - pcr)
+            dcw = max(0, cw - pcw)
+            do = max(0, out - po)
+            flushed_usage[mid] = (max(f, pf), max(cr, pcr), max(cw, pcw), max(out, po))
+        else:
+            df, dcr, dcw, do = f, cr, cw, out
+        turn_in = df + dcr + dcw
+        if not (turn_in or do):
+            return
+        tokens_fresh += df
+        tokens_cache_read += dcr
+        tokens_cache_write += dcw
+        tokens_out += do
+        model_tracker.record_turn(
+            mdl, inp=turn_in, out=do, cache_read=dcr, cache_write=dcw, count_turn=False,
+        )
+        if skill_loads:
+            n_sk = float(len(skill_loads))
+            for sk in skill_loads:
+                post_in[sk] += turn_in / n_sk
+                post_out[sk] += do / n_sk
+                post_cr[sk] += dcr / n_sk
+                post_cw[sk] += dcw / n_sk
 
     user_prompts = []
     interjection_reasons = Counter()
@@ -356,33 +397,43 @@ def extract_session(path, mtime=0.0):
             )
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
-            assistants += 1
             mid = msg.get("id") or rec.get("requestId")
-            is_new_turn = not mid or mid != last_assistant_msg_id
+            if pending_msg is not None and (not mid or mid != pending_msg["mid"]):
+                _flush_pending()
+            is_new_turn = not mid or mid not in seen_mids
             if is_new_turn:
+                assistants += 1
                 assistant_turn += 1
-                last_assistant_msg_id = mid
+                if mid:
+                    seen_mids.add(mid)
             if ep is not None:
                 last_assistant_ep = ep
             mdl = msg.get("model")
-            clean_mdl = clean_model_name(mdl) if isinstance(mdl, str) else ""
-            if clean_mdl:
-                session_models[clean_mdl] += 1
+            mdl_s = mdl if isinstance(mdl, str) else ""
+            if is_new_turn:
+                model_tracker.record_turn(mdl_s, count_turn=True)
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
             inp_tok = max(0, safe_int(usage.get("input_tokens"), 0))
             cw_tok = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))
             cr_tok = max(0, safe_int(usage.get("cache_read_input_tokens"), 0))
             out_tok = max(0, safe_int(usage.get("output_tokens"), 0))
-            tokens_in += inp_tok + cw_tok + cr_tok
-            tokens_cache_write += cw_tok
-            tokens_cache_read += cr_tok
-            tokens_out += out_tok
-            turn_in = inp_tok + cw_tok + cr_tok
-            model_tracker.record_turn(
-                mdl if isinstance(mdl, str) else "",
-                inp=turn_in, out=out_tok, cache_read=cr_tok, cache_write=cw_tok,
-                count_turn=is_new_turn,
-            )
+            if pending_msg is not None and mid and pending_msg["mid"] == mid:
+                if not pending_msg["mdl"] and mdl_s:
+                    pending_msg["mdl"] = mdl_s
+                    model_tracker.set_model(mdl_s)
+                pending_msg["fresh"] = max(pending_msg["fresh"], inp_tok)
+                pending_msg["cr"] = max(pending_msg["cr"], cr_tok)
+                pending_msg["cw"] = max(pending_msg["cw"], cw_tok)
+                pending_msg["out"] = max(pending_msg["out"], out_tok)
+            else:
+                pending_msg = {
+                    "mid": mid or "",
+                    "mdl": mdl_s,
+                    "fresh": inp_tok,
+                    "cr": cr_tok,
+                    "cw": cw_tok,
+                    "out": out_tok,
+                }
             txt_parts = []
             blocks = msg.get("content")
             for block in (blocks if isinstance(blocks, list) else []):
@@ -451,19 +502,15 @@ def extract_session(path, mtime=0.0):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
                             git_pushes += 1
-            if skill_loads and (turn_in or out_tok):
-                n_sk = float(len(skill_loads))
-                for sk in skill_loads:
-                    post_in[sk] += turn_in / n_sk
-                    post_out[sk] += out_tok / n_sk
-                    post_cr[sk] += cr_tok / n_sk
-                    post_cw[sk] += cw_tok / n_sk
+            if not mid:
+                _flush_pending()
             joined = truncate_text(" ".join(txt_parts), 280)
             if joined:
                 assistant_tail.append(joined)
                 if len(assistant_tail) > 3:
                     assistant_tail.pop(0)
         elif rtype == "user":
+            _flush_pending()
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
             content = msg.get("content") or []
             user_txt = ""
@@ -525,6 +572,8 @@ def extract_session(path, mtime=0.0):
                 if len(user_prompts) < 8:
                     user_prompts.append(clean_u)
 
+    _flush_pending()
+
     team_lead = ""
     is_team_lead = False
     if team_id:
@@ -546,6 +595,12 @@ def extract_session(path, mtime=0.0):
         sk: max(1, assistants - first_t + 1)
         for sk, first_t in sorted(skill_first_turn.items())
     }
+    routing_meta = finalize_routing_meta(
+        model_tracker, tools=tools, errors=errors,
+        edited_files=edited_files, prompts=user_prompts,
+        interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit="",
+    )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
         "id": sess_id,
@@ -570,7 +625,7 @@ def extract_session(path, mtime=0.0):
         "skill_loads": sorted(skill_loads),
         "subagents": subagents,
         "subagent_roles": dict(subagent_roles),
-        "session_models": dict(session_models),
+        "session_models": session_models_from_tokens_by_model(routing_meta["tokens_by_model"]),
         "max_depth": 1 if (subagents or parent_id) else 0,
         "parent_session": parent_id,
         "child_sessions": [],
@@ -583,10 +638,12 @@ def extract_session(path, mtime=0.0):
         "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
-        "tokens_in": tokens_in,
-        "tokens_out": tokens_out,
-        "tokens_cache_read": tokens_cache_read,
-        "tokens_cache_write": tokens_cache_write,
+        **canonical_token_fields(
+            fresh=tokens_fresh,
+            cache_read=tokens_cache_read,
+            cache_write=tokens_cache_write,
+            out=tokens_out,
+        ),
         "turns_after_skill_load": turns_after_skill_load,
         "post_load_attribution": {
             sk: {
@@ -600,12 +657,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
-    meta.update(finalize_routing_meta(
-        model_tracker, tools=tools, errors=errors,
-        edited_files=edited_files, prompts=user_prompts,
-        interjection_reasons=interjection_reasons, subagents=subagents,
-        error_categories=error_cats, base_branch=branch, base_commit="",
-    ))
+    meta.update(routing_meta)
     digest = {
         "session_id": sess_id,
         "harness": "claude",

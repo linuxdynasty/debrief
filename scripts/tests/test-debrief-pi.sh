@@ -67,7 +67,7 @@ m = json.load(open(sys.argv[1]))
 p = json.load(open(sys.argv[2]))
 assert m["id"] == "aabbccdd-1111-2222-3333-444444444444", m["id"]
 assert m["project"] == "/repo/pioneer", m["project"]
-assert m["harness"] == "pi" and m["meta_version"] == 10, m
+assert m["harness"] == "pi" and m["meta_version"] == 11, m
 assert p["sessions_discovered"] == 1, p
 PYEOF
 else
@@ -88,12 +88,14 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert m["model"] == "deepseek/deepseek-v4-pro", m["model"]
 PYEOF
-	python3 - "${META}" <<'PYEOF' && ok "V5 sums input/output tokens across assistant usage records" || no "V5 sums input/output tokens across assistant usage records"
+	python3 - "${META}" <<'PYEOF' && ok "V5 sums canonical inclusive input/cache/output tokens across assistant usage records" || no "V5 sums canonical inclusive input/cache/output tokens across assistant usage records"
 import json, sys
 m = json.load(open(sys.argv[1]))
-assert m["tokens_in"] == 1500, m["tokens_in"]
-assert m["tokens_out"] == 150, m["tokens_out"]
+assert m["tokens_input_fresh"] == 1500, m["tokens_input_fresh"]
 assert m["tokens_cache_read"] == 400, m["tokens_cache_read"]
+assert m["tokens_cache_write"] == 0, m["tokens_cache_write"]
+assert m["tokens_in_total"] == 1900 and m["tokens_in"] == 1900, m
+assert m["tokens_out"] == 150, m["tokens_out"]
 PYEOF
 	python3 - "${META}" <<'PYEOF' && ok "V6 counts only isError toolResult entries, keyed by tool name" || no "V6 counts only isError toolResult entries, keyed by tool name"
 import json, sys

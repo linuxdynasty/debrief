@@ -238,7 +238,12 @@ def cmd_aggregate(args):
     hours = Counter()
     gaps_with_harness = []
     projects = Counter()
-    by_harness = defaultdict(lambda: {"sessions": 0, "top_sessions": 0, "facets": 0, "prompts": 0, "tool_calls": 0, "errors": 0})
+    by_harness = defaultdict(lambda: {
+        "sessions": 0, "top_sessions": 0, "facets": 0,
+        "prompts": 0, "tool_calls": 0, "errors": 0,
+        "tokens_in": 0, "tokens_out": 0,
+        "attributed_tokens_in": 0.0, "attributed_tokens_out": 0.0,
+    })
     dates = set()
     total_prompts = total_tools = total_commits = total_pushes = 0
 
@@ -255,6 +260,9 @@ def cmd_aggregate(args):
         by_harness[h]["prompts"] += p_cnt
         by_harness[h]["tool_calls"] += t_cnt
         by_harness[h]["errors"] += e_cnt
+        tin_raw = m.get("tokens_in_total") if m.get("tokens_in_total") is not None else m.get("tokens_in")
+        by_harness[h]["tokens_in"] += max(0, safe_int(tin_raw, 0))
+        by_harness[h]["tokens_out"] += max(0, safe_int(m.get("tokens_out"), 0))
         total_prompts += p_cnt
         total_tools += t_cnt
         total_commits += int(m.get("git_commits") or 0)
@@ -286,6 +294,10 @@ def cmd_aggregate(args):
     interjections["reasons"] = ij_reasons
     skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths)
     skill_costs = attribute_skill_costs(metas.values(), skill_sizes=skill_sizes)
+    for h, c in (skill_costs.get("by_harness") or {}).items():
+        if h in by_harness:
+            by_harness[h]["attributed_tokens_in"] = c.get("attributed_tokens_in", 0.0)
+            by_harness[h]["attributed_tokens_out"] = c.get("attributed_tokens_out", 0.0)
     mined_skills = Counter(skill_costs["mined_skills"])
     repositories = repo_stats(metas, children)
 

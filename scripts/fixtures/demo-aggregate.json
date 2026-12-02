@@ -1,26 +1,38 @@
 {
   "by_harness": {
     "agy": {
+      "attributed_tokens_in": 1356100.0,
+      "attributed_tokens_out": 458400.0,
       "errors": 53,
       "facets": 20,
       "prompts": 191,
       "sessions": 20,
+      "tokens_in": 1738100,
+      "tokens_out": 592100,
       "tool_calls": 537,
       "top_sessions": 20
     },
     "claude": {
+      "attributed_tokens_in": 674500.0,
+      "attributed_tokens_out": 228000.0,
       "errors": 15,
       "facets": 12,
       "prompts": 95,
       "sessions": 12,
+      "tokens_in": 864500,
+      "tokens_out": 294500,
       "tool_calls": 281,
       "top_sessions": 12
     },
     "muse": {
+      "attributed_tokens_in": 1789200.0,
+      "attributed_tokens_out": 604800.0,
       "errors": 66,
       "facets": 30,
       "prompts": 252,
       "sessions": 30,
+      "tokens_in": 2293200,
+      "tokens_out": 781200,
       "tool_calls": 737,
       "top_sessions": 30
     }

@@ -12,12 +12,14 @@ from collections import Counter, defaultdict
 from debrief_common import (
     META_SCHEMA_VERSION,
     canon_skill,
+    canonical_token_fields,
     categorize_error,
     classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
     lang_from_path,
     safe_int,
+    session_models_from_tokens_by_model,
     skill_from_read_path,
     truncate_text,
     ts_to_epoch,
@@ -231,7 +233,7 @@ def extract_session(path, mtime=0.0):
     prompts = assistants = subagents = 0
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles = Counter()
-    session_models, msg_hours, interjection_reasons = Counter(), Counter(), Counter()
+    msg_hours, interjection_reasons = Counter(), Counter()
     skill_loads, first_skill_turn = set(), {}
     touched_seen, touched_files = set(), []
     user_prompts, assistant_tail, subagent_runs, error_samples = [], [], [], []
@@ -242,9 +244,17 @@ def extract_session(path, mtime=0.0):
     gaps = []
     git_commits = git_pushes = 0
 
-    tokens = [0, 0, 0, 0]
+    tokens = [0, 0, 0, 0]  # [fresh_in, out, cache_read, cache_write]
     post_tokens = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
     post_err = defaultdict(float)
+
+    def _accrue_post(turn_in, out_tok, cr_tok, cw_tok):
+        if skill_loads and (turn_in or out_tok):
+            share = 1.0 / float(len(skill_loads))
+            vals = (turn_in, out_tok, cr_tok, cw_tok)
+            for name in skill_loads:
+                for idx, val in enumerate(vals):
+                    post_tokens[name][idx] += val * share
 
     for rec in _iter_records(path, skipped):
         ep = ts_to_epoch(rec.get("timestamp"))
@@ -269,7 +279,6 @@ def extract_session(path, mtime=0.0):
             model_id = rec.get("modelId")
             if isinstance(model_id, str) and model_id:
                 last_model = model_id[:60]
-                session_models[last_model] += 1
                 model_tracker.set_model(last_model)
                 changed_model = (
                     f"{provider}/{last_model}"[:80] if provider else last_model
@@ -302,22 +311,19 @@ def extract_session(path, mtime=0.0):
                 agents_model = msg.get("model")
                 if isinstance(agents_model, str) and agents_model and not last_model:
                     last_model = agents_model[:60]
-                    session_models[last_model] += 1
                 assistants += 1
                 if ep is not None:
                     last_assistant_ep = ep
-                usage = _usage_tuple(msg.get("usage"))
-                for idx, val in enumerate(usage):
-                    tokens[idx] += val
+                fresh_tok, out_tok, cr_tok, cw_tok = _usage_tuple(msg.get("usage"))
+                turn_in = fresh_tok + cr_tok + cw_tok
+                tokens[0] += fresh_tok
+                tokens[1] += out_tok
+                tokens[2] += cr_tok
+                tokens[3] += cw_tok
                 turn_model = (agents_model[:60] if isinstance(agents_model, str) and agents_model else last_model)
                 model_tracker.record_turn(
-                    turn_model, inp=usage[0], out=usage[1], cache_read=usage[2], cache_write=usage[3],
+                    turn_model, inp=turn_in, out=out_tok, cache_read=cr_tok, cache_write=cw_tok,
                 )
-                if skill_loads and (usage[0] or usage[1]):
-                    share = 1.0 / float(len(skill_loads))
-                    for name in skill_loads:
-                        for idx, val in enumerate(usage):
-                            post_tokens[name][idx] += val * share
                 short = truncate_text(_text_of(msg.get("content")), 280)
                 if short:
                     assistant_tail.append(short)
@@ -377,6 +383,7 @@ def extract_session(path, mtime=0.0):
                             git_commits += 1
                         if _GIT_PUSH_RE.search(command):
                             git_pushes += 1
+                _accrue_post(turn_in, out_tok, cr_tok, cw_tok)
             elif role == "toolResult":
                 tcid = str(msg.get("toolCallId") or "")
                 hooks.call_result(tcid, msg.get("isError") is not True)
@@ -402,12 +409,16 @@ def extract_session(path, mtime=0.0):
         elif etype == "compaction":
             hooks.note_compaction()
         elif etype == "usage":
-            u_vals = _usage_tuple(rec.get("usage"))
-            for idx, val in enumerate(u_vals):
-                tokens[idx] += val
+            fresh_tok, out_tok, cr_tok, cw_tok = _usage_tuple(rec.get("usage"))
+            turn_in = fresh_tok + cr_tok + cw_tok
+            tokens[0] += fresh_tok
+            tokens[1] += out_tok
+            tokens[2] += cr_tok
+            tokens[3] += cw_tok
             model_tracker.record_turn(
-                "", inp=u_vals[0], out=u_vals[1], cache_read=u_vals[2], cache_write=u_vals[3], count_turn=False,
+                "", inp=turn_in, out=out_tok, cache_read=cr_tok, cache_write=cw_tok, count_turn=False,
             )
+            _accrue_post(turn_in, out_tok, cr_tok, cw_tok)
 
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
@@ -426,6 +437,12 @@ def extract_session(path, mtime=0.0):
         name: max(1, assistants - turn + 1)
         for name, turn in sorted(first_skill_turn.items())
     }
+    routing_meta = finalize_routing_meta(
+        model_tracker, tools=tools, errors=errors,
+        edited_files=edited_files, prompts=user_prompts,
+        interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch="", base_commit="",
+    )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
         "id": sess_id,
@@ -451,7 +468,7 @@ def extract_session(path, mtime=0.0):
         "skill_loads": sorted(skill_loads),
         "subagents": subagents,
         "subagent_roles": dict(subagent_roles),
-        "session_models": dict(session_models),
+        "session_models": session_models_from_tokens_by_model(routing_meta["tokens_by_model"]),
         "max_depth": 1 if (subagents or parent_session) else 0,
         "parent_session": parent_session,
         "child_sessions": [],
@@ -461,10 +478,12 @@ def extract_session(path, mtime=0.0):
         "hook_health": hooks.to_meta(),
         "git_commits": git_commits,
         "git_pushes": git_pushes,
-        "tokens_in": tokens[0],
-        "tokens_out": tokens[1],
-        "tokens_cache_read": tokens[2],
-        "tokens_cache_write": tokens[3],
+        **canonical_token_fields(
+            fresh=tokens[0],
+            cache_read=tokens[2],
+            cache_write=tokens[3],
+            out=tokens[1],
+        ),
         "model": session_model,
         "turns_after_skill_load": turns_after_skill_load,
         "post_load_attribution": {
@@ -479,12 +498,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
     }
-    meta.update(finalize_routing_meta(
-        model_tracker, tools=tools, errors=errors,
-        edited_files=edited_files, prompts=user_prompts,
-        interjection_reasons=interjection_reasons, subagents=subagents,
-        error_categories=error_cats, base_branch="", base_commit="",
-    ))
+    meta.update(routing_meta)
     digest = {
         "session_id": sess_id,
         "harness": "pi",

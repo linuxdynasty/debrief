@@ -10,12 +10,14 @@ from collections import Counter, defaultdict
 from debrief_common import (
     META_SCHEMA_VERSION,
     canon_skill,
+    canonical_token_fields,
     categorize_error,
     classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
     lang_from_path,
     safe_int,
+    session_models_from_tokens_by_model,
     skill_from_read_path,
     truncate_text,
     ts_to_epoch,
@@ -126,6 +128,7 @@ def _extract_model_name(raw_model):
 
 
 def _parse_tokens(tok):
+    """Return disjoint (fresh_in, out, cache_read, cache_write) from OpenCode token dict."""
     if not isinstance(tok, dict):
         return 0, 0, 0, 0
     inp = max(0, safe_int(tok.get("input"), 0))
@@ -134,7 +137,7 @@ def _parse_tokens(tok):
     cr = max(0, safe_int(cache.get("read"), 0))
     cw = max(0, safe_int(cache.get("write"), 0))
     # OpenCode stores non-cached input separately from cache.read/cache.write (same as Claude).
-    return inp + cr + cw, out, cr, cw
+    return inp, out, cr, cw
 
 
 def _handle_tool_call(tname, state, st, ep=None, turn=None):
@@ -228,15 +231,16 @@ def _record_user_prompt(txt, ep, st):
         st["user_prompts"].append(short)
 
 
-def _accrue_tokens(t_in, t_out, t_cr, t_cw, st):
-    st["tokens_in"] += t_in
+def _accrue_tokens(t_fresh, t_out, t_cr, t_cw, st):
+    turn_in = t_fresh + t_cr + t_cw
+    st["tokens_fresh"] += t_fresh
     st["tokens_out"] += t_out
     st["tokens_cr"] += t_cr
     st["tokens_cw"] += t_cw
-    if st["skill_loads"] and (t_in or t_out):
+    if st["skill_loads"] and (turn_in or t_out):
         n_sk = float(len(st["skill_loads"]))
         for sk in st["skill_loads"]:
-            st["post_in"][sk] += t_in / n_sk
+            st["post_in"][sk] += turn_in / n_sk
             st["post_out"][sk] += t_out / n_sk
             st["post_cr"][sk] += t_cr / n_sk
             st["post_cw"][sk] += t_cw / n_sk
@@ -260,7 +264,7 @@ def _extract_v2(con, sid, st):
                 st["first_ep"] = ep if st["first_ep"] is None else min(st["first_ep"], ep)
                 st["last_ep"] = ep if st["last_ep"] is None else max(st["last_ep"], ep)
         st["row_tokens"] = (
-            max(0, safe_int(row[5], 0)) + max(0, safe_int(row[7], 0)) + max(0, safe_int(row[8], 0)),
+            max(0, safe_int(row[5], 0)),
             max(0, safe_int(row[6], 0)),
             max(0, safe_int(row[7], 0)),
             max(0, safe_int(row[8], 0)),
@@ -291,11 +295,11 @@ def _extract_v2(con, sid, st):
             if ep is not None:
                 st["last_assistant_ep"] = ep
             mname = _extract_model_name(obj.get("model"))
-            if mname and mname != st["last_model"]:
-                st["session_models"][mname] += 1
+            if mname:
                 st["last_model"] = mname
             cur_model = mname or st["last_model"] or st["fallback_model"]
-            t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
+            t_fresh, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
+            t_in = t_fresh + t_cr + t_cw
             st["model_tracker"].record_turn(cur_model, inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw)
             texts = []
             for item in (obj.get("content") if isinstance(obj.get("content"), list) else []):
@@ -314,9 +318,9 @@ def _extract_v2(con, sid, st):
                     st["assistant_tail"].append(short)
                     if len(st["assistant_tail"]) > 3:
                         st["assistant_tail"].pop(0)
-            if t_in or t_out or t_cr or t_cw:
+            if t_in or t_out:
                 st["saw_step_tokens"] = True
-                _accrue_tokens(t_in, t_out, t_cr, t_cw, st)
+                _accrue_tokens(t_fresh, t_out, t_cr, t_cw, st)
 
 
 def _extract_v1(con, sid, st):
@@ -337,7 +341,7 @@ def _extract_v1(con, sid, st):
                 st["first_ep"] = ep if st["first_ep"] is None else min(st["first_ep"], ep)
                 st["last_ep"] = ep if st["last_ep"] is None else max(st["last_ep"], ep)
         st["row_tokens"] = (
-            max(0, safe_int(row[5], 0)) + max(0, safe_int(row[7], 0)) + max(0, safe_int(row[8], 0)),
+            max(0, safe_int(row[5], 0)),
             max(0, safe_int(row[6], 0)),
             max(0, safe_int(row[7], 0)),
             max(0, safe_int(row[8], 0)),
@@ -366,8 +370,7 @@ def _extract_v1(con, sid, st):
             if ep is not None:
                 st["last_assistant_ep"] = ep
             mname = _extract_model_name(obj.get("modelID") or obj.get("model"))
-            if mname and mname != st["last_model"]:
-                st["session_models"][mname] += 1
+            if mname:
                 st["last_model"] = mname
             cur_m = mname or st["last_model"] or st["fallback_model"]
             msg_models[mid] = cur_m
@@ -406,10 +409,11 @@ def _extract_v1(con, sid, st):
         elif ptype == "compaction":
             st["hooks"].note_compaction()
         elif ptype == "step-finish":
-            t_in, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
-            if t_in or t_out or t_cr or t_cw:
+            t_fresh, t_out, t_cr, t_cw = _parse_tokens(obj.get("tokens"))
+            t_in = t_fresh + t_cr + t_cw
+            if t_in or t_out:
                 st["saw_step_tokens"] = True
-                _accrue_tokens(t_in, t_out, t_cr, t_cw, st)
+                _accrue_tokens(t_fresh, t_out, t_cr, t_cw, st)
                 st["model_tracker"].record_turn(
                     msg_models.get(mid) or st["fallback_model"],
                     inp=t_in, out=t_out, cache_read=t_cr, cache_write=t_cw,
@@ -428,11 +432,11 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "prompts": 0, "assistants": 0, "git_commits": 0, "git_pushes": 0,
         "tools": Counter(), "errors": Counter(), "error_cats": Counter(),
         "languages": Counter(), "skill_loads": set(), "skill_first_turn": {},
-        "subagents": 0, "subagent_roles": Counter(), "session_models": Counter(),
+        "subagents": 0, "subagent_roles": Counter(),
         "msg_hours": Counter(), "gaps": [], "interjection_reasons": Counter(),
         "user_prompts": [], "assistant_tail": [], "subagent_runs": [],
         "error_samples": [], "touched_files": [], "touched_seen": set(),
-        "tokens_in": 0, "tokens_out": 0, "tokens_cr": 0, "tokens_cw": 0,
+        "tokens_fresh": 0, "tokens_out": 0, "tokens_cr": 0, "tokens_cw": 0,
         "post_in": defaultdict(float), "post_out": defaultdict(float),
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
@@ -460,11 +464,10 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         if close_con and con is not None:
             con.close()
 
-    if not st["session_models"] and st["fallback_model"]:
-        st["session_models"][st["fallback_model"]] = 1
     if not st["saw_step_tokens"] and any(st["row_tokens"]):
-        st["tokens_in"], st["tokens_out"], st["tokens_cr"], st["tokens_cw"] = st["row_tokens"]
-        r_in, r_out, r_cr, r_cw = st["row_tokens"]
+        st["tokens_fresh"], st["tokens_out"], st["tokens_cr"], st["tokens_cw"] = st["row_tokens"]
+        r_fresh, r_out, r_cr, r_cw = st["row_tokens"]
+        r_in = r_fresh + r_cr + r_cw
         has_prior = st["model_tracker"].has_data()
         st["model_tracker"].record_turn(
             "" if has_prior else st["fallback_model"],
@@ -482,6 +485,12 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         sk: max(1, st["assistants"] - ft + 1) for sk, ft in sorted(st["skill_first_turn"].items())
     }
     has_post = bool(st["skill_loads"] and (st["saw_step_tokens"] or any(st["post_err"].values())))
+    routing_meta = finalize_routing_meta(
+        st["model_tracker"], tools=st["tools"], errors=st["errors"],
+        edited_files=st["edited_files"], prompts=st["user_prompts"],
+        interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
+        error_categories=st["error_cats"], base_branch="", base_commit="",
+    )
     meta = {
         "meta_version": META_SCHEMA_VERSION, "id": sid, "harness": "opencode",
         "source_path": ref, "source_mtime": mtime, "project": st["project"],
@@ -493,13 +502,18 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "errors": dict(st["errors"]), "error_categories": dict(st["error_cats"]),
         "languages": dict(st["languages"]), "skill_loads": sorted(st["skill_loads"]),
         "subagents": st["subagents"], "subagent_roles": dict(st["subagent_roles"]),
-        "session_models": dict(st["session_models"]), "max_depth": 1 if st["subagents"] else 0,
+        "session_models": session_models_from_tokens_by_model(routing_meta["tokens_by_model"]),
+        "max_depth": 1 if st["subagents"] else 0,
         "parent_session": st["parent_id"], "child_sessions": [],
         "response_gaps": st["gaps"], "message_hours": dict(st["msg_hours"]),
         "hook_blocks": dict(hooks.blocked), "hook_health": hooks.to_meta(),
         "git_commits": st["git_commits"], "git_pushes": st["git_pushes"],
-        "tokens_in": st["tokens_in"], "tokens_out": st["tokens_out"],
-        "tokens_cache_read": st["tokens_cr"], "tokens_cache_write": st["tokens_cw"],
+        **canonical_token_fields(
+            fresh=st["tokens_fresh"],
+            cache_read=st["tokens_cr"],
+            cache_write=st["tokens_cw"],
+            out=st["tokens_out"],
+        ),
         "turns_after_skill_load": turns_after,
         "post_load_attribution": {
             sk: {
@@ -511,12 +525,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         } if has_post else {},
         "interjection_reasons": dict(st["interjection_reasons"]),
     }
-    meta.update(finalize_routing_meta(
-        st["model_tracker"], tools=st["tools"], errors=st["errors"],
-        edited_files=st["edited_files"], prompts=st["user_prompts"],
-        interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
-        error_categories=st["error_cats"], base_branch="", base_commit="",
-    ))
+    meta.update(routing_meta)
     digest = {
         "session_id": sid, "harness": "opencode", "source_mtime": mtime,
         "project": st["project"], "duration_minutes": dur_min, "prompts_count": st["prompts"],
