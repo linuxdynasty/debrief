@@ -119,6 +119,7 @@ def _aggregate_hooks(
     costs = skill_costs_by_skill or {}
     all_sk = sorted(set(hook_loads) | set(mined_counts),
                     key=lambda s: (-(mined_counts[s] + hook_loads[s]), s))
+    active_skills = [s for s in all_sk if (mined_counts[s] + hook_loads[s]) > 0]
     skill_table = []
     for s in all_sk[:25]:
         goal_s = [st for st in sessions.values() if s in st["skills"] and st["goal"]]
@@ -151,6 +152,7 @@ def _aggregate_hooks(
     hooks_summary = {
         "events": len(hook_events),
         "sessions": len(sessions),
+        "active_skills": active_skills,
         "goal_done": goal_done,
         "goal_released": goal_released,
         "goal_blocked_watcher": goal_blocked_watcher,

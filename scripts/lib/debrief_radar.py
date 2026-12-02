@@ -357,6 +357,14 @@ def render_diff_accountability_card(agg):
             f'<div class="pill-label">Pareto Hypervolume</div>'
             f'<div class="pill-value {col}">{hv["prev"]:.3f} &rarr; {hv["curr"]:.3f} ({hv["delta"]:+.3f})</div></div>'
         )
+    phv = diff.get("pareto_portfolio_hv") or {}
+    if phv.get("delta") is not None:
+        col = "delta-up" if phv["delta"] > 0 else ("delta-down" if phv["delta"] < 0 else "delta-flat")
+        pills.append(
+            f'<div class="pill">'
+            f'<div class="pill-label">Portfolio Eval HV</div>'
+            f'<div class="pill-value {col}">{phv["prev"]:.3f} &rarr; {phv["curr"]:.3f} ({phv["delta"]:+.3f})</div></div>'
+        )
     pills_html = f'<div class="pill-row">{"".join(pills)}</div>' if pills else ""
 
     badge_styles = {
