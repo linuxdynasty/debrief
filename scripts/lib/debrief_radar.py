@@ -37,7 +37,6 @@ def compute_radar_profile(agg):
     charts = agg.get("charts") or {}
     by_h = agg.get("by_harness") or {}
     skills = agg.get("skill_table") or []
-    health = agg.get("session_health") or {}
     trig = agg.get("trigger_evals") or {}
 
     total_sess = sum(safe_int(v.get("sessions"), 0) for v in by_h.values())

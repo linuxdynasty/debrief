@@ -122,7 +122,6 @@ def _extract_kpis(agg):
     charts = agg.get("charts") or {}
     by_h = agg.get("by_harness") or {}
     skills = agg.get("skill_table") or []
-    health = agg.get("session_health") or {}
     tot_sess = sum(safe_int(v.get("sessions"), 0) for v in by_h.values())
     top_sess = safe_int(meta.get("top_level_sessions"), 0)
     tot_errs = sum(safe_int(v.get("errors"), 0) for v in by_h.values())

@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Separated `pre_load` from `unattributed` skill token costs and weighted context tax by cache reuse and compaction events.
 - **Hook Telemetry Reliability & Rate/Recency Verdicts**:
   - Added lock-safe 5 MiB rotation for `skills-usage.jsonl` with `.jsonl.1` lookback reads, 64-char `(harness, sid)` keying, chronological `forced` causality, capped `telemetry-errors.log`, bash fast-path telemetry emission, and Pi `tool_result` + synchronous flush handling.
-  - Upgraded Hook Health verdicts to rate-gated `broken` (`failed >= 3` and `>= 5%` failure rate, with count fallback when runs are unobservable), `flaky` (`3+` failures below `5%`), `resolved_historical` (historical pre-fix failures followed by `5+` clean runs), and `re_demanded` guard root-cause classification, with matching HTML legend copy.
+  - Upgraded Hook Health verdicts to rate-gated `broken` (`failed >= 3` and `>= 5%` failure rate, with count fallback when runs are unobservable), `flaky` (`1–2` failures/timeouts, or `3+` failures below `5%`), `resolved_historical` (historical pre-fix failures followed by `5+` clean runs), and `re_demanded` guard root-cause classification, with matching HTML legend copy.
 - **Cache Freshness & Extractor Format Hardening**:
   - Added Cursor and Muse format parsing fixes, config-hash cache invalidation, `claude-native-facets` mtime expiry, and canonical single-file meta storage.
 

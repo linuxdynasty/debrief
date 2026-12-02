@@ -348,7 +348,7 @@ def render_hook_health_card(agg):
         "A block is a guard doing its job and is not counted as an error. "
         f"<strong>Broken</strong>: failed to run {BROKEN_MIN}+ times at &ge;{rate_pct} failure rate "
         f"(or {BROKEN_MIN}+ times when total runs are unobservable). "
-        f"<strong>Flaky</strong>: {BROKEN_MIN}+ failures below the {rate_pct} broken rate threshold. "
+        f"<strong>Flaky</strong>: 1&ndash;{BROKEN_MIN - 1} failures/timeouts, or {BROKEN_MIN}+ failures below the {rate_pct} broken rate threshold. "
         f"<strong>Resolved</strong>: historical pre-fix failures followed by {RESOLVED_OK_MIN}+ clean runs. "
         f"<strong>Friction</strong>: the same guard blocked {RETRY_LOOP_MIN}+ times in a row (a retry loop). "
         f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops."

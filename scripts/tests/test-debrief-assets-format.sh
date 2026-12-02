@@ -220,7 +220,7 @@ agg = {
 card = render_hook_health_card(agg)
 assert "<strong>Broken</strong>: failed to run 3+ times at &ge;5% failure rate" in card, card
 assert "when total runs are unobservable" in card, card
-assert "<strong>Flaky</strong>: 3+ failures below the 5% broken rate threshold" in card, card
+assert "<strong>Flaky</strong>: 1&ndash;2 failures/timeouts, or 3+ failures below the 5% broken rate threshold" in card, card
 assert "<strong>Resolved</strong>: historical pre-fix failures followed by 5+ clean runs" in card, card
 assert "<strong>Friction</strong>:" in card and "<strong>Slow</strong>:" in card and "<strong>Guarding</strong>:" in card, card
 PYEOF
