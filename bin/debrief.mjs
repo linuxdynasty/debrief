@@ -21,6 +21,7 @@ const PIPELINE_CMDS = new Set([
   "sync-github",
   "cache-write",
   "aggregate",
+  "sample-routing",
   "diff",
   "render",
   "summary",
@@ -52,6 +53,7 @@ Pipeline commands:
   debrief sync-github [opts]     Cache GitHub PR reviews & papercut issues locally via gh
   debrief cache-write [opts]     Validate & store Stage 2 facet JSON records
   debrief aggregate [opts]       Merge sessions, hooks, git change-points, Pareto fronts & diff
+  debrief sample-routing [opts]  Sample clean cheap-tier sessions for strong-model shadow-rerun audits
   debrief diff [opts]            Compare two snapshots or snapshot vs aggregate
   debrief render [opts]          Render offline interactive HTML report + human-legible summary (--json for paths)
   debrief summary [opts]         Print a human-legible terminal summary from aggregate (+ synthesis) JSON

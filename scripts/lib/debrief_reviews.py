@@ -23,7 +23,7 @@ CATEGORY_HINTS = {
 }
 
 
-def _session_matches_repo(meta, repo_slug):
+def _session_matches_repo(meta, repo_slug, require_project=False):
     """Return True when session project/workspaces match the PR's repository name."""
     if not repo_slug:
         return True
@@ -41,23 +41,44 @@ def _session_matches_repo(meta, repo_slug):
         # Match exact repo name or worktree prefix (e.g. demo, demo-wt-123, demo-123)
         if base == repo_name or base.startswith(repo_name + "-") or base.startswith(repo_name + "_"):
             return True
+    if require_project and not seen_any:
+        return False
     return not seen_any
 
 
-def _match_pr_sessions(pr, metas_by_branch, metas_by_commit):
-    """Join a PR record to local Stage 1 sessions by repo-scoped branch or commit."""
+def _match_pr_sessions(
+    pr,
+    metas_by_branch,
+    metas_by_commit8,
+    metas_by_commit7=None,
+    metas_by_repo_pr=None,
+    metas_by_pr_num=None,
+):
+    """Join a PR record to local Stage 1 sessions by branch, commit SHA, or PR ref."""
     matched = {}
     repo_slug = str(pr.get("repo") or "").strip()
     br = str(pr.get("branch") or "").strip()
     if br and br not in ("main", "master", "HEAD"):
         for m in metas_by_branch.get(br, []):
-            if _session_matches_repo(m, repo_slug):
+            if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
                 matched[(m["harness"], m["id"])] = m
     for sha in pr.get("commits") or []:
-        short = str(sha or "")[:8]
-        if len(short) >= 7:
-            for m in metas_by_commit.get(short, []):
+        s = str(sha or "").strip().lower()
+        if len(s) >= 8:
+            for m in metas_by_commit8.get(s[:8], []):
                 matched[(m["harness"], m["id"])] = m
+        if metas_by_commit7 and len(s) >= 7:
+            for m in metas_by_commit7.get(s[:7], []):
+                matched[(m["harness"], m["id"])] = m
+    pr_num = safe_int(pr.get("number"), 0)
+    if pr_num > 0:
+        if repo_slug and metas_by_repo_pr:
+            for m in metas_by_repo_pr.get((repo_slug.lower(), pr_num), []):
+                matched[(m["harness"], m["id"])] = m
+        if metas_by_pr_num:
+            for m in metas_by_pr_num.get(pr_num, []):
+                if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
+                    matched[(m["harness"], m["id"])] = m
     return list(matched.values())
 
 
@@ -80,6 +101,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 continue
             if "reviewThreads" in pr or "headRefName" in pr:
                 pr = normalize_pr_node(pr, repo_slug=pr.get("repo") or repo_hint)
+            if repo_hint and not pr.get("repo"):
+                pr = {**pr, "repo": repo_hint}
             upd = parse_iso_epoch(pr.get("updated_at") or pr.get("created_at"))
             if since_epoch and upd and upd < since_epoch:
                 continue
@@ -93,14 +116,45 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         return None
 
     metas_by_branch = defaultdict(list)
-    metas_by_commit = defaultdict(list)
+    metas_by_commit8 = defaultdict(list)
+    metas_by_commit7 = defaultdict(list)
+    metas_by_repo_pr = defaultdict(list)
+    metas_by_pr_num = defaultdict(list)
     for m in (metas or {}).values():
-        br = str(m.get("branch") or "").strip()
-        if br and br not in ("main", "master", "HEAD"):
-            metas_by_branch[br].append(m)
-        cm = str(m.get("commit") or "").strip()
-        if len(cm) >= 7:
-            metas_by_commit[cm[:8]].append(m)
+        seen_br = set()
+        for raw_br in [m.get("branch")] + list(m.get("branches") or []):
+            br = str(raw_br or "").strip()
+            if br and br not in ("main", "master", "HEAD") and br not in seen_br:
+                seen_br.add(br)
+                metas_by_branch[br].append(m)
+        seen_c8, seen_c7 = set(), set()
+        for raw_cm in [m.get("commit")] + list(m.get("commits") or []):
+            cm = str(raw_cm or "").strip().lower()
+            if len(cm) >= 8:
+                c8 = cm[:8]
+                if c8 not in seen_c8:
+                    seen_c8.add(c8)
+                    metas_by_commit8[c8].append(m)
+            elif len(cm) == 7:
+                if cm not in seen_c7:
+                    seen_c7.add(cm)
+                    metas_by_commit7[cm].append(m)
+        seen_rpr, seen_pnum = set(), set()
+        for pref in (m.get("pr_refs") or []):
+            if not isinstance(pref, dict):
+                continue
+            pnum = safe_int(pref.get("number"), 0)
+            if pnum <= 0:
+                continue
+            prepo = str(pref.get("repo") or "").strip().lower()
+            if prepo:
+                rk = (prepo, pnum)
+                if rk not in seen_rpr:
+                    seen_rpr.add(rk)
+                    metas_by_repo_pr[rk].append(m)
+            elif pnum not in seen_pnum:
+                seen_pnum.add(pnum)
+                metas_by_pr_num[pnum].append(m)
 
     prs_reviewed = prs_real_escape = prs_multi_round = prs_repeat_p1 = 0
     prs_repeat_p1_real = prs_repeat_p1_timing = 0
@@ -215,7 +269,14 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 "categories": [c for c, _ in pr_real_cats.most_common(3)],
             })
 
-        matched = _match_pr_sessions(pr, metas_by_branch, metas_by_commit)
+        matched = _match_pr_sessions(
+            pr,
+            metas_by_branch,
+            metas_by_commit8,
+            metas_by_commit7=metas_by_commit7,
+            metas_by_repo_pr=metas_by_repo_pr,
+            metas_by_pr_num=metas_by_pr_num,
+        )
         if matched:
             joined_prs += 1
             harnesses_seen, skills_seen = set(), set()

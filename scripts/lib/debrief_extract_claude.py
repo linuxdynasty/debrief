@@ -444,7 +444,7 @@ def extract_session(path, mtime=0.0):
                     elif tname == "Bash":
                         cmd = str(inp.get("command") or "")
                         if cmd:
-                            model_tracker.record_command(cmd)
+                            model_tracker.record_command(cmd, tool_use_id=uid)
                         if uid:
                             bash_family[uid] = command_families(cmd)
                         if re.search(r"\bgit\s+commit\b", cmd):
@@ -494,10 +494,12 @@ def extract_session(path, mtime=0.0):
                     hooks.tool_ran()
                     if not block.get("is_error"):
                         hooks.skill_loaded(skill_uses.get(tuid))
+                        model_tracker.note_command_ok(tuid)
                     if block.get("is_error"):
                         tool = use_id_to_tool.get(tuid, "unknown")
                         errors[tool] += 1
                         model_tracker.note_error()
+                        model_tracker.note_command_error(tuid)
                         if skill_loads:
                             share = 1.0 / float(len(skill_loads))
                             for sk in skill_loads:
@@ -602,6 +604,7 @@ def extract_session(path, mtime=0.0):
         model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit="",
     ))
     digest = {
         "session_id": sess_id,

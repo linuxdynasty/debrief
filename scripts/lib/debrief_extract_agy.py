@@ -316,7 +316,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                             touched_files.append(fp[-120:])
                 elif tname == "run_command":
                     if cmd:
-                        model_tracker.record_command(cmd)
+                        model_tracker.record_command(cmd, tool_use_id=f"{assistants}:{len(pending) - 1}")
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -377,6 +377,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         elif rtype == "GENERIC":
             tname, trig = pending[pending_idx] if pending_idx < len(pending) else ("unknown", "unknown")
             pending_idx += 1
+            cmd_uid = f"{assistants}:{pending_idx - 1}"
             hooks.call_result((assistants, pending_idx - 1), not (rec.get("error") or rec.get("status") in ("ERROR", "INVALID")))
             if rec.get("error") or rec.get("status") in ("ERROR", "INVALID"):
                 err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
@@ -386,6 +387,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 hooks.tool_ran()
                 errors[tname] += 1
                 model_tracker.note_error()
+                model_tracker.note_command_error(cmd_uid)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -395,6 +397,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     error_samples.append(f"{tname}: {truncate_text(err_txt, 140)}")
             else:
                 hooks.tool_ran()
+                model_tracker.note_command_ok(cmd_uid)
         elif rtype == "USER_INPUT":
             prompts += 1
             pending = []
@@ -481,6 +484,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch="", base_commit="",
     ))
     digest = {
         "session_id": cid,

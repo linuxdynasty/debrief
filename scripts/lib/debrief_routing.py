@@ -11,8 +11,15 @@ import os
 import re
 import sys
 
+from collections import Counter
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_int  # noqa: E402
+from debrief_routing_audit import (  # noqa: E402, F401
+    classify_check_command,
+    classify_check_commands,
+    extract_git_pr_refs,
+)
 from debrief_side_effects import (  # noqa: E402, F401
     _is_rm_rf,
     _split_shell_segments,
@@ -178,6 +185,13 @@ class ModelTurnTracker:
         self._transitions = []
         self._command_events = []
         self._tier_overrides = tier_overrides
+        self._check_runs = Counter()
+        self._check_failures = Counter()
+        self._pending_checks = {}
+        self._fail_streak = Counter()
+        self._check_retry_loops = 0
+        self._check_escalations = 0
+        self._has_unrecovered_check_failure = False
 
     def _clean(self, model):
         return clean_model_name(model)
@@ -193,15 +207,21 @@ class ModelTurnTracker:
         if self._active_model and model != self._active_model:
             t1 = classify_model_tier(self._active_model, overrides=self._tier_overrides)
             t2 = classify_model_tier(model, overrides=self._tier_overrides)
+            direction = _transition_direction(t1, t2)
             self._transitions.append({
                 "from": self._active_model,
                 "to": model,
                 "from_tier": t1,
                 "to_tier": t2,
-                "direction": _transition_direction(t1, t2),
+                "direction": direction,
                 "turn": max(1, int(turn_num)),
                 "preceding_errors": self._errors_on_current,
             })
+            if direction == "up":
+                if self._has_unrecovered_check_failure:
+                    self._check_escalations += 1
+                    self._has_unrecovered_check_failure = False
+                self._fail_streak.clear()
             self._errors_on_current = 0
         self._active_model = model
         self._ensure(model)
@@ -239,7 +259,7 @@ class ModelTurnTracker:
         """Record tool error(s) observed under the active model."""
         self._errors_on_current += max(0, safe_int(count, 1))
 
-    def record_command(self, cmd):
+    def record_command(self, cmd, tool_use_id=""):
         """Record a shell command executed under the current active model and turn."""
         if not isinstance(cmd, str) or not cmd.strip():
             return
@@ -247,7 +267,46 @@ class ModelTurnTracker:
             classify_model_tier(self._active_model, overrides=self._tier_overrides)
             if self._active_model else "unknown"
         )
-        self._command_events.append((cmd, max(1, self._turn_index), tier))
+        turn = max(1, self._turn_index)
+        self._command_events.append((cmd, turn, tier))
+        kinds = classify_check_commands(cmd)
+        if kinds:
+            for k in kinds:
+                self._check_runs[k] += 1
+            uid = str(tool_use_id or "").strip()
+            if uid:
+                self._pending_checks[uid] = (kinds, turn, tier)
+
+    def note_command_error(self, tool_use_id=""):
+        """Record a failed tool result for a previously tracked check command."""
+        uid = str(tool_use_id or "").strip()
+        if not uid:
+            return
+        entry = self._pending_checks.pop(uid, None)
+        if not entry:
+            return
+        kinds, _, tier = entry
+        for k in kinds:
+            self._check_failures[k] += 1
+            skey = (tier, k)
+            self._fail_streak[skey] += 1
+            if self._fail_streak[skey] >= 2:
+                self._check_retry_loops += 1
+        self._has_unrecovered_check_failure = True
+
+    def note_command_ok(self, tool_use_id=""):
+        """Record a passing tool result for a previously tracked check command."""
+        uid = str(tool_use_id or "").strip()
+        if not uid:
+            return
+        entry = self._pending_checks.pop(uid, None)
+        if not entry:
+            return
+        kinds, _, _ = entry
+        for skey in [sk for sk in self._fail_streak if sk[1] in kinds]:
+            self._fail_streak.pop(skey, None)
+        if not any(v > 0 for v in self._fail_streak.values()):
+            self._has_unrecovered_check_failure = False
 
     def command_events(self):
         """Return recorded (command, turn, tier) tuples."""
@@ -282,6 +341,11 @@ class ModelTurnTracker:
             "primary_model": prim,
             "model_tier": tier,
             "model_transitions": [dict(t) for t in self._transitions],
+            "check_runs": dict(sorted(self._check_runs.items())),
+            "check_failures": dict(sorted(self._check_failures.items())),
+            "check_failures_total": sum(self._check_failures.values()),
+            "check_retry_loops": self._check_retry_loops,
+            "check_escalations": self._check_escalations,
         }
 
 
@@ -360,10 +424,15 @@ def finalize_routing_meta(
     prompts=None,
     interjection_reasons=None,
     subagents=0,
+    error_categories=None,
+    base_branch="",
+    base_commit="",
 ):
     """Compute Stage 1 model-routing fields uniformly for any harness extractor."""
     mt = model_tracker.to_meta() if model_tracker is not None else {
         "tokens_by_model": {}, "primary_model": "", "model_tier": "unknown", "model_transitions": [],
+        "check_runs": {}, "check_failures": {}, "check_failures_total": 0,
+        "check_retry_loops": 0, "check_escalations": 0,
     }
     cmd_items = commands
     if cmd_items is None and model_tracker is not None:
@@ -384,6 +453,14 @@ def finalize_routing_meta(
         interjection_reasons=interjection_reasons,
         subagents=subagents,
     )
+    refs = extract_git_pr_refs(cmd_items, base_branch=base_branch, base_commit=base_commit)
+    total_errors = (
+        sum(safe_int(v, 0) for v in errors.values())
+        if isinstance(errors, dict)
+        else max(0, safe_int(errors, 0))
+    )
+    fnf = safe_int(error_categories.get("File Not Found"), 0) if isinstance(error_categories, dict) else 0
+    non_path_errors = max(0, total_errors - fnf)
     return {
         "tokens_by_model": mt["tokens_by_model"],
         "primary_model": mt["primary_model"],
@@ -392,13 +469,28 @@ def finalize_routing_meta(
         "task_shape": shape,
         "side_effects": se["side_effects"],
         "checked_by_stronger_tier": se["checked_by_stronger_tier"],
+        "branches": refs["branches"],
+        "pr_refs": refs["pr_refs"],
+        "commits": refs["commits"],
+        "check_runs": mt.get("check_runs", {}),
+        "check_failures": mt.get("check_failures", {}),
+        "check_failures_total": safe_int(mt.get("check_failures_total"), 0),
+        "check_retry_loops": safe_int(mt.get("check_retry_loops"), 0),
+        "check_escalations": safe_int(mt.get("check_escalations"), 0),
+        "non_path_errors": non_path_errors,
     }
 
 
-def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=None):
+def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=None, routing_evals=None):
     """Lazy re-export of aggregate routing scorecard (avoids circular imports)."""
     from debrief_routing_scorecard import compute_routing_scorecard as _impl
-    return _impl(metas, facets=facets, review_escapes=review_escapes, children=children)
+    return _impl(
+        metas,
+        facets=facets,
+        review_escapes=review_escapes,
+        children=children,
+        routing_evals=routing_evals,
+    )
 
 
 def render_model_routing_card(agg):

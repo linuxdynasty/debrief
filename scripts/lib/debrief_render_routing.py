@@ -169,6 +169,19 @@ def render_model_routing_card(agg):
         tier = str(row.get("model_tier") or "unknown")
         tcls = _TIER_BADGE.get(tier, "status-neutral")
         err_rate_pct = round(safe_float(row.get("error_rate"), 0.0) * 100.0, 1)
+        c_fails = safe_int(row.get("check_failures"), 0)
+        c_loops = safe_int(row.get("check_retry_loops"), 0)
+        c_runs = safe_int(row.get("check_runs"), 0)
+        if c_fails > 0 and c_loops > 0:
+            cf_txt = f"{c_fails:,} ({c_loops:,} loop{'s' if c_loops != 1 else ''})"
+        elif c_fails > 0 and c_runs > 0:
+            cf_txt = f"{c_fails:,}/{c_runs:,}"
+        elif c_fails > 0:
+            cf_txt = f"{c_fails:,}"
+        elif c_runs > 0:
+            cf_txt = f"0/{c_runs:,}"
+        else:
+            cf_txt = "0"
         shape_rows.append(
             f'<tr>'
             f'<td>{_e(_shape_label(row.get("task_shape")))}</td>'
@@ -178,6 +191,7 @@ def render_model_routing_card(agg):
             f'<td class="num">{safe_int(row.get("sessions"), 0):,}</td>'
             f'<td class="num">{_e(_fmt_tokens(row.get("avg_tokens")))}</td>'
             f'<td class="num">{err_rate_pct:.1f}%</td>'
+            f'<td class="num">{_e(cf_txt)}</td>'
             f'<td class="num">{safe_int(row.get("escalations"), 0):,}</td>'
             f'<td class="num">{safe_int(row.get("review_escapes"), 0):,}</td>'
             f'<td class="num">{_e(_fmt_pct(row.get("success_rate")))}</td>'
@@ -191,7 +205,8 @@ def render_model_routing_card(agg):
             '<div class="table-scroll"><table><thead><tr>'
             '<th>Task Shape</th><th>Harness</th><th>Model</th><th>Tier</th>'
             '<th class="num">Sessions</th><th class="num">Avg Tokens</th>'
-            '<th class="num">Tool Error Rate</th><th class="num">Escalations</th>'
+            '<th class="num">Tool Error Rate</th><th class="num">Check Failures</th>'
+            '<th class="num">Escalations</th>'
             '<th class="num">Review Escapes</th><th class="num">Success</th>'
             f'</tr></thead><tbody>{"".join(shape_rows)}</tbody></table></div>'
         )
@@ -255,10 +270,45 @@ def render_model_routing_card(agg):
             f'</tr></thead><tbody>{"".join(pair_rows)}</tbody></table></div>'
         )
 
+    shadow = mr.get("shadow_audit") if isinstance(mr.get("shadow_audit"), dict) else None
+    shadow_tbl = ""
+    if shadow and safe_int(shadow.get("total_sampled"), 0) > 0:
+        sh_rows = []
+        for srow in (shadow.get("by_shape_model") or [])[:12]:
+            if not isinstance(srow, dict):
+                continue
+            mr_pct = safe_float(srow.get("miss_rate_pct"), 0.0)
+            mcls = "status-bad" if mr_pct >= 20.0 else ("status-warn" if mr_pct >= 10.0 else "status-good")
+            sh_rows.append(
+                f'<tr>'
+                f'<td>{_e(_shape_label(srow.get("task_shape")))}</td>'
+                f'<td><code>{_e(srow.get("harness"))}</code></td>'
+                f'<td><code>{_e(srow.get("model"))}</code></td>'
+                f'<td class="num">{safe_int(srow.get("sampled"), 0):,}</td>'
+                f'<td class="num">{safe_int(srow.get("misses"), 0):,}</td>'
+                f'<td class="num"><span class="status-badge {mcls}">{mr_pct:.1f}%</span></td>'
+                f'</tr>'
+            )
+        if sh_rows:
+            tot_s = safe_int(shadow.get("total_sampled"), 0)
+            tot_m = safe_int(shadow.get("silent_misses"), 0)
+            tot_pct = safe_float(shadow.get("silent_miss_rate_pct"), 0.0)
+            shadow_tbl = (
+                '<div style="font-size:13px;font-weight:600;margin:14px 0 6px">'
+                f'Shadow Rerun Audit (Silent Miss Rate: {_e(f"{tot_pct:.1f}%")} &middot; '
+                f'{tot_m:,}/{tot_s:,} missed)</div>'
+                '<div class="table-scroll"><table><thead><tr>'
+                '<th>Task Shape</th><th>Harness</th><th>Model</th>'
+                '<th class="num">Sampled</th><th class="num">Silent Misses</th>'
+                '<th class="num">Miss Rate</th>'
+                f'</tr></thead><tbody>{"".join(sh_rows)}</tbody></table></div>'
+            )
+
     note = (
         '<details class="note"><summary>How to read</summary><p>'
         'Compares task complexity against model tier within each harness. '
-        '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3); '
+        '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3: low success, '
+        'concrete check failures/retry loops, PR review escapes, shadow-rerun silent misses, or high non-path errors); '
         '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (n&ge;3); '
         '<strong>ADD_CHECK</strong> flags fast-tier remote/non-temp irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
         'without a stronger-tier check. Recommendations never cross harnesses.'
@@ -268,5 +318,5 @@ def render_model_routing_card(agg):
         '<div class="chart-card" id="section-model-routing" style="overflow-x:auto">'
         '<div class="chart-title">Model Routing Scorecard (Task Shape &times; Model)</div>'
         f'<div class="stats-row" style="margin-bottom:12px">{tiles_html}</div>'
-        f'{alert_html}{recs_html}{shape_tbl}{role_tbl}{pair_tbl}{note}</div>'
+        f'{alert_html}{recs_html}{shape_tbl}{shadow_tbl}{role_tbl}{pair_tbl}{note}</div>'
     )

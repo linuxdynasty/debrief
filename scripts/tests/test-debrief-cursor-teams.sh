@@ -310,7 +310,7 @@ found = EX.discover(EX.default_roots(), 0)
 assert [os.path.basename(p) for p, _ in found] == ["cur-sess-001.jsonl"], found
 
 meta, dig = EX.extract_session(os.path.join(cdir, "cur-sess-001.jsonl"), 1795608070.0)
-assert meta["meta_version"] == 9, meta["meta_version"]
+assert meta["meta_version"] == 10, meta["meta_version"]
 assert meta["harness"] == "cursor", meta["harness"]
 assert meta["id"] == "cur-sess-001", meta["id"]
 assert meta["project"] == "/repo/my-cursor-app", meta["project"]

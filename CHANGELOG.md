@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Model Routing Audit (`scripts/lib/debrief_routing_audit.py`, `META_SCHEMA_VERSION` 9 → 10)**:
+  - **Multi-signal Git/PR reference extraction**: Scans executed shell commands across all 7 extractors (`git checkout -b`, `git switch -c`, `git worktree add -b`, `git push`, `gh pr create --head`, `gh pr merge|edit|checks|view|review|comment|ready <N>`, and GitHub PR URLs) to populate `branches`, `pr_refs`, and `commits`, upgrading `debrief_reviews.py` PR-to-session joins without double-counting or cross-repo leakage.
+  - **Concrete verification check-failure & retry-loop tracking**: Classifies `test`, `lint`, `typecheck`, `build`, and `schema` commands across all 7 extractors, tracks per-tool-use pass/fail outcomes (`check_runs`, `check_failures`, `check_failures_total`, `check_retry_loops`, `check_escalations`), and separates `non_path_errors` from `File Not Found` path probes so `ESCALATE`/`DOWNGRADE` recommendations fire on real failures rather than path-probe noise.
+  - **Shadow-rerun sampling & silent-miss auditing (`debrief sample-routing` + `debrief aggregate --routing-evals`)**: Deterministically samples clean cheap-tier sessions stratified across `(task_shape, harness, model)` and ingests JSON/JSONL strong-model comparison results to compute `shadow_audit` silent miss rates, gate `ESCALATE`/`DOWNGRADE`, and render in HTML, terminal summary, and Agent Optimization Brief.
+
 ---
 
 ## [0.2.0] - 2026-12-01
