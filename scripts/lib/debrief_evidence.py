@@ -260,9 +260,7 @@ def rollup_failure_evidence(metas, top_global=12, top_per_group=5):
     """Roll per-session failure_evidence up globally, by harness|shape|model, and by skill."""
     global_store, by_shape_model, by_skill = {}, defaultdict(dict), defaultdict(dict)
     for meta in metas or []:
-        if not isinstance(meta, dict):
-            continue
-        ev_list = meta.get("failure_evidence")
+        ev_list = meta.get("failure_evidence") if isinstance(meta, dict) else None
         if not isinstance(ev_list, list) or not ev_list:
             continue
         harness = str(meta.get("harness") or "unknown").strip().lower() or "unknown"
@@ -291,12 +289,11 @@ def rollup_failure_evidence(metas, top_global=12, top_per_group=5):
             m_total = sum(clean_models.values())
             if m_total == 0:
                 eff_models = {fallback_mdl: cnt}
-            elif m_total < cnt:
-                clean_models[fallback_mdl] += cnt - m_total
-                eff_models = dict(clean_models)
             elif m_total > cnt:
                 eff_models = {k: v for k, v in _allocate_proportional(clean_models, cnt).items() if v > 0}
             else:
+                if m_total < cnt:
+                    clean_models[fallback_mdl] += cnt - m_total
                 eff_models = dict(clean_models)
 
             _add_rollup(global_store, sig, cnt, rec, raw_sid, harness, eff_models)
@@ -310,6 +307,12 @@ def rollup_failure_evidence(metas, top_global=12, top_per_group=5):
         "top": _finalize_rollup_list(global_store, top_global),
         "by_shape_model": {k: _finalize_rollup_list(s, top_per_group) for k, s in sorted(by_shape_model.items())},
         "by_skill": {k: _finalize_rollup_list(s, top_per_group) for k, s in sorted(by_skill.items())},
+        "by_skill_totals": {
+            k: {
+                "total": sum(acc["count"] for (_, cat, _, _), acc in s.items() if cat != "File Not Found"),
+                "recovered_edit": sum(min(acc["count"], acc["recovered"]) for (_, cat, _, _), acc in s.items() if cat == "Edit Failed"),
+            } for k, s in sorted(by_skill.items())
+        },
     }
 
 

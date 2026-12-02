@@ -219,6 +219,7 @@ def attribute_skill_costs(metas, skill_sizes=None):
         "token_bearing_sessions": 0,
         "gaps": [],
         "durations": [],
+        "session_errors": [],
     })
     mined_skills = Counter()
     by_harness = defaultdict(lambda: {
@@ -399,13 +400,15 @@ def attribute_skill_costs(metas, skill_sizes=None):
                 row["attributed_tokens_out"] += pv["out"] * scale_out
                 row["attributed_cache_read"] += pv["cr"] * scale_cr
                 row["attributed_cache_write"] += pv["cw"] * scale_cw
-                row["attributed_errors"] += pv["err"] * scale_err
+                sess_err = pv["err"] * scale_err
             else:
                 row["attributed_tokens_in"] += share_in
                 row["attributed_tokens_out"] += share_out
                 row["attributed_cache_read"] += share_cr
                 row["attributed_cache_write"] += share_cw
-                row["attributed_errors"] += share_err
+                sess_err = share_err
+            row["attributed_errors"] += sess_err
+            row["session_errors"].append(float(sess_err))
             if bearing:
                 row["token_bearing_sessions"] += 1
             if skill in tasl and total_turns > 0:
@@ -434,6 +437,13 @@ def attribute_skill_costs(metas, skill_sizes=None):
     for skill, row in per_skill.items():
         total = row["attributed_tokens_in"] + row["attributed_tokens_out"]
         sess_n = row["sessions"]
+        sess_errs = row["session_errors"]
+        attr_errs = row["attributed_errors"]
+        max_err_share = (
+            round(100.0 * max(sess_errs) / attr_errs, 1)
+            if attr_errs > 0 and sess_errs
+            else 0.0
+        )
         per_skill_rows.append({
             "skill": skill,
             "sessions": sess_n,
@@ -443,8 +453,11 @@ def attribute_skill_costs(metas, skill_sizes=None):
             "attributed_tokens_total": round(total, 2),
             "attributed_cache_read": round(row["attributed_cache_read"], 2),
             "attributed_cache_write": round(row["attributed_cache_write"], 2),
-            "attributed_errors": round(row["attributed_errors"], 2),
-            "error_rate_per_session": round(row["attributed_errors"] / sess_n, 2) if sess_n else 0.0,
+            "attributed_errors": round(attr_errs, 2),
+            "error_rate_per_session": round(attr_errs / sess_n, 2) if sess_n else 0.0,
+            "median_errors_per_session": round(_upper_median(sess_errs) or 0.0, 2),
+            "affected_error_sessions": sum(1 for e in sess_errs if e >= 2.0),
+            "max_session_error_share_pct": max_err_share,
             "median_gap_s": _upper_median(row["gaps"]),
             "median_duration_min": _upper_median(row["durations"]),
             "estimated_context_tax_tokens": round(row["estimated_context_tax_tokens"], 2),

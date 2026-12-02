@@ -555,9 +555,9 @@ with open(cur_p, "w", encoding="utf-8") as fh:
 cur_m, _ = ex_cursor.extract_session(cur_p, mtime=1000.0)
 assert cur_m["check_runs"] == {"test": 1} and cur_m["check_failures"] == {"test": 1}, cur_m
 
-# 2d. Pure File Not Found path probes do NOT trigger ESCALATE, whereas concrete check_failures DO trigger ESCALATE and block DOWNGRADE!
+# 2d. Pure File Not Found path probes do NOT trigger ESCALATE, whereas statistically significant check_failures + retry loops DO trigger ESCALATE and block DOWNGRADE!
 metas_noise = {}
-for i in range(3):
+for i in range(5):
     # Bucket 1: high total errors ONLY from File Not Found path probes -> MUST NOT ESCALATE
     metas_noise[f"claude__fnf-{i}"] = {
         "id": f"fnf-{i}", "harness": "claude",
@@ -566,13 +566,13 @@ for i in range(3):
         "error_categories": {"File Not Found": 3}, "non_path_errors": 0,
         "check_runs": {}, "check_failures": {}, "check_failures_total": 0, "check_retry_loops": 0,
     }
-    # Bucket 2: low total tool error rate (1/10 = 10%), but concrete check_failures + retry_loops -> MUST ESCALATE
+    # Bucket 2: low total tool error rate (1/10 = 10%), but statistically significant check_failures (5/10, Wilson low >= 0.15) + retry_loops (3/5) -> MUST ESCALATE
     metas_noise[f"claude__cf-{i}"] = {
         "id": f"cf-{i}", "harness": "claude",
         "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "multi_file_impl",
         "tool_calls": 10, "tools": {"Read": 7, "Edit": 2, "Bash": 1}, "errors": {"Bash": 1},
         "error_categories": {"Command Failed": 1}, "non_path_errors": 1,
-        "check_runs": {"test": 2}, "check_failures": {"test": 1}, "check_failures_total": 1, "check_retry_loops": 1 if i < 2 else 0,
+        "check_runs": {"test": 2}, "check_failures": {"test": 1}, "check_failures_total": 1, "check_retry_loops": 1 if i < 3 else 0,
     }
     # Bucket 3: frontier on small_edit_or_format with check failure -> MUST NOT DOWNGRADE
     metas_noise[f"claude__fr-cf-{i}"] = {

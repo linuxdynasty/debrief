@@ -251,10 +251,17 @@ def _is_harness_filtered(harness_filter):
 
 
 _EXCLUDED_FAILURE_CATS = frozenset({"File Not Found", "Hook Blocked", "User Rejected"})
+_ERROR_CATEGORY_SUGGESTIONS = {
+    "Permission/Sandbox": "check sandbox/hook permissions or document allowed paths/commands in this skill",
+    "Timeout": "run slow verification commands asynchronously or narrow test scope in this skill",
+    "MCP/API Error": "check MCP/API query limits, pagination, and bounded retry rules in this skill",
+    "Edit Failed": "add a read-before-edit step so target snippets stay fresh in this skill",
+}
+_DEFAULT_ERROR_SUGGESTION = "add explicit verification commands and recovery steps"
 
 
 def _top_skill_failures(failure_evidence, sk, limit=2):
-    """Return up to `limit` top non-File-Not-Found failure signatures for a skill."""
+    """Return up to `limit` (or all when None) non-File-Not-Found failure signatures for a skill."""
     by_sk = (failure_evidence or {}).get("by_skill") if isinstance(failure_evidence, dict) else None
     if not isinstance(by_sk, dict) or not sk:
         return []
@@ -275,9 +282,29 @@ def _top_skill_failures(failure_evidence, sk, limit=2):
             "count": cnt,
             "recovered": min(cnt, max(0, safe_int(row.get("recovered"), 0))),
         })
-        if len(out) >= limit:
+        if limit is not None and len(out) >= limit:
             break
     return out
+
+
+def _dominant_error_suggestion(ev_fails):
+    """Pick an evidence-matched MODIFY suggestion from the dominant non-path failure category."""
+    if not ev_fails:
+        return _DEFAULT_ERROR_SUGGESTION
+    unrec_by_cat = Counter()
+    total_by_cat = Counter()
+    for entry in ev_fails:
+        cat = entry["category"]
+        cnt = entry["count"]
+        unrec = max(0, cnt - entry["recovered"])
+        total_by_cat[cat] += cnt
+        if unrec > 0:
+            unrec_by_cat[cat] += unrec
+    if unrec_by_cat:
+        dom_cat = min(unrec_by_cat, key=lambda c: (-unrec_by_cat[c], -total_by_cat[c], c))
+    else:
+        dom_cat = min(total_by_cat, key=lambda c: (-total_by_cat[c], c))
+    return _ERROR_CATEGORY_SUGGESTIONS.get(dom_cat, _DEFAULT_ERROR_SUGGESTION)
 
 
 def build_skill_recommendations(
@@ -373,6 +400,11 @@ def build_skill_recommendations(
                         row["forced_pct"] = post["forced_pct"]
                     if post.get("errors_per_session") is not None:
                         row["error_rate_per_session"] = post["errors_per_session"]
+                        for dk in ("median_errors_per_session", "affected_error_sessions", "max_session_error_share_pct"):
+                            if post.get(dk) is not None:
+                                row[dk] = post[dk]
+                            else:
+                                row.pop(dk, None)
                     if post.get("redirects_per_session") is not None:
                         row["redirect_interjections"] = round(safe_float(post["redirects_per_session"], 0.0) * mined, 2)
                     if post.get("overhead_per_load") is not None:
@@ -440,8 +472,29 @@ def build_skill_recommendations(
                 suggestions.append("trim SKILL.md and move detailed tables/procedures into references/")
             err_rate = safe_float(row.get("error_rate_per_session"), 0.0)
             if not is_review_diag and mined >= need and err_rate >= 2.0:
-                reasons.append(f"{err_rate:.2f} errors/session{cp_note}")
-                suggestions.append("add explicit verification commands and recovery steps")
+                med_err = row.get("median_errors_per_session")
+                max_share = row.get("max_session_error_share_pct")
+                aff_n = row.get("affected_error_sessions")
+                is_outlier_driven = (
+                    med_err is not None
+                    and max_share is not None
+                    and safe_float(med_err, 0.0) < 1.5
+                    and ((aff_n is not None and safe_int(aff_n, 0) < 3) or safe_float(max_share, 0.0) >= 60.0)
+                )
+                all_ev_fails = _top_skill_failures(failure_evidence, sk, limit=None)
+                by_sk_totals = failure_evidence.get("by_skill_totals") if isinstance(failure_evidence, dict) else None
+                bt = by_sk_totals.get(sk) if isinstance(by_sk_totals, dict) else None
+                if isinstance(bt, dict):
+                    tot_ev = max(0, safe_int(bt.get("total"), 0))
+                    rec_edit_ev = min(tot_ev, max(0, safe_int(bt.get("recovered_edit"), 0)))
+                else:
+                    tot_ev = sum(e["count"] for e in all_ev_fails)
+                    rec_edit_ev = sum(e["recovered"] for e in all_ev_fails if e["category"] == "Edit Failed")
+                is_recovered_edit_only = tot_ev > 0 and (rec_edit_ev / float(tot_ev)) >= 0.80
+                if not is_outlier_driven and not is_recovered_edit_only:
+                    med_note = f" (median {safe_float(med_err, 0.0):.1f})" if med_err is not None else ""
+                    reasons.append(f"{err_rate:.2f} errors/session{med_note}{cp_note}")
+                    suggestions.append(_dominant_error_suggestion(all_ev_fails))
             redirs = safe_float(row.get("redirect_interjections"), 0.0)
             if not is_review_diag and mined >= need and redirs >= need and (redirs / float(mined)) >= 0.30:
                 reasons.append(f"{redirs:g} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
@@ -501,11 +554,13 @@ def build_skill_recommendations(
             )
         elif reasons:
             ev_fails = _top_skill_failures(failure_evidence, sk, limit=2)
+            s_joined = "; ".join(dict.fromkeys(suggestions))
+            s_joined = (s_joined[:1].upper() + s_joined[1:]) if s_joined else ""
             add(
                 "modify",
                 sk,
                 "; ".join(reasons) + ".",
-                "; ".join(dict.fromkeys(suggestions)).capitalize() + ".",
+                s_joined + ".",
                 evidence_failures=ev_fails or None,
                 frontmatter=dict(inv) if (attach_fm and inv) else None,
             )
