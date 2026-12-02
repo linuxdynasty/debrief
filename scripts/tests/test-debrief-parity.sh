@@ -588,13 +588,12 @@ const jsBody = tsSrc
   .replace("%%HOOKS_DIR%%", hooksDir)
   .replace(/export default function\s*\(pi:\s*ExtensionAPI\):\s*void/, "export default function (pi)")
   .replace(/\b(\w+):\s*(?:string|number|unknown|void|boolean|ReturnType<[^>]+>)(?:\s*\|\s*undefined)?/g, "$1")
-  .replace(/\):\s*(?:string|number|void)\s*\{/g, ") {")
-  .replace(/\):\s*(?:string|number|void)\s*=>/g, ") =>")
+  .replace(/\):\s*(?:Promise<void>|string|number|void)\s*\{/g, ") {")
+  .replace(/\):\s*(?:Promise<void>|string|number|void)\s*=>/g, ") =>")
   .replace(/\s+as\s+Record<string,\s*unknown>/g, "");
 
 const tmpMod = path.join(dataDir, "debrief-telemetry-test.mjs");
-const shim = `function isToolCallEventType(name, ev) { return ev && ev.toolName === name; }\n`;
-fs.writeFileSync(tmpMod, shim + jsBody, "utf8");
+fs.writeFileSync(tmpMod, jsBody, "utf8");
 
 process.env.DEBRIEF_DATA_DIR = dataDir;
 process.env.DEBRIEF_HOOKS_DIR = hooksDir;
@@ -609,17 +608,20 @@ const fakePi = {
 mod.default(fakePi);
 
 assert.ok(!handlers.has("tool_execution_end"), "must not listen to tool_execution_end");
-assert.ok(handlers.has("tool_call"), "must listen to tool_call");
+assert.ok(!handlers.has("tool_call"), "must not log pre-execution tool_call as skill load");
+assert.ok(handlers.has("tool_result"), "must listen to post-execution tool_result");
 assert.ok(handlers.has("turn_end"), "must listen to turn_end");
 
 const ctx = { sessionManager: { getSessionId: () => "pi-sess-9999" } };
 
-// Positive skill read
-await handlers.get("tool_call")({ toolName: "read", input: { path: "/repo/skills/pi-live/SKILL.md" } }, ctx);
-// Negative reads/writes
-await handlers.get("tool_call")({ toolName: "read", input: { path: "/repo/src/app.ts" } }, ctx);
-await handlers.get("tool_call")({ toolName: "write", input: { path: "/repo/skills/pi-no-write/SKILL.md" } }, ctx);
-await handlers.get("tool_call")({ toolName: "read", input: { path: "/repo/skills/SKILL.md" } }, ctx);
+// Positive succeeded skill read
+await handlers.get("tool_result")({ toolName: "read", isError: false, input: { path: "/repo/skills/pi-live/SKILL.md" } }, ctx);
+// Negative reads/writes/errored/blocked
+await handlers.get("tool_result")({ toolName: "read", isError: true, input: { path: "/repo/skills/pi-failed/SKILL.md" } }, ctx);
+await handlers.get("tool_result")({ toolName: "read", blocked: true, input: { path: "/repo/skills/pi-blocked/SKILL.md" } }, ctx);
+await handlers.get("tool_result")({ toolName: "read", isError: false, input: { path: "/repo/src/app.ts" } }, ctx);
+await handlers.get("tool_result")({ toolName: "write", isError: false, input: { path: "/repo/skills/pi-no-write/SKILL.md" } }, ctx);
+await handlers.get("tool_result")({ toolName: "read", isError: false, input: { path: "/repo/skills/SKILL.md" } }, ctx);
 
 // Normal completed turn -> NO model-failure
 await handlers.get("turn_end")({ message: { role: "assistant", stopReason: "stop" } }, ctx);

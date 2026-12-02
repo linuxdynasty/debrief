@@ -17,26 +17,76 @@ from debrief_common import (  # noqa: E402
     load_json_lines,
     safe_int,
     safe_key,
+    ts_to_epoch,
 )
+
+
+def _iter_hook_log_paths(log_paths):
+    """Yield rotated (``.1``) then current log files for each path, deduplicated."""
+    seen_files = set()
+    for p in log_paths or ():
+        if not p:
+            continue
+        candidates = (p,) if str(p).endswith(".1") else (f"{p}.1", p)
+        for fp in candidates:
+            if not os.path.isfile(fp):
+                continue
+            real = os.path.realpath(fp)
+            if real in seen_files:
+                continue
+            seen_files.add(real)
+            yield fp
 
 
 def _read_hook_events(log_paths, since_str):
     events = []
     dropped = 0
-    for p in log_paths:
-        if not p or not os.path.isfile(p):
-            continue
-        for ev in load_json_lines(p):
-            if since_str and str(ev.get("ts") or "") < since_str:
+    seen_records = set()
+    for fp in _iter_hook_log_paths(log_paths):
+        for ev in load_json_lines(fp):
+            ts = str(ev.get("ts") or "")
+            if since_str and ts < since_str:
                 continue
-            sid = str(ev.get("session") or "")
+            sid = str(ev.get("session") or "").strip()
             if not sid:
                 continue
+            harness = str(ev.get("harness") or "").strip().lower()
+            etype = str(ev.get("type") or "")
+            det = ev.get("detail") if isinstance(ev.get("detail"), dict) else {}
+            rec_key = (
+                ts,
+                harness,
+                sid,
+                etype,
+                json.dumps(det, sort_keys=True, separators=(",", ":")),
+            )
+            if rec_key in seen_records:
+                continue
+            seen_records.add(rec_key)
             if is_fixture_session(sid):
                 dropped += 1
                 continue
             events.append(ev)
     return events, dropped
+
+
+def _session_key(ev):
+    """Per-session hook state key: ``(harness, full_sid)``."""
+    return (
+        str(ev.get("harness") or "").strip().lower(),
+        str(ev.get("session") or "").strip(),
+    )
+
+
+def _was_forced_before(nudge_events, load_ep, load_idx):
+    """True iff a matching nudge-block occurred chronologically at or before the load."""
+    for nudge_ep, nudge_idx in nudge_events:
+        if nudge_ep is not None and load_ep is not None:
+            if nudge_ep <= load_ep:
+                return True
+        elif nudge_idx < load_idx:
+            return True
+    return False
 
 
 def _aggregate_hooks(
@@ -62,20 +112,32 @@ def _aggregate_hooks(
     hook_forced = Counter()
     nudge_blocked = Counter()
     model_failures = Counter()
-    sessions = defaultdict(lambda: {"skills": set(), "blocked": set(), "goal": False, "progressed": False, "outcome": None})
+    sessions = defaultdict(
+        lambda: {
+            "skills": set(),
+            "blocked_events": defaultdict(list),
+            "generic_blocked_events": [],
+            "goal": False,
+            "progressed": False,
+            "outcome": None,
+        }
+    )
     goal_done = goal_released = goal_blocked_watcher = 0
 
-    for ev in hook_events:
-        sid = str(ev.get("session") or "")
+    for idx, ev in enumerate(hook_events):
+        skey = _session_key(ev)
         etype = str(ev.get("type") or "")
         det = ev.get("detail") if isinstance(ev.get("detail"), dict) else {}
-        st = sessions[sid]
+        st = sessions[skey]
         if etype == "nudge-block":
-            for sk in det.get("skills") or []:
-                c = canon_skill(sk)
-                if c:
-                    st["blocked"].add(c)
+            ep = ts_to_epoch(ev.get("ts"))
+            skills = [c for sk in (det.get("skills") or []) for c in (canon_skill(sk),) if c]
+            if skills:
+                for c in skills:
+                    st["blocked_events"][c].append((ep, idx))
                     nudge_blocked[c] += 1
+            else:
+                st["generic_blocked_events"].append((ep, idx))
         elif etype == "goal-continued":
             st["goal"] = True
             if safe_int(det.get("progress"), 0) > 0:
@@ -95,15 +157,20 @@ def _aggregate_hooks(
             cat = str(det.get("category") or "unknown")
             model_failures[cat] += 1
 
-    for ev in hook_events:
+    for idx, ev in enumerate(hook_events):
         if ev.get("type") == "skill-load":
-            sid = str(ev.get("session") or "")
+            skey = _session_key(ev)
             det = ev.get("detail") if isinstance(ev.get("detail"), dict) else {}
             sk = canon_skill(det.get("skill") or "")
             if sk:
                 hook_loads[sk] += 1
-                sessions[sid]["skills"].add(sk)
-                if sk in sessions[sid]["blocked"]:
+                st = sessions[skey]
+                st["skills"].add(sk)
+                load_ep = ts_to_epoch(ev.get("ts"))
+                candidates = st["blocked_events"].get(sk, ())
+                if _was_forced_before(candidates, load_ep, idx) or _was_forced_before(
+                    st["generic_blocked_events"], load_ep, idx
+                ):
                     hook_forced[sk] += 1
 
     if isinstance(mined_skills, Counter):
@@ -175,8 +242,8 @@ _HARNESS_LABELS = {
 }
 
 
-def _hook_sid_key(sid):
-    return re.sub(r"[^A-Za-z0-9._-]", "-", str(sid or ""))[:12]
+def _hook_sid_key(sid, max_len=64):
+    return re.sub(r"[^A-Za-z0-9._-]", "-", str(sid or ""))[:max_len]
 
 
 def harness_hook_join(metas, hook_events, harness):
@@ -185,10 +252,16 @@ def harness_hook_join(metas, hook_events, harness):
     if not h:
         return {"sessions": 0, "hook_events": 0, "sessions_with_hook_events": 0}
     sess_ids = {
-        _hook_sid_key(m.get("id"))
+        k
         for m in (metas or {}).values()
         if isinstance(m, dict) and str(m.get("harness") or "").strip().lower() == h
+        for k in (_hook_sid_key(m.get("id")),)
+        if k
     }
+    prefix12 = defaultdict(set)
+    for sid in sess_ids:
+        if len(sid) >= 12:
+            prefix12[sid[:12]].add(sid)
     h_events = []
     for ev in hook_events or []:
         if not isinstance(ev, dict):
@@ -197,7 +270,15 @@ def harness_hook_join(metas, hook_events, harness):
         ev_h = raw_h or ("claude" if h == "claude" else "")
         if ev_h == h:
             h_events.append(ev)
-    joined = sess_ids & {_hook_sid_key(e.get("session")) for e in h_events}
+    joined = set()
+    for e in h_events:
+        ev_sid = _hook_sid_key(e.get("session"))
+        if not ev_sid:
+            continue
+        if ev_sid in sess_ids:
+            joined.add(ev_sid)
+        elif len(ev_sid) == 12 and len(prefix12.get(ev_sid, ())) == 1:
+            joined.update(prefix12[ev_sid])
     return {
         "sessions": len(sess_ids),
         "hook_events": len(h_events),

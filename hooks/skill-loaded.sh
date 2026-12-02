@@ -4,22 +4,34 @@
 # Never blocks, never writes stdout, always exits 0.
 set -u
 
-# shellcheck source=hooks/lib/telemetry-events.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib/telemetry-events.sh" 2>/dev/null || exit 0
+[ "${DEBRIEF_TELEMETRY_OFF:-0}" = "1" ] && exit 0
 
 INPUT="$(cat)"
 [ -n "${INPUT}" ] || exit 0
+
+# Pure-bash fast-path: skip Python completely on ordinary Read calls that touch
+# neither SKILL.md nor a Skill/skill tool invocation.
+case "${INPUT}" in
+	*SKILL.md*|*Skill*|*skill*|*SKILL*) ;;
+	*) exit 0 ;;
+esac
+
+# shellcheck source=hooks/lib/telemetry-events.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/telemetry-events.sh" 2>/dev/null || exit 0
+
 command -v python3 >/dev/null 2>&1 || exit 0
 
+ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/debrief-skill-loaded.XXXXXX" 2>/dev/null || true)"
 PARSED="$(printf '%s' "${INPUT}" | python3 -B -c '
 import json, re, sys
 try:
     d = json.load(sys.stdin)
-except Exception:
+except Exception as exc:
+    sys.stderr.write(f"json parse: {exc}\n")
     raise SystemExit(0)
 if not isinstance(d, dict):
     raise SystemExit(0)
-sid = re.sub(r"[\t\r\n]+", "-", str(d.get("session_id") or d.get("thread_id") or "").strip())[:12]
+sid = re.sub(r"[\t\r\n]+", "-", str(d.get("session_id") or d.get("thread_id") or "").strip())[:64]
 if not sid:
     raise SystemExit(0)
 ti = d.get("tool_input") or {}
@@ -51,11 +63,18 @@ if not name:
 safe = re.sub(r"[^a-zA-Z0-9._-]", "", name)[:40]
 if safe:
     print(f"{sid}\t{safe}")
-' 2>/dev/null)" || exit 0
+' 2>"${ERR_FILE:-/dev/null}")" || PARSED=""
+
+if [ -n "${ERR_FILE}" ]; then
+	if [ -s "${ERR_FILE}" ]; then
+		debrief_telemetry_error "skill-loaded.sh" "$(head -n 1 "${ERR_FILE}")"
+	fi
+	rm -f "${ERR_FILE}"
+fi
 
 [ -n "${PARSED}" ] || exit 0
 SID="${PARSED%%	*}"
 SAFE="${PARSED#*	}"
 [ -n "${SID}" ] && [ -n "${SAFE}" ] || exit 0
-debrief_event "skill-load" "${SID}" "skill=${SAFE}"
+DEBRIEF_HOOK_NAME="skill-loaded.sh" debrief_event "skill-load" "${SID}" "skill=${SAFE}"
 exit 0

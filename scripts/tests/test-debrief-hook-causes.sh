@@ -51,9 +51,9 @@ assert command_family("") == ""
 # Every command in a shell line, heredoc bodies excluded.
 fams = command_families("cd ~/w && cat notes.md; git merge-base HEAD main | head -1\npython3 - <<'PY'\nimport os\nPY")
 assert fams == ["cat", "git merge-base", "head", "python3"], fams
-# The trigger is the command the hook's message is about, not just the first one on the line.
+# The trigger is the command the hook's message is about; unmatched compound lines return "".
 assert pick_trigger(fams, "BLOCKED: Cannot commit/merge directly on 'main'.") == "git merge-base"
-assert pick_trigger(["cat", "rg"], "BLOCKED: a gate run is already in flight.") == "cat"
+assert pick_trigger(["cat", "rg"], "BLOCKED: a gate run is already in flight.") == ""
 assert pick_trigger("Edit", "anything") == "Edit" and pick_trigger([], "x") == ""
 
 # A harness that does not report skill loads cannot tell "never loaded" from "loaded and lost":
@@ -158,8 +158,8 @@ recs = [
 open(par, "w").write("\n".join(json.dumps(r) for r in recs) + "\n")
 pm, _ = C.extract_session(par, 1.0)
 pk = pm["hook_health"]["causes"]["skill-nudge.sh"]
-# First block: the Skill result had not arrived. Second block: it had, so the skill was loaded and lost.
-assert pk["kind"] == {"never_loaded": 1, "context_lost": 1}, pk
+# First block: the Skill result had not arrived. Second block: it had, with 0 compactions -> re_demanded (not context_lost).
+assert pk["kind"] == {"never_loaded": 1, "re_demanded": 1}, pk
 PY
 
 # --- 3. Muse extractor: compaction + tool that was held by the hook ---

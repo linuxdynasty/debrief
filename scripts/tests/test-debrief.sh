@@ -45,7 +45,7 @@ out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Skill","session_id"
 	bash "${HOOKS}/skill-loaded.sh" 2>/dev/null)"
 [ -z "${out}" ] &&
 	grep -q '"type": "skill-load"' "${LOG}" && grep -q '"skill": "code-review"' "${LOG}" &&
-	grep -q "\"session\": \"${SID}\"" "${LOG}" && grep -q '"harness": "claude"' "${LOG}" &&
+	grep -q "\"session\": \"${SID}-extra\"" "${LOG}" && grep -q '"harness": "claude"' "${LOG}" &&
 	ok "skill-loaded logs claude event silently" ||
 	no "skill-loaded logs claude event silently"
 

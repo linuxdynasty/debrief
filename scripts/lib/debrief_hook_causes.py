@@ -24,7 +24,8 @@ Aggregation adds whether the session was a subagent, so the report can say
 import re
 from collections import Counter, defaultdict
 
-from debrief_common import canon_skill, safe_int
+from debrief_common import canon_skill, safe_int, safe_key
+from debrief_topology import build_session_tree
 
 COLD_START_CALLS = 10
 POST_COMPACT_CALLS = 15
@@ -144,8 +145,8 @@ def pick_trigger(trigger, reason):
 
     A shell line runs several commands and the transcript does not say which one
     the hook objected to. Prefer the one whose subcommand shares a word with the
-    hook's own message (``git merge-base`` for "Cannot commit/merge ..."); fall
-    back to the first command.
+    hook's own message (``git merge-base`` for "Cannot commit/merge ...");
+    return ``""`` when no command matches rather than blaming ``trigger[0]``.
     """
     if not isinstance(trigger, (list, tuple)):
         return str(trigger or "")
@@ -156,7 +157,7 @@ def pick_trigger(trigger, reason):
     for fam in trigger:
         if " " not in fam and fam.lower() in words:
             return fam
-    return trigger[0] if trigger else ""
+    return ""
 
 
 def record_cause(tracker, hook, text="", trigger=""):
@@ -183,17 +184,21 @@ def record_cause(tracker, hook, text="", trigger=""):
             # This harness does not report confirmed loads: do not guess never-loaded vs. lost.
             c["demand_state"]["unknown"] += 1
             continue
-        # Confirmed loaded earlier this session but demanded again: it dropped out of context.
-        lost = sk in tracker.loaded_skills
-        never += 0 if lost else 1
-        c["demand_state"]["reload" if lost else "never_loaded"] += 1
+        loaded = sk in tracker.loaded_skills
+        never += 0 if loaded else 1
+        c["demand_state"]["reload" if loaded else "never_loaded"] += 1
     # What the guard demanded says more than how far into the session the block came.
+    # Never claim context_lost when zero compactions occurred in the session.
     if not demands:
         kind = phase
     elif not tracker.tracks_skill_loads:
         kind = "skill_demanded"
+    elif never:
+        kind = "never_loaded"
+    elif tracker.compactions > 0:
+        kind = "context_lost"
     else:
-        kind = "never_loaded" if never else "context_lost"
+        kind = "re_demanded"
     c["kind"][kind] += 1
 
 
@@ -218,17 +223,44 @@ def aggregate_causes(metas, aliases):
         hook name, the names of hooks that run on compaction events, and the
         number of compactions seen.
     """
+    metas_list = list(metas)
+    metas_by_key = {}
+    key_for_idx = {}
+    for idx, m in enumerate(metas_list):
+        if not isinstance(m, dict):
+            continue
+        h = str(m.get("harness") or "").strip().lower() or "_default"
+        sid = str(m.get("id") or "").strip()
+        if sid:
+            k = safe_key(h, sid)
+            if k in metas_by_key:
+                k = f"{k}__{idx}"
+        else:
+            k = f"{h}__anon_{idx}"
+        if not m.get("harness") and sid:
+            view = dict(m)
+            view["harness"] = h
+            metas_by_key[k] = view
+        else:
+            metas_by_key[k] = m
+        key_for_idx[idx] = k
+    tree = build_session_tree(metas_by_key)
+    child_keys = tree.get("children") or set()
+
     acc = defaultdict(lambda: defaultdict(Counter))
     explained = Counter()
     compaction_hooks = set()
     compactions = 0
-    for m in metas:
+    for idx, m in enumerate(metas_list):
+        if not isinstance(m, dict):
+            continue
         hh = m.get("hook_health") if isinstance(m.get("hook_health"), dict) else {}
         compactions += safe_int(hh.get("compactions"), 0)
         for hook, evs in (hh.get("events") or {}).items():
             if any("compact" in str(e).lower() for e in (evs or {})):
                 compaction_hooks.add(aliases.get(hook, hook))
-        where = "subagent" if m.get("parent_session") else "main"
+        k = key_for_idx.get(idx)
+        where = "subagent" if ((k in child_keys) or bool(m.get("parent_session"))) else "main"
         for hook, c in (hh.get("causes") or {}).items():
             name = aliases.get(hook, hook)
             a = acc[name]
@@ -242,7 +274,7 @@ def aggregate_causes(metas, aliases):
                 a["where"][where] += n
                 if kind == "never_loaded":
                     cause = "subagent_without_skill" if where == "subagent" else "skill_not_triggered"
-                elif kind in ("context_lost", "post_compaction", "skill_demanded"):
+                elif kind in ("context_lost", "re_demanded", "post_compaction", "skill_demanded"):
                     cause = kind
                 elif kind == "cold_start":
                     cause = "subagent_cold_start" if where == "subagent" else "main_cold_start"

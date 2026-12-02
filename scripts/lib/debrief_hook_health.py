@@ -23,11 +23,13 @@ from debrief_hook_causes import GUARD_ERROR_RE as _GUARD_ERROR_RE, aggregate_cau
 
 RETRY_LOOP_MIN = 3
 BROKEN_MIN = 3
+BROKEN_RATE_MIN_PCT = 5.0
 SLOW_MIN = 3
+RESOLVED_OK_MIN = 5
 MAX_HOOK_ROWS = 15
 ONGOING_WINDOW_S = 2 * 86400
 UNNAMED_HOOK = "(unnamed hook)"
-VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "guarding")
+VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "resolved_historical", "guarding")
 
 _SCRIPT_RE = re.compile(r"([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl))\b")
 _HOOK_DIR_SCRIPT_RE = re.compile(
@@ -188,6 +190,8 @@ class HookTracker:
         self.failed = Counter()
         self.timed_out = Counter()
         self.blocked = Counter()
+        self.ok = Counter()
+        self.ok_after_last_fail = Counter()
         self.retry_loops = Counter()
         self.reasons = defaultdict(Counter)
         self.aliases = {}
@@ -206,9 +210,16 @@ class HookTracker:
         cur = self.times[hook].get(kind)
         self.times[hook][kind] = [ep, ep] if not cur else [min(cur[0], ep), max(cur[1], ep)]
 
+    def record_ok(self, hook, ep=None):
+        self._stamp(hook, "ok", ep)
+        self.ok[hook] += 1
+        if self.failed[hook] or self.timed_out[hook]:
+            self.ok_after_last_fail[hook] += 1
+
     def record_failed(self, hook, reason, detail="", ep=None):
         self._stamp(hook, "failed", ep)
         self.failed[hook] += 1
+        self.ok_after_last_fail[hook] = 0
         self.reasons[hook][reason] += 1
         if (hook, reason) not in self._seen_samples and len(self.samples) < 3:
             self._seen_samples.add((hook, reason))
@@ -217,6 +228,7 @@ class HookTracker:
     def record_timeout(self, hook, ep=None):
         self._stamp(hook, "timed_out", ep)
         self.timed_out[hook] += 1
+        self.ok_after_last_fail[hook] = 0
 
     def record_blocked(self, hook, ep=None, turn=None, text="", trigger=""):
         self._stamp(hook, "blocked", ep)
@@ -264,9 +276,10 @@ class HookTracker:
     def muse_event(self, ev, ep=None, turn=None, trigger=""):
         """Record one Muse ``hook_run_terminal`` event at epoch ``ep``; returns its kind."""
         kind, reason = classify_muse_hook(ev)
-        if kind == "ok":
-            return kind
         hook = hook_label(ev.get("hook_key") or "", fallback=str(ev.get("event") or ""))
+        if kind == "ok":
+            self.record_ok(hook, ep)
+            return kind
         detail = str(ev.get("stderr") or ev.get("error") or ev.get("stdout") or "")
         alias = _extract_script_from_detail(detail)
         if alias and alias != hook:
@@ -331,6 +344,8 @@ class HookTracker:
                 self.record_failed(hook, reason, detail, ep)
         elif atype == "hook_cancelled" and str(att.get("timedOut")).lower() == "true":
             self.record_timeout(hook, ep)
+        elif atype == "hook_success":
+            self.record_ok(hook, ep)
         elif atype == "hook_blocking_error":
             cid = str(att.get("toolUseID") or "")
             if cid:
@@ -354,6 +369,8 @@ class HookTracker:
             "failed": dict(self.failed),
             "timed_out": dict(self.timed_out),
             "blocked": dict(self.blocked),
+            "ok": dict(self.ok),
+            "ok_after_last_fail": {h: n for h, n in self.ok_after_last_fail.items() if n},
             "retry_loops": dict(self.retry_loops),
             "reasons": {h: dict(c) for h, c in self.reasons.items()},
             "aliases": dict(self.aliases),
@@ -382,13 +399,33 @@ def _day(epoch):
         return None
 
 
+def _recent_ok_after_last_fail(records, last_fail_ts):
+    """Count clean ``ok`` runs strictly after ``last_fail_ts`` across sessions."""
+    if last_fail_ts is None:
+        return sum(r[1] for r in records)
+    total = 0
+    for ok_n, ok_after, ok_times, fail_times, has_problem in records:
+        if not has_problem:
+            if ok_n > 0 and ok_times and min(ok_times) > last_fail_ts:
+                total += ok_n
+        elif ok_after > 0 and (not fail_times or max(fail_times) == last_fail_ts):
+            total += ok_after
+        elif ok_n > 0 and ok_times and min(ok_times) > last_fail_ts:
+            total += ok_n
+    return total
+
+
 def _verdict(row):
-    if row["failed"] >= BROKEN_MIN:
+    rate = row.get("failure_rate_pct")
+    resolved = bool(row.get("resolved_historical"))
+    if row["failed"] >= BROKEN_MIN and (rate is None or rate >= BROKEN_RATE_MIN_PCT) and not resolved:
         return "broken"
     if row["retry_loops"] >= 1:
         return "friction"
-    if row["timed_out"] >= SLOW_MIN:
+    if row["timed_out"] >= SLOW_MIN and not resolved:
         return "slow"
+    if resolved:
+        return "resolved_historical"
     if row["failed"] or row["timed_out"]:
         return "flaky"
     return "guarding"
@@ -403,7 +440,7 @@ def aggregate_hook_health(metas):
 
     Returns:
         ``{"totals": {...}, "hooks": [row, ...], "hooks_total": int}`` with rows
-        ordered worst first (broken, friction, slow, flaky, guarding).
+        ordered worst first (broken, friction, slow, flaky, resolved_historical, guarding).
     """
     from debrief_hook_report import build_hook_coaching_cards, build_hook_summary, hook_explanations  # late import: report imports us
 
@@ -414,23 +451,40 @@ def aggregate_hook_health(metas):
         aliases.update(hh.get("aliases") or {})
     rows = {}
     reasons = defaultdict(Counter)
-    # Event epochs per hook and outcome kind. Sessions extracted without event times fall back to
-    # their own start and end.
+    ok_totals = Counter()
+    explicit_runs = Counter()
+    sess_records = defaultdict(list)
     seen = defaultdict(lambda: defaultdict(list))
     sess = Counter()
     for m in metas:
         hh = m.get("hook_health") if isinstance(m.get("hook_health"), dict) else {}
-        per = defaultdict(Counter)
+        per, per_ok, per_ok_after = defaultdict(Counter), Counter(), Counter()
+        per_ok_times, per_fail_times = defaultdict(list), defaultdict(list)
         bounds = [e for e in (m.get("first_epoch"), m.get("last_epoch") or m.get("first_epoch")) if e]
         times = hh.get("times") if isinstance(hh.get("times"), dict) else {}
-        for kind in ("failed", "timed_out", "blocked", "retry_loops"):
+        for kind in ("failed", "timed_out", "blocked", "retry_loops", "ok"):
             for hook, n in (hh.get(kind) or {}).items():
-                if not safe_int(n, 0):
+                val = safe_int(n, 0)
+                if not val:
                     continue
                 name = aliases.get(hook, hook)
-                per[name][kind] += safe_int(n, 0)
                 stamped = (times.get(hook) or {}).get(kind)
-                seen[name][kind].extend([e for e in stamped if e] if isinstance(stamped, list) and stamped else bounds)
+                eps = [e for e in stamped if e] if isinstance(stamped, list) and stamped else bounds
+                seen[name][kind].extend(eps)
+                if kind == "ok":
+                    per_ok[name] += val
+                    ok_totals[name] += val
+                    per_ok_times[name].extend(eps)
+                else:
+                    per[name][kind] += val
+                    if kind in ("failed", "timed_out"):
+                        per_fail_times[name].extend(eps)
+        for hook, n in (hh.get("ok_after_last_fail") or {}).items():
+            if safe_int(n, 0):
+                per_ok_after[aliases.get(hook, hook)] += safe_int(n, 0)
+        for hook, n in (hh.get("total_runs") or hh.get("runs") or {}).items():
+            if safe_int(n, 0):
+                explicit_runs[aliases.get(hook, hook)] += safe_int(n, 0)
         legacy = safe_int((m.get("error_categories") or {}).get("Hook Blocked"), 0)
         if legacy:
             per[UNNAMED_HOOK]["blocked"] += legacy
@@ -438,6 +492,12 @@ def aggregate_hook_health(metas):
         for hook, rc in (hh.get("reasons") or {}).items():
             for reason, n in (rc or {}).items():
                 reasons[aliases.get(hook, hook)][reason] += safe_int(n, 0)
+        for name in set(per) | set(per_ok) | set(per_ok_after):
+            c = per[name]
+            sess_records[name].append((
+                per_ok[name], per_ok_after[name], per_ok_times[name],
+                per_fail_times[name], bool(c["failed"] or c["timed_out"]),
+            ))
         flags = Counter()
         for hook, c in per.items():
             row = rows.setdefault(hook, {"hook": hook, "failed": 0, "timed_out": 0, "blocked": 0, "retry_loops": 0, "sessions": 0})
@@ -453,21 +513,43 @@ def aggregate_hook_health(metas):
     window_end = max(ends) if ends else 0.0
     out = []
     for hook, row in rows.items():
+        ok_n = ok_totals[hook]
+        exp_n = explicit_runs[hook]
+        obs = row["failed"] + row["timed_out"] + row["blocked"] + ok_n
+        if exp_n > 0:
+            total_runs = max(exp_n, obs)
+        elif ok_n > 0 or row["blocked"] > 0:
+            total_runs = obs
+        else:
+            total_runs = None
+        row["ok"] = ok_n
+        row["total_runs"] = total_runs
+        row["failure_rate_pct"] = (
+            round(100.0 * (row["failed"] + row["timed_out"]) / total_runs, 2)
+            if total_runs
+            else None
+        )
+        t = seen[hook]
+        fail_times = t["failed"] + t["timed_out"]
+        last_fail_ts = max(fail_times) if fail_times else None
+        recent_ok = _recent_ok_after_last_fail(sess_records[hook], last_fail_ts) if (row["failed"] or row["timed_out"]) else 0
+        row["recent_ok_after_last_fail"] = recent_ok
+        row["resolved_historical"] = bool((row["failed"] or row["timed_out"]) and recent_ok >= RESOLVED_OK_MIN)
         row["verdict"] = _verdict(row)
         row["top_reason"] = reasons[hook].most_common(1)[0][0] if reasons[hook] else None
-        # Date the problem, not the hook: a repaired hook that still blocks must not look still broken.
-        t = seen[hook]
         problem = t["failed"] + t["timed_out"] + t["retry_loops"]
         days = problem or t["blocked"]
         row["first_seen"] = _day(min(days)) if days else None
         row["last_seen"] = _day(max(days)) if days else None
-        # ongoing: any problem (failure, timeout, retry loop) near the end of the window.
-        # failing: failures specifically, so a repaired hook that later loops is not called still failing.
-        # Both are None when there is nothing of that kind to date.
         row["ongoing"] = (window_end - max(problem)) <= ONGOING_WINDOW_S if problem else None
         row["last_failed"] = _day(max(t["failed"])) if t["failed"] else None
         row["failing"] = (window_end - max(t["failed"])) <= ONGOING_WINDOW_S if t["failed"] else None
-        # Why the guard fired (None when it never blocked or the sessions carry no block context).
+        row["resolved_note"] = (
+            f"{recent_ok} clean run{'' if recent_ok == 1 else 's'} after last failure"
+            + (f" ({row['last_failed']})" if row.get("last_failed") else "")
+            if row["verdict"] == "resolved_historical"
+            else None
+        )
         row["why"] = why.get(hook)
         out.append(row)
     out.sort(key=lambda r: (VERDICT_ORDER.index(r["verdict"]), -(r["failed"] + r["timed_out"] + r["retry_loops"]), -r["blocked"], r["hook"]))
