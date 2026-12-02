@@ -76,7 +76,7 @@ Installing 25 skills feels productive until half of them never trigger and three
 - **Skill-less sessions & context bloat** — catches active repos running with zero skills (high errors/redirects → `CREATE` a skill) and bloated threads stacking 6+ skills at once.
 - **Post-load error & token attribution** — credits tokens and errors only to skills already loaded on that turn (never pre-load work), paired with blind A/B eval win rates and trigger precision/recall when available.
 
-![Top Skills Flywheel Scorecard showing sessions used, hook loads, nudged percentage, tokens, context overhead, errors, and win rate](examples/screenshots/03-skills.jpeg)
+![Top Skills Flywheel Scorecard showing main vs. subagent load splits, hook loads, nudged percentage, tokens, context overhead, errors, and win rate](examples/screenshots/03-skills.jpeg)
 
 Every run also plots your skills on a **Pareto Front** alongside an explicit **Create / Modify / Remove** action list:
 
@@ -87,12 +87,26 @@ Every run also plots your skills on a **Pareto Front** alongside an explicit **C
 
 ---
 
-### 3. Every Run Diffs Against the Last — With Real Accountability
+### 3. Stop Overpaying Frontier Models — or Letting Fast Models Push Unchecked
+
+Routing every task to one model wastes frontier budget on simple lookups while leaving fast models to struggle through complex debugging or run risky commands unverified.
+
+`debrief`'s **Model Routing Scorecard (`task_shape × model`)** automatically scores every session across all 7 harnesses:
+- **7 deterministic task shapes** — `irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, and `conversation_only`.
+- **Auditable fast-tier safety checks (`ADD_CHECK`, P1)** — tracks irreversible remote/non-temp actions (`git push`, `gh pr merge`, `gh release`, package/container publishes, remote DB DDL, non-local `kubectl`/`helm`/`terraform`, non-temp `rm -rf`) bound to the executing turn and model tier while excluding local `/tmp` scratch cleanups, localhost/Docker test DBs, and local K8s clusters — citing exact per-action counts and sample session IDs.
+- **Within-harness `ESCALATE` & `DOWNGRADE` moves (P2)** — surfaces over-routed frontier lookups/small edits you can safely step down and high-error debugging or multi-file shapes to route up, strictly within each harness (sample-size guarded at `n >= 3`).
+- **Mid-session transitions & role routing** — tracks upward/downward tier escalations (plus preceding error counts) and compares main sessions vs. subagent roles, with optional custom tier overrides via `DEBRIEF_MODEL_TIERS_FILE`.
+
+![Model Routing Scorecard in Dracula theme showing KPI tiles, fast-tier safety check banner, within-harness ADD_CHECK/ESCALATE/DOWNGRADE recommendations, task-shape matrix, role routing, and mid-session transitions](examples/screenshots/10-model-routing.jpeg)
+
+---
+
+### 4. Every Run Diffs Against the Last — With Real Accountability
 
 Most usage reports are one-off snapshots you read once and forget. `debrief` saves compact, content-free snapshots automatically so every `--compare-prev` run tracks whether your setup is actually improving:
 
 - **6-Axis Trajectory Radar** — overlays your previous run (dashed) against the current run (filled) across *Outcome Quality*, *Trigger Precision*, *Reliability*, *Goal Alignment*, *Token Efficiency*, and *Cache Efficiency*.
-- **Model Routing Scorecard (`task_shape × model`)** — classifies every session across 7 deterministic task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), tracks mid-session tier escalations and main vs. subagent model roles, verifies whether fast-tier irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) had a stronger-tier check, emits strictly within-harness `ADD_CHECK` (P1), `ESCALATE` (P2), and `DOWNGRADE` (P2) recommendations, and tracks routing KPIs across report snapshots.
+- **Routing KPI Tracking** — diffs mid-session escalation rate, over-routed frontier share, and unchecked fast-tier side effects across snapshots.
 - **Recommendation Accountability** — automatically checks whether each recommendation from your previous debrief was **`DONE + VERIFIED`** (shipped and improved the metric), **`DONE + NO EFFECT`** (shipped, didn't help or regressed), pending data, or **`NOT DONE (X2)`** (carried over so ignored fixes don't silently vanish).
 - **Git Change-Point Attribution** — inspects git history for your `SKILL.md` and `hooks/` commits and splits sessions into **before vs. after your edit**. You get proof when an edit worked (e.g., `1.25 → 0.5 errors/sess`) — and `debrief` stops nagging you with stale pre-fix history once you've shipped a fix.
 
@@ -100,7 +114,7 @@ Most usage reports are one-off snapshots you read once and forget. `debrief` sav
 
 ---
 
-### 4. Trace Escaped PR Bugs Back to the Exact Skills & Sessions
+### 5. Trace Escaped PR Bugs Back to the Exact Skills & Sessions
 
 With `debrief sync-github` (best-effort when `gh` is logged in), `debrief` pulls PR review comments from **human reviewers, Codex, Claude, Cursor Bugbot, Copilot, CodeRabbit, and `reviewd`**:
 
@@ -112,44 +126,44 @@ With `debrief sync-github` (best-effort when `gh` is logged in), `debrief` pulls
 
 ---
 
-### 5. Close the Loop: One-Click Agent Self-Repair & Two-Sided Coaching
+### 6. Close the Loop: One-Click Agent Self-Repair & Two-Sided Coaching
 
 You shouldn't have to manually transcribe report findings into prompts. Every report includes:
 
-- **One-click `Copy brief`** (plus `debrief summary --format markdown|json` and embedded JSON) — a prioritized, agent-ready Markdown checklist you can paste directly into Claude Code, Codex, OpenCode, Antigravity, Muse, Cursor, or Pi so your agent tunes its own skills, hooks, and `AGENTS.md`.
+- **One-click `Copy brief`** (plus `debrief summary --format markdown|json` and embedded JSON) — a prioritized, agent-ready Markdown checklist (including P1/P2 routing moves, skill fixes, hook repairs, and `AGENTS.md` rules) you can paste directly into Claude Code, Codex, OpenCode, Antigravity, Muse, Cursor, or Pi so your agent tunes its own skills, hooks, and rules.
 - **Two-sided Coaching Playbook** — separate, evidence-backed coaching **For You** (prompting habits, mega-threads, steering loops) and **For Your Agents** (rules, hooks, and workflow fixes).
 
 ![Expanded Agent Optimization Brief with one-click Copy Markdown Brief button and prioritized P0/P1 action checklist](examples/screenshots/09-agent-brief.jpeg)
 
 ---
 
-### 6. Private by Design, Calm to Read
+### 7. Private by Design, Calm to Read
 
 - **100% local & offline** — raw prompts stay on disk and are never uploaded. Reports are single self-contained HTML files (inline CSS, JS, fonts, and SVGs) with zero external network requests.
 - **Zero external dependencies** — pure Python 3 + Node >= 18.
 - **14 Terminal & IDE themes + mobile support** — Classic (Vibrant Slate), Editorial Paper/Dark, Tokyo Night, Catppuccin Latte/Mocha, Dracula, Nord, GitHub Light/Dark, One Dark Pro, Solarized Light, and Gruvbox Light/Dark.
-- **Human-legible terminal summary** — get coverage, radar scores, post-edit verdicts, hook health, and top actions right in your terminal via `debrief summary`.
+- **Human-legible terminal summary** — get coverage, radar scores, post-edit verdicts, model routing, hook health, and top actions right in your terminal via `debrief summary`.
 
 <details>
 <summary><strong>Example terminal summary output (<code>debrief render</code> / <code>debrief summary</code>)</strong></summary>
 
 ```text
 ========================================================================
-DEBRIEF SUMMARY  (since 2026-10-28)
+DEBRIEF SUMMARY  (since 2026-11-02)
 ========================================================================
-  Report   : ~/.local/share/debrief/debrief-reports/report-2026-11-29-150923.html
+  Report   : ~/.local/share/debrief/debrief-reports/report-2026-12-01-193304.html
   Latest   : ~/.local/share/debrief/debrief-reports/report-latest.html
-  Snapshot : ~/.local/share/debrief/debrief-reports/snapshots/snap-20261129-150923.json
+  Snapshot : ~/.local/share/debrief/debrief-reports/snapshots/snap-20261202-003304.json
 
 COVERAGE
-  Sessions : 3,206 total (923 main) | 228 reviewed | 31 active day(s)
-  Harnesses: muse=1795, claude=1240, agy=86, opencode=83, codex=2
-  Activity : 4,420 prompts | 184.1k tool calls | 5,474 errors | cache hit 97.8%
+  Sessions : 4,056 total (398 main) | 375 reviewed | 31 active day(s)
+  Harnesses: muse=1810, claude=1743, agy=404, opencode=95, codex=4
+  Activity : 6,590 prompts | 263.1k tool calls | 9,535 errors | cache hit 97.6%
 
 TRAJECTORY RADAR (0-100%, higher = better)
-  Outcome Quality   :  79%          | Trigger Precision :  77%
-  Reliability       :  54%          | Goal Alignment    :  83%
-  Token Efficiency  :  87%          | Cache Efficiency  :  98%
+  Outcome Quality   :  87%          | Trigger Precision :  77%
+  Reliability       :  46%          | Goal Alignment    :  76%
+  Token Efficiency  :  91%          | Cache Efficiency  :  98%
 
 POST-EDIT IMPACT (Git Change-Points)
   Skills   : 22 edited in window (1 improved, 21 awaiting data, 0 unchanged, 0 regressed)
@@ -157,7 +171,12 @@ POST-EDIT IMPACT (Git Change-Points)
   Hooks    : 052d923 — improved
 
 PARETO FRONT & DIFF ACCOUNTABILITY
-  Pareto    : 2 strata | 23 dominated | HEAD regressions: 0 | HV=0.4933
+  Pareto    : 2 strata | 22 dominated | HEAD regressions: 0 | HV=0.5240
+
+MODEL ROUTING
+  Routing  : 4,056 sessions | escalations 0.1% (7 up / 5 down) | over-routed frontier 6.0% | unchecked fast side effects: 1
+    - [ADD_CHECK] opencode:qwen3.8-flash-next (irreversible_side_effect) — Add a stronger-tier check (e.g. deepseek-v4-pro) before git push.
+    - [DOWNGRADE] muse:muse-wonder-full-1.0 (lookup_read_only) — Downgrade 47 clean lookup sessions to fast tier (e.g. muse-ember-1.0).
 ========================================================================
 ```
 
@@ -193,9 +212,10 @@ Harness-specific guides and references live in [`docs/`](docs/): see the [Offici
 # Auto-detect installed harnesses and install (or upgrade) /debrief skill + lightweight telemetry hooks
 npx @linuxdynasty/debrief@latest install --with-hooks
 
-# Target specific harnesses or all 7:
+# Target specific harnesses, all 7, or safely merge into an existing Muse hooks file:
 npx @linuxdynasty/debrief@latest install --harness claude,codex,opencode --with-hooks
 npx @linuxdynasty/debrief@latest install --all --with-hooks
+npx @linuxdynasty/debrief@latest install --all --with-hooks --merge-muse-hooks
 ```
 
 Always include `@latest` when installing or upgrading via `npx` — npm caches bare `npx @linuxdynasty/debrief` specs indefinitely in `~/.npm/_npx/` and will silently reuse an older cached version instead of checking the registry. When invoked via `npx`, the installer stages a stable runtime into `~/.local/share/debrief/runtime/` and links `~/.local/bin/debrief`, so run `debrief` directly (`debrief version`, `debrief doctor`, etc.) after installing rather than bare `npx`.
