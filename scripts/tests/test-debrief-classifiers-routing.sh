@@ -382,6 +382,7 @@ tier_cases = [
     ("muse-ember-1.0", "fast"),
     ("muse-wonder-full-1.0", "frontier"),
     ("claude-haiku-4-5", "fast"),
+    ("claude-instant-1.2", "fast"),
     ("gpt-5-mini", "fast"),
     ("gpt-5-nano", "fast"),
     ("o3-mini", "fast"),
@@ -558,11 +559,243 @@ metas_team_early = {
 }
 sc_team = compute_routing_scorecard(metas_team_early)
 assert sc_team["unchecked_side_effects_count"] == 1, sc_team["unchecked_side_effects"]
+
+# Case 5: Read-only team ancestor ending between k_first and k_last when se_ep is missing/0 -> UNCHECKED!
+from debrief_routing_scorecard import _tree_stronger_tier_verified
+
+metas_team_mid = {
+    "claude__team-ro-mid": {
+        "id": "team-ro-mid", "harness": "claude", "team_id": "t-2",
+        "primary_model": "claude-opus-4-6", "model_tier": "frontier",
+        "task_shape": "lookup_read_only", "first_epoch": 950, "last_epoch": 1100,
+        "subagents": 0, "tokens_in": 400, "tokens_out": 80, "tool_calls": 2, "tools": {"Read": 2}, "errors": {},
+        "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
+    },
+    "claude__team-fast-no-ep": {
+        "id": "team-fast-no-ep", "harness": "claude", "team_id": "t-2",
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "first_epoch": 1000, "last_epoch": 1200,
+        "tokens_in": 800, "tokens_out": 150, "tool_calls": 5, "tools": {"Edit": 4, "Bash": 1}, "errors": {},
+        "model_transitions": [],
+        "has_side_effects": True,
+        "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast", "turn": 3, "epoch": 0}],
+        "checked_by_stronger_tier": False,
+    },
+}
+sinfo_mid = {
+    "claude__team-ro-mid": ("claude", "claude-opus-4-6", "frontier"),
+    "claude__team-fast-no-ep": ("claude", "claude-haiku-4-5", "fast"),
+}
+assert _tree_stronger_tier_verified(
+    "claude__team-fast-no-ep",
+    metas_team_mid["claude__team-fast-no-ep"],
+    metas_team_mid["claude__team-fast-no-ep"]["side_effects"],
+    True,
+    {"claude__team-fast-no-ep": "claude__team-ro-mid"},
+    {},
+    sinfo_mid,
+    metas_team_mid,
+) is False, "read-only team ancestor ending between k_first and k_last must NOT verify"
+sc_team_mid = compute_routing_scorecard(metas_team_mid)
+assert sc_team_mid["unchecked_side_effects_count"] == 1, sc_team_mid["unchecked_side_effects"]
+
+# Case 6: Read-only team ancestor with missing/0 timestamps -> UNCHECKED!
+metas_team_notime = {
+    "claude__team-ro-notime": {
+        "id": "team-ro-notime", "harness": "claude", "team_id": "t-3",
+        "primary_model": "claude-opus-4-6", "model_tier": "frontier",
+        "task_shape": "lookup_read_only", "first_epoch": 0, "last_epoch": 0,
+        "subagents": 0, "tokens_in": 400, "tokens_out": 80, "tool_calls": 2, "tools": {"Read": 2}, "errors": {},
+        "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
+    },
+    "claude__team-fast-notime": {
+        "id": "team-fast-notime", "harness": "claude", "team_id": "t-3",
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "first_epoch": 1000, "last_epoch": 1200,
+        "tokens_in": 800, "tokens_out": 150, "tool_calls": 5, "tools": {"Edit": 4, "Bash": 1}, "errors": {},
+        "model_transitions": [],
+        "has_side_effects": True,
+        "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast", "turn": 3}],
+        "checked_by_stronger_tier": False,
+    },
+}
+sinfo_notime = {
+    "claude__team-ro-notime": ("claude", "claude-opus-4-6", "frontier"),
+    "claude__team-fast-notime": ("claude", "claude-haiku-4-5", "fast"),
+}
+assert _tree_stronger_tier_verified(
+    "claude__team-fast-notime",
+    metas_team_notime["claude__team-fast-notime"],
+    metas_team_notime["claude__team-fast-notime"]["side_effects"],
+    True,
+    {"claude__team-fast-notime": "claude__team-ro-notime"},
+    {},
+    sinfo_notime,
+    metas_team_notime,
+) is False, "read-only team ancestor with missing/0 timestamps must NOT verify"
+sc_team_notime = compute_routing_scorecard(metas_team_notime)
+assert sc_team_notime["unchecked_side_effects_count"] == 1, sc_team_notime["unchecked_side_effects"]
 PYEOF
 then
-	ok "causal stronger-tier side-effect verification rejects earlier read subagents and accepts post-action verifiers"
+	ok "causal stronger-tier side-effect verification rejects earlier read subagents and read-only team ancestors"
 else
-	no "causal stronger-tier side-effect verification rejects earlier read subagents and accepts post-action verifiers"
+	no "causal stronger-tier side-effect verification rejects earlier read subagents and read-only team ancestors"
+fi
+
+# 6. Fractional redirect preservation across diff, pareto, changepoints, insights, and Codex same-turn skill-block ordering.
+if python3 -B - "${LIB}" "${WORK}" <<'PYEOF'
+import json
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+work = sys.argv[2]
+
+import debrief_extract_codex as ex_codex
+from debrief_changepoints import compute_changepoint_impact
+from debrief_diff import build_snapshot
+from debrief_insights import build_skill_recommendations, interjection_reason_stats
+from debrief_pareto import compute_pareto_analysis
+
+# (a) debrief_diff.build_snapshot preserves fractional redirect_interjections == 0.5 and rate == 0.1 for mined_loads == 5
+agg_frac = {
+    "meta": {"top_level_sessions": 5, "scope": {"mode": "window"}},
+    "charts": {"interjection_reasons": {"redirect_goal": 1}},
+    "by_harness": {"claude": {"sessions": 5, "errors": 0}},
+    "skill_table": [{
+        "skill": "split-skill",
+        "mined_loads": 5,
+        "hook_loads": 0,
+        "forced_pct": None,
+        "estimated_context_tax_tokens": 5000,
+        "error_rate_per_session": 0.0,
+        "redirect_interjections": 0.5,
+        "papercut_open": 0,
+        "papercut_fixed": 0,
+    }],
+}
+snap = build_snapshot(agg_frac, snapshot_id="snap-frac")
+sm = snap["skill_metrics"]["split-skill"]
+assert sm["redirect_interjections"] == 0.5, sm
+assert sm["redirect_rate_per_session"] == 0.1, sm
+
+# (b) debrief_pareto.compute_pareto_analysis preserves redirect_rate_per_load == 0.1 for 0.5 / 5
+pareto = compute_pareto_analysis(agg_frac["skill_table"])
+obs = [r for r in pareto["observational_scatter"] if r["skill"] == "split-skill"]
+assert len(obs) == 1 and obs[0]["redirect_rate_per_load"] == 0.1, obs
+
+# (c) debrief_changepoints uses post-load split redirects (late-loaded == 0.0, co-loaded == 0.5 each)
+edit_ep = 2000.0
+cp_metas = []
+for idx in range(5):
+    # Pre-edit sessions: late-skill loaded AFTER redirect (0.0), co-a & co-b split 0.5 each
+    cp_metas.append({
+        "id": f"pre-{idx}", "harness": "claude",
+        "first_epoch": 1000.0 + idx * 10, "last_epoch": 1005.0 + idx * 10,
+        "skill_loads": ["co-a", "co-b", "late-skill"],
+        "errors": {},
+        "interjection_reasons": {"redirect_goal": 1},
+        "interjection_reasons_by_skill": {
+            "co-a": {"redirect_goal": 0.5},
+            "co-b": {"redirect_goal": 0.5},
+        },
+    })
+    # Post-edit sessions: co-a & co-b split 0.5 each, late-skill has 0.0
+    cp_metas.append({
+        "id": f"post-{idx}", "harness": "claude",
+        "first_epoch": 2100.0 + idx * 10, "last_epoch": 2105.0 + idx * 10,
+        "skill_loads": ["co-a", "co-b", "late-skill"],
+        "errors": {},
+        "interjection_reasons": {"redirect_goal": 1},
+        "interjection_reasons_by_skill": {
+            "co-a": {"redirect_goal": 0.5},
+            "co-b": {"redirect_goal": 0.5},
+        },
+    })
+cp_cfg = {
+    "skills": {
+        "co-a": {"edited_epoch": edit_ep, "edited_at": "2026-11-28T00:00:00Z", "edited_sha": "aaa1111", "source": "git"},
+        "co-b": {"edited_epoch": edit_ep, "edited_at": "2026-11-28T00:00:00Z", "edited_sha": "bbb2222", "source": "git"},
+        "late-skill": {"edited_epoch": edit_ep, "edited_at": "2026-11-28T00:00:00Z", "edited_sha": "ccc3333", "source": "git"},
+    },
+    "hooks": None,
+}
+cp_imp = compute_changepoint_impact(cp_metas, [], {}, cp_cfg)
+assert cp_imp["skills"]["late-skill"]["pre"]["redirects_per_session"] == 0.0, cp_imp["skills"]["late-skill"]
+assert cp_imp["skills"]["late-skill"]["post"]["redirects_per_session"] == 0.0, cp_imp["skills"]["late-skill"]
+assert cp_imp["skills"]["co-a"]["pre"]["redirects_per_session"] == 0.5, cp_imp["skills"]["co-a"]
+assert cp_imp["skills"]["co-b"]["post"]["redirects_per_session"] == 0.5, cp_imp["skills"]["co-b"]
+
+# Legacy changepoint fallback (no interjection_reasons_by_skill) splits equally across loaded skills
+legacy_cp_metas = [
+    {
+        "id": f"lpre-{idx}", "harness": "claude",
+        "first_epoch": 1000.0 + idx * 10, "last_epoch": 1005.0 + idx * 10,
+        "skill_loads": ["leg-a", "leg-b"], "errors": {},
+        "interjection_reasons": {"redirect_goal": 1},
+    }
+    for idx in range(5)
+] + [
+    {
+        "id": f"lpost-{idx}", "harness": "claude",
+        "first_epoch": 2100.0 + idx * 10, "last_epoch": 2105.0 + idx * 10,
+        "skill_loads": ["leg-a", "leg-b"], "errors": {},
+        "interjection_reasons": {"redirect_goal": 1},
+    }
+    for idx in range(5)
+]
+leg_imp = compute_changepoint_impact(
+    legacy_cp_metas, [], {},
+    {"skills": {"leg-a": {"edited_epoch": edit_ep, "edited_at": "2026-11-28T00:00:00Z", "edited_sha": "ddd4444", "source": "git"}}, "hooks": None},
+)
+assert leg_imp["skills"]["leg-a"]["pre"]["redirects_per_session"] == 0.5, leg_imp["skills"]["leg-a"]
+assert leg_imp["skills"]["leg-a"]["post"]["redirects_per_session"] == 0.5, leg_imp["skills"]["leg-a"]
+
+# (d) debrief_insights preserves fractional redirect precision from post-edit changepoints (never rounds 4.75 -> 5 or 5.5 -> 6)
+recs_below = build_skill_recommendations(
+    [{"skill": "frac-below", "mined_loads": 10, "hook_loads": 0, "forced_pct": None, "estimated_context_tax_tokens": 0, "error_rate_per_session": 0.0, "redirect_interjections": 9.0}],
+    [], {}, {},
+    changepoints={"skills": {"frac-below": {"verdict": "unchanged", "edited_sha": "abc1234", "post": {"loads": 5, "redirects_per_session": 0.95}}}},
+)
+assert not any(r["target"] == "frac-below" for r in recs_below), recs_below
+
+recs_above = build_skill_recommendations(
+    [{"skill": "frac-above", "mined_loads": 20, "hook_loads": 0, "forced_pct": None, "estimated_context_tax_tokens": 0, "error_rate_per_session": 0.0, "redirect_interjections": 20.0}],
+    [], {}, {},
+    changepoints={"skills": {"frac-above": {"verdict": "unchanged", "edited_sha": "def5678", "post": {"loads": 11, "redirects_per_session": 0.5}}}},
+)
+above_matches = [r for r in recs_above if r["target"] == "frac-above"]
+assert len(above_matches) == 1 and "5.5 goal-redirect interjections" in above_matches[0]["reason"], above_matches
+
+# Tiny floats (<0.005) that round to 0.0 are filtered out of interjection_reason_stats
+tiny_meta = {
+    "id": "tiny-1", "harness": "claude",
+    "skill_loads": ["tiny-sk"],
+    "interjection_reasons": {"redirect_goal": 1},
+    "interjection_reasons_by_skill": {"tiny-sk": {"redirect_goal": 0.001}},
+}
+_, ps_tiny, un_tiny = interjection_reason_stats([tiny_meta], [tiny_meta])
+assert "tiny-sk" not in ps_tiny, ps_tiny
+assert un_tiny.get("redirect_goal") == 1.0, un_tiny
+
+# (e) Codex same-turn <skill> block ordering prevents blaming a skill loaded in the same redirect turn
+p_cx_order = os.path.join(work, "rollout-2026-11-28-bbbb1111-2222-3333-4444-555555555555.jsonl")
+with open(p_cx_order, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "session_meta", "timestamp": "2026-11-28T10:00:00Z", "payload": {"id": "cx-order", "cwd": "/repo/app"}},
+        {"type": "response_item", "timestamp": "2026-11-28T10:00:01Z", "payload": {"type": "message", "role": "user", "content": "Start work"}},
+        {"type": "response_item", "timestamp": "2026-11-28T10:00:05Z", "payload": {"type": "message", "role": "user", "content": "stop, wrong file — revert that <skill><name>late-codex</name></skill>"}},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+m_cx_order, _ = ex_codex.extract_session(p_cx_order, 1000.0)
+assert "late-codex" in m_cx_order["skill_loads"], m_cx_order["skill_loads"]
+assert m_cx_order["interjection_reasons"].get("redirect_goal") == 1, m_cx_order["interjection_reasons"]
+assert m_cx_order["interjection_reasons_by_skill"] == {}, m_cx_order["interjection_reasons_by_skill"]
+PYEOF
+then
+	ok "fractional redirects preserved across diff, pareto, changepoints, insights, and Codex same-turn skill-block ordering"
+else
+	no "fractional redirects preserved across diff, pareto, changepoints, insights, and Codex same-turn skill-block ordering"
 fi
 
 echo "PASS test-debrief-classifiers-routing: ${PASS} checks green, ${FAIL} failed"

@@ -365,23 +365,23 @@ def extract_session(path, mtime=0.0):
             role = pl.get("role") or ""
             txt = _extract_text_blocks(pl.get("content"))
             if role == "user":
+                if _is_owner_prompt(txt):
+                    prompts += 1
+                    hr = epoch_to_utc_hour(ep)
+                    if hr is not None:
+                        msg_hours[str(hr)] += 1
+                    if last_assistant_ep is not None and ep is not None and ep > last_assistant_ep:
+                        gaps.append(round(ep - last_assistant_ep, 2))
+                        last_assistant_ep = None
+                    short = truncate_text(txt, 260)
+                    if prompts >= 2 and txt.strip():
+                        record_interjection(interjection_reasons, interjection_by_skill, txt, skill_loads)
+                    if short and len(user_prompts) < 8:
+                        user_prompts.append(short)
                 for sk in _extract_skills_from_skill_block(txt):
                     hooks.skill_loaded(sk)
                     skill_loads.add(sk)
                     skill_first_turn.setdefault(sk, max(1, assistants))
-            if role == "user" and _is_owner_prompt(txt):
-                prompts += 1
-                hr = epoch_to_utc_hour(ep)
-                if hr is not None:
-                    msg_hours[str(hr)] += 1
-                if last_assistant_ep is not None and ep is not None and ep > last_assistant_ep:
-                    gaps.append(round(ep - last_assistant_ep, 2))
-                    last_assistant_ep = None
-                short = truncate_text(txt, 260)
-                if prompts >= 2 and txt.strip():
-                    record_interjection(interjection_reasons, interjection_by_skill, txt, skill_loads)
-                if short and len(user_prompts) < 8:
-                    user_prompts.append(short)
             elif role == "assistant":
                 assistants += 1
                 in_call_batch = False

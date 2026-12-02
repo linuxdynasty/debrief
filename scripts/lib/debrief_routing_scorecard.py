@@ -77,7 +77,10 @@ def _tree_stronger_tier_verified(
             p_first, p_last = _meta_epochs(pm)
             p_shape = str(pm.get("task_shape") or "")
             dispatched = safe_int(pm.get("subagents"), 0) > 0 or bool(pm.get("child_sessions"))
-            se_ref = se_ep if se_ep is not None else k_first
+            if not dispatched and p_shape in ("lookup_read_only", "conversation_only"):
+                cur = parent_of.get(cur)
+                continue
+            se_ref = se_ep if se_ep is not None else k_last
             if p_last is None or se_ref is None or p_last >= se_ref:
                 return True
             if dispatched and p_shape != "lookup_read_only" and (p_first is None or k_first is None or p_first <= k_first):

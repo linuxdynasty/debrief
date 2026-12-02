@@ -48,7 +48,7 @@ _MUSE_FRONTIER_RE = re.compile(r"(?:^|[^a-z0-9])muse-wonder(?:[^a-z]|$)", re.IGN
 
 # Explicit small/fast model families (checked before frontier/standard generation prefixes like gpt-5-mini / o3-mini).
 _FAST_TIER_RE = re.compile(
-    r"(?:^|[^a-z0-9])(haiku|flash|mini|nano|lite|tiny|micro|small|gpt-3\.5|[1-9]b|1[0-4]b)(?:$|[^a-z0-9])",
+    r"(?:^|[^a-z0-9])(haiku|claude-instant|flash|mini|nano|lite|tiny|micro|small|gpt-3\.5|[1-9]b|1[0-4]b)(?:$|[^a-z0-9])",
     re.IGNORECASE,
 )
 _FRONTIER_TIER_RE = re.compile(

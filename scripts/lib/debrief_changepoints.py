@@ -328,6 +328,27 @@ def _session_skill_turns(meta, skill_name):
     return max(1, safe_int(meta.get("prompts"), 1))
 
 
+def _session_skill_redirects(meta, skill_name):
+    """Post-load split redirect_goal share for skill_name (equal-split fallback on legacy metas)."""
+    by_sk = meta.get("interjection_reasons_by_skill")
+    target = canon_skill(skill_name) if skill_name else ""
+    if isinstance(by_sk, dict) and target:
+        total = 0.0
+        for raw_sk, rmap in by_sk.items():
+            if canon_skill(raw_sk) == target and isinstance(rmap, dict):
+                share = safe_float(rmap.get("redirect_goal"), 0.0)
+                if share > 0:
+                    total += share
+        return total
+    raw_red = safe_float((meta.get("interjection_reasons") or {}).get("redirect_goal"), 0.0)
+    if raw_red <= 0:
+        return 0.0
+    if not target:
+        return raw_red
+    canonical_skills = {canon_skill(s) for s in (meta.get("skill_loads") or []) if canon_skill(s)}
+    return raw_red / float(max(1, len(canonical_skills)))
+
+
 def _bucket_stats(sess_list, hook_loads, hook_forced, skill_bytes, skill_name=None):
     n = len(sess_list)
     if n == 0:
@@ -336,7 +357,7 @@ def _bucket_stats(sess_list, hook_loads, hook_forced, skill_bytes, skill_name=No
             "forced_pct": None, "overhead_per_load": None,
         }
     err_vals = [float(sum((m.get("errors") or {}).values())) for m in sess_list]
-    red_vals = [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in sess_list]
+    red_vals = [_session_skill_redirects(m, skill_name) for m in sess_list]
     forced_pct = round(100.0 * hook_forced / hook_loads, 1) if hook_loads > 0 else None
     ov = None
     if skill_bytes and skill_bytes > 0:
@@ -463,13 +484,13 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
         post_st = _bucket_stats(post_s, post_hl, post_hf, post_sz, skill_name=sk)
         pre_samples = {
             "errors": [float(sum((m.get("errors") or {}).values())) for m in pre_s],
-            "redirects": [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in pre_s],
+            "redirects": [_session_skill_redirects(m, sk) for m in pre_s],
             "hook_loads": pre_hl,
             "hook_forced": pre_hf,
         }
         post_samples = {
             "errors": [float(sum((m.get("errors") or {}).values())) for m in post_s],
-            "redirects": [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in post_s],
+            "redirects": [_session_skill_redirects(m, sk) for m in post_s],
             "hook_loads": post_hl,
             "hook_forced": post_hf,
         }

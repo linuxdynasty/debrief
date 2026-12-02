@@ -242,11 +242,11 @@ def interjection_reason_stats(top_metas, all_metas):
         {k: global_reasons[k] for k in INTERJECTION_LABELS if global_reasons[k] > 0}
         | {k: v for k, v in global_reasons.items() if k not in INTERJECTION_LABELS and v > 0},
         {
-            sk: {rk: round(val, 2) for rk, val in cnts.items() if val > 1e-6}
+            sk: {rk: round(val, 2) for rk, val in cnts.items() if round(val, 2) > 0}
             for sk, cnts in per_skill.items()
-            if any(val > 1e-6 for val in cnts.values())
+            if any(round(val, 2) > 0 for val in cnts.values())
         },
-        {rk: round(val, 2) for rk, val in unattributed.items() if val > 1e-6},
+        {rk: round(val, 2) for rk, val in unattributed.items() if round(val, 2) > 0},
     )
 
 
@@ -344,7 +344,7 @@ def build_skill_recommendations(
                     if post.get("errors_per_session") is not None:
                         row["error_rate_per_session"] = post["errors_per_session"]
                     if post.get("redirects_per_session") is not None:
-                        row["redirect_interjections"] = round(post["redirects_per_session"] * mined)
+                        row["redirect_interjections"] = round(safe_float(post["redirects_per_session"], 0.0) * mined, 2)
                     if post.get("overhead_per_load") is not None:
                         row["estimated_context_tax_tokens"] = post["overhead_per_load"] * mined
         need = 5
