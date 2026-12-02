@@ -332,6 +332,10 @@ class ModelTurnTracker:
         """Return recorded (command, turn, tier) tuples."""
         return list(self._command_events)
 
+    def active_model(self):
+        """Return the currently active model name (or '' if unset)."""
+        return self._active_model
+
     def has_data(self):
         return bool(self._by_model)
 
@@ -407,8 +411,12 @@ def classify_task_shape(
     if non_path_errors is not None:
         np_errors = max(0, safe_int(non_path_errors, 0))
     elif isinstance(error_categories, dict):
-        fnf = safe_int(error_categories.get("File Not Found"), 0)
-        np_errors = max(0, total_errors - fnf)
+        excluded = (
+            safe_int(error_categories.get("File Not Found"), 0)
+            + safe_int(error_categories.get("Hook Blocked"), 0)
+            + safe_int(error_categories.get("User Rejected"), 0)
+        )
+        np_errors = max(0, total_errors - excluded)
     else:
         np_errors = total_errors
     total_check_runs = (
@@ -494,8 +502,15 @@ def finalize_routing_meta(
         if isinstance(errors, dict)
         else max(0, safe_int(errors, 0))
     )
-    fnf = safe_int(error_categories.get("File Not Found"), 0) if isinstance(error_categories, dict) else 0
-    non_path_errors = max(0, total_errors - fnf)
+    if isinstance(error_categories, dict):
+        excluded = (
+            safe_int(error_categories.get("File Not Found"), 0)
+            + safe_int(error_categories.get("Hook Blocked"), 0)
+            + safe_int(error_categories.get("User Rejected"), 0)
+        )
+    else:
+        excluded = 0
+    non_path_errors = max(0, total_errors - excluded)
     model_turns_sum = sum(
         safe_int(v.get("turns"), 0) for v in (mt.get("tokens_by_model") or {}).values() if isinstance(v, dict)
     )

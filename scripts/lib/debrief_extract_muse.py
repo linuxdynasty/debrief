@@ -22,6 +22,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -272,9 +273,11 @@ def extract_session(path, mtime=0.0):
     skill_first_asst = {}
     hooks = HookTracker(tracks_skill_loads=True)
     mc_tracker, fb_tracker = ModelTurnTracker(), ModelTurnTracker()
+    evidence_tracker = FailureEvidenceTracker()
     edited_files = set()
     batch_turn = 0
     call_tools, hook_tools, skill_calls = {}, {}, {}
+    call_cmds, call_models = {}, {}
     msg_hours = Counter()
     fallback_hours = Counter()
     gaps = []
@@ -422,6 +425,8 @@ def extract_session(path, mtime=0.0):
         elif pt == "tool_batch.effect.terminal":
             tcid = str(inner.get("call_id") or "")
             tool = started.get(tcid, "unknown")
+            tcmd = call_cmds.get(tcid, "")
+            tturn = max(assistants, model_turns, batch_turn)
             tools[tool] += 1
             outcome = inner.get("outcome")
             kind = outcome.get("kind") if isinstance(outcome, dict) else outcome
@@ -431,6 +436,7 @@ def extract_session(path, mtime=0.0):
                 hooks.skill_loaded(skill_calls.get(tcid))
                 mc_tracker.note_command_ok(tcid)
                 fb_tracker.note_command_ok(tcid)
+                evidence_tracker.record_success(tool, cmd=tcmd, turn=tturn)
             elif not is_guard_block_text(err_txt):
                 # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
                 hooks.tool_ran()
@@ -443,7 +449,18 @@ def extract_session(path, mtime=0.0):
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
                         post_err[sk] += share
-                error_cats[categorize_error(tool, err_txt)] += 1
+                cat = categorize_error(tool, err_txt)
+                error_cats[cat] += 1
+                ev_err_txt = (
+                    str(outcome.get("error") or outcome.get("message") or outcome.get("stderr") or err_txt)
+                    if isinstance(outcome, dict)
+                    else err_txt
+                )
+                evidence_tracker.record_failure(
+                    tool, cat, cmd=tcmd, error_text=ev_err_txt,
+                    model=call_models.get(tcid) or mc_tracker.active_model() or fb_tracker.active_model(),
+                    turn=tturn,
+                )
                 if len(error_samples) < 8:
                     error_samples.append(f"{tool}: {truncate_text(err_txt, 140)}")
 
@@ -525,6 +542,7 @@ def extract_session(path, mtime=0.0):
                     args = tc.get("args")
                     if cid:
                         call_tools[cid] = (command_families(_extract_cmd_from_args(args)) or tname) if tname in ("bash", "run_command", "shell") else tname
+                        call_models[cid] = mc_tracker.active_model() or fb_tracker.active_model()
                     if tname == "read_skill":
                         if not cid or cid not in read_seen:
                             if cid:
@@ -559,6 +577,8 @@ def extract_session(path, mtime=0.0):
                         if cmd:
                             mc_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
                             fb_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
+                            if cid:
+                                call_cmds[cid] = cmd
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -651,6 +671,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
+        "failure_evidence": evidence_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

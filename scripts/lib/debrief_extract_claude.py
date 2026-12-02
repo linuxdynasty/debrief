@@ -25,6 +25,7 @@ from debrief_common import (
     ts_to_epoch,
     validate_facet,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
@@ -293,6 +294,8 @@ def extract_session(path, mtime=0.0):
     gaps = []
     use_id_to_tool = {}
     use_id_to_turn = {}
+    use_id_to_cmd = {}
+    use_id_to_model = {}
     assistant_turn = 0
     seen_mids = set()
     counted_mids = set()
@@ -365,6 +368,7 @@ def extract_session(path, mtime=0.0):
     error_samples = []
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
+    evidence_tracker = FailureEvidenceTracker()
     edited_files = set()
     bash_family, skill_uses = {}, {}
     touched_files = []
@@ -472,6 +476,7 @@ def extract_session(path, mtime=0.0):
                     if uid:
                         use_id_to_tool[uid] = tname
                         use_id_to_turn[uid] = assistant_turn
+                        use_id_to_model[uid] = cleaned_mdl or model_tracker.active_model()
                     inp = block.get("input") if isinstance(block.get("input"), dict) else {}
                     if tname in ("Agent", "Task"):
                         subagents += 1
@@ -521,6 +526,8 @@ def extract_session(path, mtime=0.0):
                             model_tracker.record_command(cmd, tool_use_id=uid, epoch=ep)
                         if uid:
                             bash_family[uid] = command_families(cmd)
+                            if cmd:
+                                use_id_to_cmd[uid] = cmd
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -562,11 +569,14 @@ def extract_session(path, mtime=0.0):
                     ):
                         continue
                     hooks.tool_ran()
+                    tool = use_id_to_tool.get(tuid, "unknown")
+                    tcmd = use_id_to_cmd.get(tuid, "")
+                    tturn = use_id_to_turn.get(tuid, assistants)
                     if not block.get("is_error"):
                         hooks.skill_loaded(skill_uses.get(tuid))
                         model_tracker.note_command_ok(tuid)
+                        evidence_tracker.record_success(tool, cmd=tcmd, turn=tturn)
                     if block.get("is_error"):
-                        tool = use_id_to_tool.get(tuid, "unknown")
                         errors[tool] += 1
                         model_tracker.note_error()
                         model_tracker.note_command_error(tuid)
@@ -574,7 +584,13 @@ def extract_session(path, mtime=0.0):
                             share = 1.0 / float(len(skill_loads))
                             for sk in skill_loads:
                                 post_err[sk] += share
-                        error_cats[categorize_error(tool, etxt)] += 1
+                        cat = categorize_error(tool, etxt)
+                        error_cats[cat] += 1
+                        evidence_tracker.record_failure(
+                            tool, cat, cmd=tcmd, error_text=etxt,
+                            model=use_id_to_model.get(tuid) or model_tracker.active_model(),
+                            turn=tturn,
+                        )
                         if len(error_samples) < 8:
                             error_samples.append(f"{tool}: {truncate_text(etxt, 140)}")
             for sk in _extract_user_skill_loads(user_txt):
@@ -681,6 +697,7 @@ def extract_session(path, mtime=0.0):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
+        "failure_evidence": evidence_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

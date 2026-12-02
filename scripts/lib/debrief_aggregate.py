@@ -33,6 +33,7 @@ from debrief_hooks import (  # noqa: E402
     papercut_stats,
 )
 from debrief_changepoints import compute_changepoint_impact, discover_changepoints, latest_changepoint_epoch  # noqa: E402
+from debrief_evidence import load_skill_inventory, rollup_failure_evidence  # noqa: E402
 from debrief_hook_health import aggregate_hook_health, tool_error_chart  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
 from debrief_insights import (  # noqa: E402
@@ -400,6 +401,9 @@ def cmd_aggregate(args):
         missing_sessions=missing_specs,
     )
     sess_details = session_detail_rows(metas, children, facets, limit=25) if (explicit_sessions or len(top_metas) == 1) else []
+    hook_health = aggregate_hook_health(metas.values())
+    failure_evidence = rollup_failure_evidence(metas.values())
+    skill_inventory = load_skill_inventory(skills_dirs=skills_dirs, repo_paths=repo_paths, hook_health=hook_health)
 
     agg = {
         "meta": {
@@ -425,7 +429,9 @@ def cmd_aggregate(args):
         "sessions_detail": sess_details,
         "by_harness": dict(by_harness),
         "hooks": hooks_summary,
-        "hook_health": aggregate_hook_health(metas.values()),
+        "hook_health": hook_health,
+        "failure_evidence": failure_evidence,
+        "skill_inventory": skill_inventory,
         "charts": {
             "what_you_wanted": dict(goal_cats.most_common(8)),
             "top_tools": dict(tools.most_common(8)),

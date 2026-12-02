@@ -23,6 +23,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -251,6 +252,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     error_samples = []
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
+    evidence_tracker = FailureEvidenceTracker()
     edited_files = set()
     touched_files = []
     touched_seen = set()
@@ -296,10 +298,11 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 tools[tname] += 1
                 args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                 trig = tname
+                cmd = ""
                 if tname == "run_command":
                     cmd = _unquote(args.get("CommandLine") or "")
                     trig = command_families(cmd) or tname
-                pending.append((tname, trig))
+                pending.append((tname, trig, cmd))
                 if tname in ("read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file"):
                     fp = _unquote(args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or "")
                     if fp:
@@ -378,7 +381,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     post_cr[sk] += cr_tok / n_sk
                     post_cw[sk] += cw_tok / n_sk
         elif rtype == "GENERIC":
-            tname, trig = pending[pending_idx] if pending_idx < len(pending) else ("unknown", "unknown")
+            tname, trig, cmd = pending[pending_idx] if pending_idx < len(pending) else ("unknown", "unknown", "")
             pending_idx += 1
             cmd_uid = f"{assistants}:{pending_idx - 1}"
             hooks.call_result((assistants, pending_idx - 1), not (rec.get("error") or rec.get("status") in ("ERROR", "INVALID")))
@@ -395,12 +398,18 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
                         post_err[sk] += share
-                error_cats[categorize_error(tname, err_txt)] += 1
+                cat = categorize_error(tname, err_txt)
+                error_cats[cat] += 1
+                evidence_tracker.record_failure(
+                    tname, cat, cmd=cmd, error_text=err_txt,
+                    model=model_tracker.active_model(), turn=assistants,
+                )
                 if len(error_samples) < 8:
                     error_samples.append(f"{tname}: {truncate_text(err_txt, 140)}")
             else:
                 hooks.tool_ran()
                 model_tracker.note_command_ok(cmd_uid)
+                evidence_tracker.record_success(tname, cmd=cmd, turn=assistants)
         elif rtype == "USER_INPUT":
             prompts += 1
             pending = []
@@ -493,6 +502,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
+        "failure_evidence": evidence_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

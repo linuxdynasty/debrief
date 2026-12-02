@@ -23,6 +23,7 @@ from debrief_common import (
     truncate_text,
     ts_to_epoch,
 )
+from debrief_evidence import FailureEvidenceTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -192,11 +193,13 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
         if len(st["subagent_runs"]) < 10:
             st["subagent_runs"].append({"role": role, "objective": truncate_text(inp.get("prompt") or "", 160)})
 
-    status = str(state.get("status") or "").lower()
+    status = str(state.get("status") or "").strip().lower()
     err_val = state.get("error")
+    cmd_str = cmd if isinstance(cmd, str) else ""
+    cur_mdl = st["model_tracker"].active_model() or st["last_model"] or st["fallback_model"] or ""
     if status == "error" or err_val:
         err_txt = str(err_val or state.get("output") or status)
-        trig = (command_families(cmd) or tname) if isinstance(cmd, str) and cmd else tname
+        trig = (command_families(cmd_str) or tname) if cmd_str else tname
         if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn, trigger=trig):
             return
         st["hooks"].tool_ran()
@@ -208,13 +211,19 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
             share = 1.0 / float(len(st["skill_loads"]))
             for sk in st["skill_loads"]:
                 st["post_err"][sk] += share
-        st["error_cats"][categorize_error(tname, err_txt)] += 1
+        cat = categorize_error(tname, err_txt)
+        st["error_cats"][cat] += 1
+        st["evidence_tracker"].record_failure(
+            tname, cat, cmd=cmd_str, error_text=err_txt, model=cur_mdl, turn=st["assistants"],
+        )
         if len(st["error_samples"]) < 8:
             st["error_samples"].append(f"{tname}: {truncate_text(err_txt, 140)}")
     else:
         st["hooks"].tool_ran()
         if cmd_uid:
             st["model_tracker"].note_command_ok(cmd_uid)
+        if status not in ("pending", "running", "cancelled", "canceled", "aborted"):
+            st["evidence_tracker"].record_success(tname, cmd=cmd_str, turn=st["assistants"])
 
 
 def _record_user_prompt(txt, ep, st):
@@ -443,7 +452,8 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_cr": defaultdict(float), "post_cw": defaultdict(float),
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
         "hooks": HookTracker(tracks_skill_loads=True),
-        "model_tracker": ModelTurnTracker(), "edited_files": set(),
+        "model_tracker": ModelTurnTracker(), "evidence_tracker": FailureEvidenceTracker(),
+        "edited_files": set(),
     }
     con = None
     close_con = False
@@ -528,6 +538,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         } if has_post else {},
         "interjection_reasons": dict(st["interjection_reasons"]),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(st["interjection_by_skill"]),
+        "failure_evidence": st["evidence_tracker"].to_meta(),
     }
     meta.update(routing_meta)
     digest = {

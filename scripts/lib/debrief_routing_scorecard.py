@@ -513,8 +513,13 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         if "non_path_errors" in m and m.get("non_path_errors") is not None:
             np_errs = max(0, safe_int(m.get("non_path_errors"), 0))
         else:
-            fnf = safe_int((m.get("error_categories") or {}).get("File Not Found"), 0) if isinstance(m.get("error_categories"), dict) else 0
-            np_errs = max(0, t_errs - fnf)
+            ec = m.get("error_categories") if isinstance(m.get("error_categories"), dict) else {}
+            excluded = (
+                safe_int(ec.get("File Not Found"), 0)
+                + safe_int(ec.get("Hook Blocked"), 0)
+                + safe_int(ec.get("User Rejected"), 0)
+            )
+            np_errs = max(0, t_errs - excluded)
         c_runs = sum(safe_int(v, 0) for v in (m.get("check_runs") or {}).values()) if isinstance(m.get("check_runs"), dict) else 0
         if "check_failures_total" in m and m.get("check_failures_total") is not None:
             c_fails = max(0, safe_int(m.get("check_failures_total"), 0))

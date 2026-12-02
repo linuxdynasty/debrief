@@ -379,8 +379,13 @@ def _meta_non_path_errors(meta):
     if "non_path_errors" in meta and meta.get("non_path_errors") is not None:
         return max(0, safe_int(meta.get("non_path_errors"), 0))
     total = sum(safe_int(v, 0) for v in (meta.get("errors") or {}).values()) if isinstance(meta.get("errors"), dict) else 0
-    fnf = safe_int((meta.get("error_categories") or {}).get("File Not Found"), 0) if isinstance(meta.get("error_categories"), dict) else 0
-    return max(0, total - fnf)
+    ec = meta.get("error_categories") if isinstance(meta.get("error_categories"), dict) else {}
+    excluded = (
+        safe_int(ec.get("File Not Found"), 0)
+        + safe_int(ec.get("Hook Blocked"), 0)
+        + safe_int(ec.get("User Rejected"), 0)
+    )
+    return max(0, total - excluded)
 
 
 def _meta_check_failures_total(meta):

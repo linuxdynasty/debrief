@@ -45,7 +45,7 @@ import debrief_extract_muse as ex_muse
 import debrief_extract_opencode as ex_oc
 import debrief_extract_pi as ex_pi
 
-assert META_SCHEMA_VERSION == 12, META_SCHEMA_VERSION
+assert META_SCHEMA_VERSION == 13, META_SCHEMA_VERSION
 
 # Routine forward directives / constraints / negated phrases MUST NOT classify as redirect_goal
 non_redirects = [
