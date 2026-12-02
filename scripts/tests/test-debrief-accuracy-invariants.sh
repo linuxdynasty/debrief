@@ -200,6 +200,7 @@ if python3 -B - "${LIB}" <<'PYEOF'
 import sys
 
 sys.path.insert(0, sys.argv[1])
+from debrief_evidence import rollup_failure_evidence
 from debrief_hooks import _aggregate_hooks
 from debrief_insights import build_skill_recommendations
 from debrief_skill_costs import attribute_skill_costs
@@ -317,6 +318,40 @@ fe_70 = {
 recs_70 = build_skill_recommendations(pg_tbl, [], {}, {}, days_active=21, failure_evidence=fe_70)
 assert len(recs_70) == 1 and recs_70[0]["action"] == "modify", recs_70
 assert "add explicit verification commands and recovery steps" in recs_70[0]["suggestion"].lower(), recs_70[0]
+
+# 2d. Truncation regression: 5 distinct recovered Edit Failed (5x each = 25) + 10 distinct lower-count
+# unrecovered Command Failed (3x each = 30) + File Not Found (2x, excluded). Top-5 by_skill is 100%
+# recovered Edit Failed, yet untruncated by_skill_totals prevents false MODIFY suppression!
+metas_trunc = []
+for i in range(10):
+    ev_rows = [
+        {"tool": "bash", "category": "Command Failed", "command": f"make check-{i}", "reason": f"exit {i + 1}", "count": 3, "recovered": 0},
+    ]
+    errs = {"Bash": 3}
+    if i < 5:
+        ev_rows.append(
+            {"tool": "edit_file", "category": "Edit Failed", "command": "edit_file", "reason": f"target mismatch {i}", "count": 5, "recovered": 5}
+        )
+        errs["Edit"] = 5
+    if i == 0:
+        ev_rows.append(
+            {"tool": "read_file", "category": "File Not Found", "command": "read_file", "reason": "ENOENT", "count": 2, "recovered": 0}
+        )
+    metas_trunc.append({
+        "id": f"trunc-{i:02d}", "harness": "claude",
+        "tokens_in": 3000, "tokens_out": 600, "errors": errs,
+        "skill_loads": ["trunc-skill"],
+        "failure_evidence": ev_rows,
+    })
+fe_trunc = rollup_failure_evidence(metas_trunc)
+assert len(fe_trunc["by_skill"]["trunc-skill"]) == 5, fe_trunc["by_skill"]["trunc-skill"]
+assert all(r["category"] == "Edit Failed" and r["count"] == 5 and r["recovered"] == 5 for r in fe_trunc["by_skill"]["trunc-skill"]), fe_trunc["by_skill"]["trunc-skill"]
+assert fe_trunc["by_skill_totals"]["trunc-skill"] == {"total": 55, "recovered_edit": 25}, fe_trunc["by_skill_totals"]
+sc_trunc = attribute_skill_costs(metas_trunc)
+trunc_tbl, _ = _aggregate_hooks([], sc_trunc["mined_skills"], {r["skill"]: r for r in sc_trunc["per_skill"]})
+recs_trunc = build_skill_recommendations(trunc_tbl, [], {}, {}, days_active=21, failure_evidence=fe_trunc)
+assert len(recs_trunc) == 1 and recs_trunc[0]["action"] == "modify" and recs_trunc[0]["target"] == "trunc-skill", recs_trunc
+assert "errors/session" in recs_trunc[0]["reason"], recs_trunc[0]
 PYEOF
 then
 	ok "outlier-safe distribution, exact error conservation, and recovered Edit Failed suppression"

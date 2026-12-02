@@ -482,8 +482,14 @@ def build_skill_recommendations(
                     and ((aff_n is not None and safe_int(aff_n, 0) < 3) or safe_float(max_share, 0.0) >= 60.0)
                 )
                 all_ev_fails = _top_skill_failures(failure_evidence, sk, limit=None)
-                tot_ev = sum(e["count"] for e in all_ev_fails)
-                rec_edit_ev = sum(e["recovered"] for e in all_ev_fails if e["category"] == "Edit Failed")
+                by_sk_totals = failure_evidence.get("by_skill_totals") if isinstance(failure_evidence, dict) else None
+                bt = by_sk_totals.get(sk) if isinstance(by_sk_totals, dict) else None
+                if isinstance(bt, dict):
+                    tot_ev = max(0, safe_int(bt.get("total"), 0))
+                    rec_edit_ev = min(tot_ev, max(0, safe_int(bt.get("recovered_edit"), 0)))
+                else:
+                    tot_ev = sum(e["count"] for e in all_ev_fails)
+                    rec_edit_ev = sum(e["recovered"] for e in all_ev_fails if e["category"] == "Edit Failed")
                 is_recovered_edit_only = tot_ev > 0 and (rec_edit_ev / float(tot_ev)) >= 0.80
                 if not is_outlier_driven and not is_recovered_edit_only:
                     med_note = f" (median {safe_float(med_err, 0.0):.1f})" if med_err is not None else ""
