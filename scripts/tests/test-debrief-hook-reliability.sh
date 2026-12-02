@@ -87,6 +87,25 @@ expected_unique = {
 }
 assert len(events) == len(expected_unique), (len(events), len(expected_unique))
 assert len(events) > len(raw_cur) - 1, "rotated .1 records must be included"
+
+# Cross-file-only deduplication: same-second duplicates inside one file are BOTH
+# preserved, while an identical event present in both .jsonl.1 and .jsonl is deduped.
+dedup_dir = os.path.join(d, "dedup-check")
+os.makedirs(dedup_dir, exist_ok=True)
+dedup_cur = os.path.join(dedup_dir, "skills-usage.jsonl")
+dedup_rot = dedup_cur + ".1"
+same_ev = {"ts": "2026-11-20T10:00:15Z", "harness": "claude", "session": "sess-same-sec-1", "type": "nudge-block", "detail": {"skills": ["golang-engineering"]}}
+cross_ev = {"ts": "2026-11-20T10:00:01Z", "harness": "claude", "session": "sess-cross-1", "type": "skill-load", "detail": {"skill": "debrief"}}
+with open(dedup_rot, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(cross_ev) + "\n")
+with open(dedup_cur, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(cross_ev) + "\n")
+    fh.write(json.dumps(same_ev) + "\n")
+    fh.write(json.dumps(same_ev) + "\n")
+dedup_evs, dedup_dropped = _read_hook_events([dedup_cur], "")
+assert dedup_dropped == 0, dedup_dropped
+assert sum(1 for e in dedup_evs if e["session"] == "sess-same-sec-1") == 2, dedup_evs
+assert sum(1 for e in dedup_evs if e["session"] == "sess-cross-1") == 1, dedup_evs
 PY
 
 # Error log self-diagnostics: capped at 200 lines / 64 KiB, still exits 0 silently.
@@ -102,15 +121,15 @@ err_stdout="$(
 )"
 err_rc=$?
 [ "${err_rc}" -eq 0 ] && [ -z "${err_stdout}" ] &&
-	python3 -B - "${ERR_DIR}" "${HOOKS}/lib/telemetry-events.sh" <<'PY' && ok "telemetry-errors.log captures failures silently and enforces 200-line / 64 KiB cap" || no "telemetry-errors.log captures failures silently and enforces 200-line / 64 KiB cap"
+	python3 -B - "${ERR_DIR}" "${HOOKS}/lib/telemetry-events.sh" <<'PY' && ok "telemetry-errors.log captures failures silently and enforces line and byte caps" || no "telemetry-errors.log captures failures silently and enforces line and byte caps"
 import os, subprocess, sys
 err_dir, lib_sh = sys.argv[1], sys.argv[2]
 elog = os.path.join(err_dir, "telemetry-errors.log")
 assert os.path.isfile(elog), "telemetry-errors.log not created on write failure"
 first = open(elog, encoding="utf-8").read()
-assert "[" in first and "IsADirectoryError" in first or "Errno" in first, first
+assert "[" in first and ("IsADirectoryError" in first or "Errno" in first), first
 
-# Stress cap with 230 diagnostic entries using a tiny cap override for fast proof.
+# Stress line cap with 215 diagnostic entries.
 env = dict(os.environ, DEBRIEF_DATA_DIR=err_dir, DEBRIEF_TELEMETRY_ERR_MAX_LINES="200", DEBRIEF_TELEMETRY_ERR_MAX_BYTES="65536")
 script = f'source "{lib_sh}"\nfor i in $(seq 1 215); do debrief_telemetry_error "test-hook.sh" "synthetic error number $i"; done\n'
 res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
@@ -119,6 +138,21 @@ lines = open(elog, encoding="utf-8").read().splitlines()
 assert len(lines) <= 200, len(lines)
 assert os.path.getsize(elog) <= 65536, os.path.getsize(elog)
 assert "synthetic error number 215" in lines[-1], lines[-1]
+
+# Stress byte-cap trimming loop with 20 large (~240-byte) payloads under a 1024-byte cap.
+byte_dir = os.path.join(err_dir, "bytecap")
+os.makedirs(byte_dir, exist_ok=True)
+byte_log = os.path.join(byte_dir, "telemetry-errors.log")
+pad = "X" * 220
+env_b = dict(os.environ, DEBRIEF_DATA_DIR=byte_dir, DEBRIEF_TELEMETRY_ERR_MAX_LINES="200", DEBRIEF_TELEMETRY_ERR_MAX_BYTES="1024")
+script_b = f'source "{lib_sh}"\nfor i in $(seq 1 20); do debrief_telemetry_error "byte-hook.sh" "entry-$i {pad}"; done\n'
+res_b = subprocess.run(["bash", "-c", script_b], env=env_b, capture_output=True, text=True)
+assert res_b.returncode == 0 and res_b.stdout == "" and res_b.stderr == "", res_b
+b_lines = open(byte_log, encoding="utf-8").read().splitlines()
+b_size = os.path.getsize(byte_log)
+assert 1 <= len(b_lines) < 20, (len(b_lines), b_size)
+assert b_size <= 1024, b_size
+assert "entry-20 " in b_lines[-1], b_lines[-1]
 PY
 
 # ---------------------------------------------------------------------------
@@ -138,17 +172,22 @@ tbl, _ = _aggregate_hooks(ev_vol, {})
 row = next(r for r in tbl if r["skill"] == "golang-engineering")
 assert row["hook_loads"] == 1 and row["forced"] == 0 and row["forced_pct"] == 0, row
 
-# Case B: nudge-block at T=10, load at T=20 -> forced == 1; equal timestamp T=15 -> forced == 1
+# Case B: nudge-block at T=10, load at T=20 -> forced == 1; equal timestamp T=15
+# with nudge before load -> forced == 1; equal timestamp T=15 with voluntary load
+# BEFORE nudge-block (load_idx < nudge_idx) -> forced == 0.
 ev_forced = [
     {"ts": "2026-11-20T10:00:10Z", "harness": "claude", "session": "session-frc-0001", "type": "nudge-block", "detail": {"skills": ["golang-engineering"]}},
     {"ts": "2026-11-20T10:00:20Z", "harness": "claude", "session": "session-frc-0001", "type": "skill-load", "detail": {"skill": "golang-engineering"}},
     {"ts": "2026-11-20T10:00:15Z", "harness": "claude", "session": "session-eq-0001", "type": "nudge-block", "detail": {"skills": ["postgres-rigor"]}},
     {"ts": "2026-11-20T10:00:15Z", "harness": "claude", "session": "session-eq-0001", "type": "skill-load", "detail": {"skill": "postgres-rigor"}},
+    {"ts": "2026-11-20T10:00:15Z", "harness": "claude", "session": "session-eq-vol-0001", "type": "skill-load", "detail": {"skill": "cypher-query-rigor"}},
+    {"ts": "2026-11-20T10:00:15Z", "harness": "claude", "session": "session-eq-vol-0001", "type": "nudge-block", "detail": {"skills": ["cypher-query-rigor"]}},
 ]
 tbl2, _ = _aggregate_hooks(ev_forced, {})
 by_sk = {r["skill"]: r for r in tbl2}
 assert by_sk["golang-engineering"]["forced"] == 1 and by_sk["golang-engineering"]["forced_pct"] == 100, by_sk
 assert by_sk["postgres-rigor"]["forced"] == 1 and by_sk["postgres-rigor"]["forced_pct"] == 100, by_sk
+assert by_sk["cypher-query-rigor"]["forced"] == 0 and by_sk["cypher-query-rigor"]["forced_pct"] == 0, by_sk
 
 # Case C: generic nudge-block (no skills field) + missing timestamps fallback to stream order
 ev_gen = [
@@ -258,7 +297,7 @@ const jsBody = tsSrc
   .replace(/\b(\w+):\s*(?:string|number|unknown|void|boolean|ReturnType<[^>]+>)(?:\s*\|\s*undefined)?/g, "$1")
   .replace(/\):\s*(?:Promise<void>|string|number|void)\s*\{/g, ") {")
   .replace(/\):\s*(?:Promise<void>|string|number|void)\s*=>/g, ") =>")
-  .replace(/\s+as\s+Record<string,\s*unknown>/g, "");
+  .replace(/\s+as\s+(?:unknown\s+as\s+)?Record<string,\s*unknown>/g, "");
 
 const tmpMod = path.join(dataDir, "pi-rel.mjs");
 fs.writeFileSync(tmpMod, jsBody, "utf8");
@@ -317,6 +356,12 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from debrief_hook_causes import aggregate_causes, pick_trigger
 from debrief_hook_health import HookTracker, aggregate_hook_health
+from debrief_hook_report import (
+    build_hook_coaching_cards,
+    build_hook_summary,
+    hook_explanations,
+    render_hook_health_card,
+)
 
 D02, D05, D10, D12 = 1793577600.0, 1793836800.0, 1794268800.0, 1794441600.0
 
@@ -344,9 +389,11 @@ fixed = aggregate_hook_health([
 fb = {r["hook"]: r for r in fixed["hooks"]}
 assert fb["fixed.sh"]["verdict"] == "resolved_historical", fb["fixed.sh"]
 assert fb["fixed.sh"]["recent_ok_after_last_fail"] == 10 and fb["fixed.sh"]["resolved_note"], fb["fixed.sh"]
+assert fb["fixed.sh"]["failing"] is False and fb["fixed.sh"]["ongoing"] is False, fb["fixed.sh"]
 assert fb["relapsed.sh"]["verdict"] == "broken" and fb["relapsed.sh"]["recent_ok_after_last_fail"] == 0, fb["relapsed.sh"]
 
-# 5c. Single-session HookTracker tracking ok_after_last_fail -> resolved_historical.
+# 5c. Single-session HookTracker tracking ok_after_last_fail -> resolved_historical
+# with failing=False and ongoing=False (even at window_end).
 ht = HookTracker(tracks_skill_loads=True)
 for i in range(4):
     ht.record_failed("in-sess.sh", "crashed", ep=D02 + i)
@@ -354,6 +401,25 @@ for i in range(6):
     ht.record_ok("in-sess.sh", ep=D02 + 100 + i)
 single = aggregate_hook_health([{"first_epoch": D02, "last_epoch": D02 + 200, "hook_health": ht.to_meta()}])
 assert single["hooks"][0]["verdict"] == "resolved_historical", single["hooks"][0]
+assert single["hooks"][0]["failing"] is False and single["hooks"][0]["ongoing"] is False, single["hooks"][0]
+
+# 5c-bis. Untimed multi-session failure AND mixed untimed+timed failure must NOT falsely resolve.
+untimed_multi = aggregate_hook_health([
+    {"hook_health": {"failed": {"untimed-multi.sh": 4}, "ok": {"untimed-multi.sh": 6}, "ok_after_last_fail": {"untimed-multi.sh": 6}}},
+    {"hook_health": {"failed": {"untimed-multi.sh": 4}}},
+])
+um_row = untimed_multi["hooks"][0]
+assert um_row["resolved_historical"] is False and um_row["recent_ok_after_last_fail"] == 0, um_row
+assert um_row["verdict"] == "broken", um_row
+
+mixed_untimed = aggregate_hook_health([
+    {"first_epoch": D02, "last_epoch": D02, "hook_health": {"failed": {"mixed-untimed.sh": 4}}},
+    {"hook_health": {"failed": {"mixed-untimed.sh": 4}}},
+    {"first_epoch": D10, "last_epoch": D10, "hook_health": {"ok": {"mixed-untimed.sh": 10}}},
+])
+mx_row = mixed_untimed["hooks"][0]
+assert mx_row["resolved_historical"] is False and mx_row["recent_ok_after_last_fail"] == 0, mx_row
+assert mx_row["verdict"] == "broken", mx_row
 
 # 5d. debrief_hook_causes: 0-compaction re-demand is "re_demanded", NOT "context_lost".
 t0 = HookTracker(tracks_skill_loads=True)
@@ -386,6 +452,36 @@ topo_metas = [
 why, _, _ = aggregate_causes(topo_metas, {})
 assert why["skill-nudge.sh"]["where"] == {"subagent": 4}, why["skill-nudge.sh"]
 assert why["skill-nudge.sh"]["causes"] == [{"cause": "subagent_without_skill", "count": 4, "share": 1.0}], why["skill-nudge.sh"]
+
+# 5g. debrief_hook_report: resolved_historical skips active coaching cards/summary,
+# renders RESOLVED badge & XSS-escaped resolved_note; re_demanded emits non-fallback
+# explanation and suggestion.
+resolved_hh = aggregate_hook_health([
+    {"first_epoch": D02, "last_epoch": D02, "hook_health": {"failed": {"hist-fail.sh": 5}, "timed_out": {"hist-slow.sh": 4}}},
+    {"first_epoch": D10, "last_epoch": D10, "hook_health": {"ok": {"hist-fail.sh": 6, "hist-slow.sh": 6}}},
+])
+assert all(r["verdict"] == "resolved_historical" for r in resolved_hh["hooks"]), resolved_hh["hooks"]
+assert build_hook_summary(resolved_hh["hooks"]) == [], resolved_hh["summary"]
+assert build_hook_coaching_cards(resolved_hh["hooks"]) == [], resolved_hh["coaching_cards"]
+assert resolved_hh["summary"] == [] and resolved_hh["coaching_cards"] == [], resolved_hh
+# Inject an XSS payload into resolved_note to verify HTML escaping in render_hook_health_card.
+resolved_hh["hooks"][0]["resolved_note"] += " <script>alert(1)</script>"
+card_html = render_hook_health_card({"hook_health": resolved_hh})
+assert ">RESOLVED</span>" in card_html and "var(--muted)" in card_html, card_html
+assert "6 clean runs after last failure" in card_html, card_html
+assert "<script>" not in card_html and "&lt;script&gt;" in card_html, card_html
+
+re_tracker = HookTracker(tracks_skill_loads=True)
+re_tracker.skill_loaded("golang-engineering")
+for _ in range(12):
+    re_tracker.tool_error("PreToolUse:Edit hook error: [/r/hooks/re-guard.sh]: BLOCKED: skill(s) not loaded: golang-engineering", tool="Edit")
+    re_tracker.tool_ran()
+re_hh = aggregate_hook_health([{"id": "re-1", "harness": "claude", "first_epoch": D10, "last_epoch": D10, "hook_health": re_tracker.to_meta()}])
+exps = hook_explanations(re_hh)
+assert len(exps) == 1 and exps[0]["hook"] == "re-guard.sh", exps
+assert "without compaction" in exps[0]["because"], exps[0]["because"]
+assert exps[0]["suggestions"] and not any("No single cause dominates" in s for s in exps[0]["suggestions"]), exps[0]["suggestions"]
+assert any("matcher" in s.lower() or "state" in s.lower() for s in exps[0]["suggestions"]), exps[0]["suggestions"]
 PY
 
 echo ""

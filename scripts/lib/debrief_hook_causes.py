@@ -14,9 +14,11 @@ Every block is evidence of one of those gaps. This module records, per block:
   (``git merge-base``), that the hook stopped;
 * **kind** — the block's cause: the demanded skill had not been loaded in the
   session when the guard fired (``never_loaded``; the session may load it
-  afterwards, which is the guard working), was loaded and then lost (``context_lost``), was
-  demanded on a harness that does not report loads (``skill_demanded``), or,
-  for guards that demand no skill, the phase.
+  afterwards, which is the guard working), was loaded earlier in a compacted
+  session (``context_lost``), was loaded earlier in a session with zero
+  compactions (``re_demanded``), was demanded on a harness that does not
+  report loads (``skill_demanded``), or, for guards that demand no skill, the
+  phase.
 
 Aggregation adds whether the session was a subagent, so the report can say
 "67% were a subagent's first steps" and point at the upstream fix.

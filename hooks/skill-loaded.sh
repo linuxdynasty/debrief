@@ -12,7 +12,7 @@ INPUT="$(cat)"
 # Pure-bash fast-path: skip Python completely on ordinary Read calls that touch
 # neither SKILL.md nor a Skill/skill tool invocation.
 case "${INPUT}" in
-	*SKILL.md*|*Skill*|*skill*|*SKILL*) ;;
+	*Skill*|*skill*|*SKILL*) ;;
 	*) exit 0 ;;
 esac
 
@@ -22,6 +22,9 @@ esac
 command -v python3 >/dev/null 2>&1 || exit 0
 
 ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/debrief-skill-loaded.XXXXXX" 2>/dev/null || true)"
+if [ -n "${ERR_FILE}" ]; then
+	trap 'rm -f "${ERR_FILE}"' EXIT
+fi
 PARSED="$(printf '%s' "${INPUT}" | python3 -B -c '
 import json, re, sys
 try:

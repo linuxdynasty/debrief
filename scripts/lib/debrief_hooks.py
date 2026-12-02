@@ -41,8 +41,9 @@ def _iter_hook_log_paths(log_paths):
 def _read_hook_events(log_paths, since_str):
     events = []
     dropped = 0
-    seen_records = set()
+    prior_files_seen = set()
     for fp in _iter_hook_log_paths(log_paths):
+        current_file_keys = set()
         for ev in load_json_lines(fp):
             ts = str(ev.get("ts") or "")
             if since_str and ts < since_str:
@@ -60,13 +61,14 @@ def _read_hook_events(log_paths, since_str):
                 etype,
                 json.dumps(det, sort_keys=True, separators=(",", ":")),
             )
-            if rec_key in seen_records:
+            if rec_key in prior_files_seen:
                 continue
-            seen_records.add(rec_key)
+            current_file_keys.add(rec_key)
             if is_fixture_session(sid):
                 dropped += 1
                 continue
             events.append(ev)
+        prior_files_seen.update(current_file_keys)
     return events, dropped
 
 
@@ -79,10 +81,10 @@ def _session_key(ev):
 
 
 def _was_forced_before(nudge_events, load_ep, load_idx):
-    """True iff a matching nudge-block occurred chronologically at or before the load."""
+    """True iff a matching nudge-block occurred before the load (or earlier in the same second)."""
     for nudge_ep, nudge_idx in nudge_events:
         if nudge_ep is not None and load_ep is not None:
-            if nudge_ep <= load_ep:
+            if nudge_ep < load_ep or (nudge_ep == load_ep and nudge_idx < load_idx):
                 return True
         elif nudge_idx < load_idx:
             return True
@@ -305,8 +307,8 @@ def by_harness_hook_joins(metas, hook_events):
 def agy_hook_join(metas, hook_events):
     """Join agy hook events to mined agy sessions.
 
-    A hook event's ``session`` is the conversationId sanitized and cut to 12
-    characters (``si_event``), so an agy meta ``id`` is reduced the same way.
+    Matches sanitized full session IDs (up to 64 characters) with unambiguous
+    12-character prefix fallback for legacy hook telemetry logs.
     """
     return harness_hook_join(metas, hook_events, "agy")
 

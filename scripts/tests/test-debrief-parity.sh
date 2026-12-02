@@ -590,7 +590,7 @@ const jsBody = tsSrc
   .replace(/\b(\w+):\s*(?:string|number|unknown|void|boolean|ReturnType<[^>]+>)(?:\s*\|\s*undefined)?/g, "$1")
   .replace(/\):\s*(?:Promise<void>|string|number|void)\s*\{/g, ") {")
   .replace(/\):\s*(?:Promise<void>|string|number|void)\s*=>/g, ") =>")
-  .replace(/\s+as\s+Record<string,\s*unknown>/g, "");
+  .replace(/\s+as\s+(?:unknown\s+as\s+)?Record<string,\s*unknown>/g, "");
 
 const tmpMod = path.join(dataDir, "debrief-telemetry-test.mjs");
 fs.writeFileSync(tmpMod, jsBody, "utf8");

@@ -90,7 +90,8 @@ debrief_event() { # type session_id [key=value ...]
 	[ -n "${ev_type}" ] && [ -n "${raw_sid}" ] || return 0
 	local harness="${DEBRIEF_HARNESS:-${KIT_HARNESS:-claude}}"
 	local data_dir="${DEBRIEF_DATA_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/${DEBRIEF_APP_NAME:-debrief}}"
-	local hook_name="${DEBRIEF_HOOK_NAME:-$(basename "${BASH_SOURCE[1]:-${0:-telemetry-events.sh}}")}"
+	local hook_name
+	hook_name="${DEBRIEF_HOOK_NAME:-$(basename -- "${BASH_SOURCE[1]:-${0:-telemetry-events.sh}}")}"
 	local py_err=""
 	py_err="$(DEBRIEF_EV_TYPE="${ev_type}" DEBRIEF_EV_SID="${raw_sid}" \
 	DEBRIEF_EV_DETAIL="$(printf '%s\n' "$@")" \

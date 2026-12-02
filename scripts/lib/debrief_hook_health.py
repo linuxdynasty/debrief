@@ -401,16 +401,21 @@ def _day(epoch):
 
 def _recent_ok_after_last_fail(records, last_fail_ts):
     """Count clean ``ok`` runs strictly after ``last_fail_ts`` across sessions."""
+    failing_sessions = sum(1 for r in records if r[4])
     if last_fail_ts is None:
-        return sum(r[1] for r in records)
+        return sum(r[1] for r in records) if failing_sessions == 1 else 0
+    if any(r[4] and not r[3] for r in records):
+        return 0
     total = 0
     for ok_n, ok_after, ok_times, fail_times, has_problem in records:
         if not has_problem:
             if ok_n > 0 and ok_times and min(ok_times) > last_fail_ts:
                 total += ok_n
-        elif ok_after > 0 and (not fail_times or max(fail_times) == last_fail_ts):
+        elif ok_after > 0 and fail_times and max(fail_times) == last_fail_ts:
             total += ok_after
-        elif ok_n > 0 and ok_times and min(ok_times) > last_fail_ts:
+        elif ok_n > 0 and ok_times and min(ok_times) > last_fail_ts and (
+            not has_problem or (fail_times and max(fail_times) <= last_fail_ts)
+        ):
             total += ok_n
     return total
 
@@ -541,12 +546,17 @@ def aggregate_hook_health(metas):
         days = problem or t["blocked"]
         row["first_seen"] = _day(min(days)) if days else None
         row["last_seen"] = _day(max(days)) if days else None
-        row["ongoing"] = (window_end - max(problem)) <= ONGOING_WINDOW_S if problem else None
         row["last_failed"] = _day(max(t["failed"])) if t["failed"] else None
-        row["failing"] = (window_end - max(t["failed"])) <= ONGOING_WINDOW_S if t["failed"] else None
+        if row["resolved_historical"]:
+            row["ongoing"] = (window_end - max(t["retry_loops"])) <= ONGOING_WINDOW_S if t["retry_loops"] else False
+            row["failing"] = False if t["failed"] else None
+        else:
+            row["ongoing"] = (window_end - max(problem)) <= ONGOING_WINDOW_S if problem else None
+            row["failing"] = (window_end - max(t["failed"])) <= ONGOING_WINDOW_S if t["failed"] else None
+        last_fail_day = row.get("last_failed") or (_day(last_fail_ts) if last_fail_ts is not None else None)
         row["resolved_note"] = (
             f"{recent_ok} clean run{'' if recent_ok == 1 else 's'} after last failure"
-            + (f" ({row['last_failed']})" if row.get("last_failed") else "")
+            + (f" ({last_fail_day})" if last_fail_day else "")
             if row["verdict"] == "resolved_historical"
             else None
         )

@@ -124,7 +124,7 @@ export default function (pi: ExtensionAPI): void {
   pi.on("tool_result", async (event, ctx) => {
     try {
       if (!event || typeof event !== "object") return;
-      const ev = event as Record<string, unknown>;
+      const ev = event as unknown as Record<string, unknown>;
       if (ev.isError === true || ev.blocked === true) return;
       const status = typeof ev.status === "string" ? ev.status.toLowerCase() : "";
       if (status === "error" || status === "blocked" || status === "failed") return;
