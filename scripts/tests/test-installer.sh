@@ -691,6 +691,53 @@ assert.equal(
   }),
   true,
 );
+assert.equal(
+  isDebriefHookEntry({
+    matcher: "Skill|Read",
+    hooks: [{ type: "command", command: `bash '${managedHook}'` }],
+  }),
+  true,
+);
+
+// Boundary anchoring: DEBRIEF_RUNTIME_DIR="/runtime" must NOT match mid-path "/Users/someone/runtime/hooks/...".
+const prevRuntime = process.env.DEBRIEF_RUNTIME_DIR;
+try {
+  process.env.DEBRIEF_RUNTIME_DIR = "/runtime";
+  assert.equal(
+    isDebriefHookEntry({ command: 'bash "/Users/someone/runtime/hooks/custom.sh"' }),
+    false,
+  );
+  assert.equal(
+    isDebriefHookEntry({ command: "bash '/Users/someone/runtime/hooks/custom.sh'" }),
+    false,
+  );
+  assert.equal(
+    isDebriefHookEntry({ command: 'bash "/runtime/hooks/skill-loaded.sh"' }),
+    true,
+  );
+  assert.equal(
+    isDebriefHookEntry({ command: "bash '/runtime/hooks/skill-loaded.sh'" }),
+    true,
+  );
+  assert.equal(
+    isDebriefHookEntry({ command: "/runtime/hooks/skill-loaded.sh" }),
+    true,
+  );
+
+  // Single-quoted managed path with an escaped apostrophe ('\'') matches reliably.
+  process.env.DEBRIEF_RUNTIME_DIR = "/tmp/o'brien/runtime";
+  assert.equal(
+    isDebriefHookEntry({ command: "bash '/tmp/o'\\''brien/runtime/hooks/skill-loaded.sh'" }),
+    true,
+  );
+  assert.equal(
+    isDebriefHookEntry({ command: "bash '/other/tmp/o'\\''brien/runtime/hooks/custom.sh'" }),
+    false,
+  );
+} finally {
+  if (prevRuntime === undefined) delete process.env.DEBRIEF_RUNTIME_DIR;
+  else process.env.DEBRIEF_RUNTIME_DIR = prevRuntime;
+}
 JS
 
 # Doctor must classify user's /Users/someone/debrief/hooks/custom-guard.sh as external (not installed).
@@ -747,12 +794,13 @@ assert "debrief-telemetry-hook" not in json.dumps(cu)
 PY
 echo "ok - isDebriefHookEntry preserves user hooks containing /debrief/hooks/ while managing debrief hooks"
 
-# 12. Safe $ replacement in hook template substitution (XDG_DATA_HOME with $&, $$, $', $`).
+# 12. Safe $ replacement, POSIX single-quoting, JS/TS escaping, live bash -c execution,
+#     and expandHome with $& in HOME (XDG_DATA_HOME with $&, $$, $', $`, ", \).
 dollar_work="${work}/dollar-test"
 dollar_home="${dollar_work}/home"
 dollar_cfg="${dollar_work}/xdg-config"
-# Build path with literal $&, $$, $', and $` without triggering SC2016 warnings.
-dollar_seg="$(printf 'dir\044&\044\044_\044\047_\044\140_test')"
+# Build path with literal $&, $$, $', $`, ", and \ without triggering SC2016 warnings.
+dollar_seg="$(printf 'dir\044&\044\044_\044\047_\044\140_\042_\134_test')"
 dollar_data="${dollar_work}/${dollar_seg}"
 mkdir -p "${dollar_home}/.claude" "${dollar_home}/.codex" "${dollar_home}/.gemini/config" \
 	"${dollar_cfg}/opencode" "${dollar_cfg}/muse" "${dollar_home}/.cursor" "${dollar_home}/.pi/agent"
@@ -760,51 +808,177 @@ mkdir -p "${dollar_home}/.claude" "${dollar_home}/.codex" "${dollar_home}/.gemin
 HOME="${dollar_home}" XDG_DATA_HOME="${dollar_data}" XDG_CONFIG_HOME="${dollar_cfg}" \
 	node "${CLI}" install --all --with-hooks --copy >/dev/null
 
-python3 -B - "${dollar_home}" "${dollar_cfg}" "${dollar_data}" <<'PY'
-import json, os, sys
-home, cfg, data = sys.argv[1:4]
+# Also install Muse merged into a foreign hooks file under the same special XDG_DATA_HOME.
+dollar_muse_cfg="${dollar_work}/xdg-config-muse-merged"
+dollar_muse_foreign="${dollar_work}/foreign-muse-special.json"
+mkdir -p "${dollar_muse_cfg}/muse"
+cat >"${dollar_muse_foreign}" <<'EOF'
+{
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "bash", "hooks": [{"type": "command", "command": "echo keep-foreign"}]}
+    ]
+  }
+}
+EOF
+python3 -B - "${dollar_muse_cfg}/muse/settings.json" "${dollar_muse_foreign}" <<'PY'
+import json, sys
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump({"schema_version": 1, "managed_hooks_path": sys.argv[2]}, fh)
+PY
+HOME="${dollar_home}" XDG_DATA_HOME="${dollar_data}" XDG_CONFIG_HOME="${dollar_muse_cfg}" \
+	node "${CLI}" install --harness muse --with-hooks --merge-muse-hooks --copy >/dev/null
+
+# OpenCode generated JS plugin must parse cleanly via node --check.
+node --check "${dollar_cfg}/opencode/plugins/debrief-telemetry.js"
+
+dollar_exec_tel="${dollar_work}/exec-tel"
+mkdir -p "${dollar_exec_tel}"
+
+python3 -B - "${dollar_home}" "${dollar_cfg}" "${dollar_data}" "${dollar_muse_foreign}" "${dollar_exec_tel}" <<'PY'
+import json, os, re, subprocess, sys
+
+home, cfg, data, muse_foreign, exec_tel = sys.argv[1:6]
 expected_hooks_dir = os.path.join(data, "debrief", "runtime", "hooks")
+expected_json_literal = json.dumps(expected_hooks_dir)
+
+def sh_quote(arg):
+    return "'" + arg.replace("'", "'\\''") + "'"
+
+def expected_cmd(*rel_parts):
+    return f"bash {sh_quote(os.path.join(expected_hooks_dir, *rel_parts))} # debrief-telemetry-hook"
 
 # OpenCode JS plugin
 oc_txt = open(os.path.join(cfg, "opencode", "plugins", "debrief-telemetry.js"), encoding="utf-8").read()
 assert "%%HOOKS_DIR%%" not in oc_txt, oc_txt
-assert f'const HOOKS_DIR = "{expected_hooks_dir}";' in oc_txt, oc_txt
+assert f"const HOOKS_DIR = {expected_json_literal};" in oc_txt, oc_txt
 
 # Pi TS extension
 pi_txt = open(os.path.join(home, ".pi", "agent", "extensions", "debrief-telemetry.ts"), encoding="utf-8").read()
 assert "%%HOOKS_DIR%%" not in pi_txt, pi_txt
-assert f'const HOOKS_DIR = "{expected_hooks_dir}";' in pi_txt, pi_txt
+assert f"const HOOKS_DIR = {expected_json_literal};" in pi_txt, pi_txt
+m_pi = re.search(r"const HOOKS_DIR = (\".*\");", pi_txt)
+assert m_pi and json.loads(m_pi.group(1)) == expected_hooks_dir, pi_txt
 
-# Muse managed hooks JSON (3 occurrences of %%HOOKS_DIR%%)
+# Muse standalone hooks JSON (parses cleanly via JSON.parse even with $&, $$, ', `, ", \)
 muse_path = os.path.join(data, "debrief", "muse-hooks.json")
 muse_txt = open(muse_path, encoding="utf-8").read()
 assert "%%HOOKS_DIR%%" not in muse_txt, muse_txt
 muse_doc = json.loads(muse_txt)
-muse_cmds = [
+muse_post_cmds = [
     h["command"]
-    for ev_list in muse_doc["hooks"].values()
-    for entry in ev_list
+    for entry in muse_doc["hooks"]["PostToolUse"]
     for h in entry.get("hooks", [])
 ]
-assert len(muse_cmds) == 3, muse_cmds
-for cmd in muse_cmds:
-    assert expected_hooks_dir in cmd, (expected_hooks_dir, cmd)
+muse_stop_cmds = [
+    h["command"]
+    for entry in muse_doc["hooks"]["StopFailure"]
+    for h in entry.get("hooks", [])
+]
+assert muse_post_cmds == [expected_cmd("muse", "skill-loaded.sh")] * 2, muse_post_cmds
+assert muse_stop_cmds == [expected_cmd("muse", "stop-failure.sh")], muse_stop_cmds
+
+# Muse merged hooks JSON
+muse_merged_doc = json.load(open(muse_foreign, encoding="utf-8"))
+muse_merged_post = [
+    h["command"]
+    for entry in muse_merged_doc["hooks"]["PostToolUse"]
+    for h in entry.get("hooks", [])
+]
+muse_merged_stop = [
+    h["command"]
+    for entry in muse_merged_doc["hooks"]["StopFailure"]
+    for h in entry.get("hooks", [])
+]
+assert muse_merged_post == [expected_cmd("muse", "skill-loaded.sh")] * 2, muse_merged_post
+assert muse_merged_stop == [expected_cmd("muse", "stop-failure.sh")], muse_merged_stop
 
 # Claude, Codex, Agy, Cursor hook JSON configs
 cl = json.load(open(os.path.join(home, ".claude", "settings.json"), encoding="utf-8"))
-assert expected_hooks_dir in cl["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
-assert expected_hooks_dir in cl["hooks"]["StopFailure"][0]["hooks"][0]["command"]
+cl_skill_cmd = cl["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+cl_stop_cmd = cl["hooks"]["StopFailure"][0]["hooks"][0]["command"]
+assert cl_skill_cmd == expected_cmd("skill-loaded.sh"), cl_skill_cmd
+assert cl_stop_cmd == expected_cmd("stop-failure.sh"), cl_stop_cmd
 
 cx = json.load(open(os.path.join(home, ".codex", "hooks.json"), encoding="utf-8"))
-assert expected_hooks_dir in cx["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+cx_skill_cmd = cx["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+assert cx_skill_cmd == expected_cmd("codex", "skill-loaded.sh"), cx_skill_cmd
 
 ag = json.load(open(os.path.join(home, ".gemini", "config", "hooks.json"), encoding="utf-8"))
-assert expected_hooks_dir in ag["debrief"]["PostToolUse"][0]["hooks"][0]["command"]
+ag_skill_cmd = ag["debrief"]["PostToolUse"][0]["hooks"][0]["command"]
+assert ag_skill_cmd == expected_cmd("agy", "skill-loaded.sh"), ag_skill_cmd
 
 cu = json.load(open(os.path.join(home, ".cursor", "hooks.json"), encoding="utf-8"))
-assert expected_hooks_dir in cu["hooks"]["postToolUse"][0]["command"]
+cu_skill_cmd = cu["hooks"]["postToolUse"][0]["command"]
+assert cu_skill_cmd == expected_cmd("cursor", "skill-loaded.sh"), cu_skill_cmd
+
+# Execute every generated shell hook command via bash -c with benign empty JSON {} on stdin.
+exec_env = os.environ.copy()
+exec_env["DEBRIEF_DATA_DIR"] = exec_tel
+for label, cmd in [
+    ("claude-skill", cl_skill_cmd),
+    ("claude-stop", cl_stop_cmd),
+    ("codex-skill", cx_skill_cmd),
+    ("agy-skill", ag_skill_cmd),
+    ("cursor-skill", cu_skill_cmd),
+    ("muse-standalone-skill", muse_post_cmds[0]),
+    ("muse-standalone-stop", muse_stop_cmds[0]),
+    ("muse-merged-skill", muse_merged_post[0]),
+    ("muse-merged-stop", muse_merged_stop[0]),
+]:
+    res = subprocess.run(
+        ["bash", "-c", cmd],
+        input="{}",
+        text=True,
+        capture_output=True,
+        env=exec_env,
+        check=False,
+    )
+    assert res.returncode == 0, f"{label} failed ({res.returncode}): stderr={res.stderr!r} cmd={cmd!r}"
+    assert res.stderr == "", f"{label} emitted unexpected stderr: {res.stderr!r} cmd={cmd!r}"
+
+# Feed a real skill-load payload to prove bash actually invokes the staged hook script at the literal path.
+real_payload = json.dumps({
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Skill",
+    "session_id": "dollar000001",
+    "tool_input": {"skill": "debrief"},
+})
+res_real = subprocess.run(
+    ["bash", "-c", cl_skill_cmd],
+    input=real_payload,
+    text=True,
+    capture_output=True,
+    env=exec_env,
+    check=False,
+)
+assert res_real.returncode == 0 and res_real.stderr == "", (res_real.returncode, res_real.stderr)
+tel_log = os.path.join(exec_tel, "skills-usage.jsonl")
+assert os.path.isfile(tel_log), f"expected telemetry output at {tel_log}"
+rows = [json.loads(line) for line in open(tel_log, encoding="utf-8") if line.strip()]
+assert len(rows) == 1 and rows[0]["detail"]["skill"] == "debrief", rows
 PY
-echo "ok - hook template substitution writes paths containing \$&, \$\$, \$', and \$\` verbatim without corruption"
+
+# Direct test of expandHome with $& in HOME and ~/ overrides in DEBRIEF_DATA_DIR / DEBRIEF_RUNTIME_DIR.
+dollar_home_special="${dollar_work}/$(printf 'home_\044&\044\044_user')"
+# shellcheck disable=SC2088
+HOME="${dollar_home_special}" DEBRIEF_DATA_DIR="~/custom-data" DEBRIEF_RUNTIME_DIR="~/custom-runtime" \
+	node --input-type=module - "${ROOT}/lib/installer.mjs" "${dollar_home_special}" <<'JS'
+import assert from "node:assert/strict";
+import path from "node:path";
+
+const [installerPath, expectedHome] = process.argv.slice(2);
+const { debriefDataDir, debriefRuntimeDir } = await import(installerPath);
+
+assert.equal(debriefDataDir(), path.join(expectedHome, "custom-data"));
+assert.equal(debriefRuntimeDir(), path.join(expectedHome, "custom-runtime"));
+
+process.env.DEBRIEF_DATA_DIR = "~";
+process.env.DEBRIEF_RUNTIME_DIR = "~";
+assert.equal(debriefDataDir(), expectedHome);
+assert.equal(debriefRuntimeDir(), expectedHome);
+JS
+echo "ok - POSIX single-quoted hooks execute cleanly via bash -c, JS/TS/JSON escape special chars, and expandHome preserves \$& in HOME"
 
 # 13. Complete --uninstall cleanup: removes managed CLI symlink & staged runtime while preserving user data & unrelated binaries.
 uninst_work="${work}/uninstall-cleanup"
@@ -867,6 +1041,48 @@ HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_c
 	node "${CLI}" uninstall --all >/dev/null
 test -L "${uninst_home}/.local/bin/debrief"
 test "$(readlink "${uninst_home}/.local/bin/debrief")" = "${uninst_work}/other-tool/debrief"
-echo "ok - --uninstall removes managed CLI symlink & staged runtime while preserving user data and unrelated binaries"
+
+# 13e. Dangling managed CLI symlink whose target traverses a symlinked ancestor (simulating /var -> /private/var).
+real_anc="${uninst_work}/private-var-root"
+sym_anc="${uninst_work}/var-root"
+mkdir -p "${real_anc}"
+ln -s "${real_anc}" "${sym_anc}"
+
+# Case A: symlink target uses symlinked ancestor, XDG_DATA_HOME uses real ancestor (target runtime missing -> dangling).
+ln -sf "${sym_anc}/debrief/runtime/bin/debrief.mjs" "${uninst_home}/.local/bin/debrief"
+test -L "${uninst_home}/.local/bin/debrief"
+test ! -e "${uninst_home}/.local/bin/debrief"
+HOME="${uninst_home}" XDG_DATA_HOME="${real_anc}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" uninstall --all >/dev/null
+test ! -L "${uninst_home}/.local/bin/debrief"
+
+# Case B: symlink target uses real ancestor, XDG_DATA_HOME uses symlinked ancestor (target runtime missing -> dangling).
+ln -sf "${real_anc}/debrief/runtime/bin/debrief.mjs" "${uninst_home}/.local/bin/debrief"
+test -L "${uninst_home}/.local/bin/debrief"
+test ! -e "${uninst_home}/.local/bin/debrief"
+HOME="${uninst_home}" XDG_DATA_HOME="${sym_anc}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	node "${CLI}" uninstall --all >/dev/null
+test ! -L "${uninst_home}/.local/bin/debrief"
+
+# 13f. Safety guard: --uninstall refuses to delete an overridden DEBRIEF_RUNTIME_DIR containing .git (dir or worktree file).
+dev_repo="${uninst_work}/dev-checkout"
+mkdir -p "${dev_repo}/bin" "${dev_repo}/scripts" "${dev_repo}/.git"
+printf '#!/usr/bin/env node\n' >"${dev_repo}/bin/debrief.mjs"
+printf '#!/usr/bin/env bash\n' >"${dev_repo}/scripts/debrief.sh"
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	DEBRIEF_RUNTIME_DIR="${dev_repo}" node "${CLI}" uninstall --all >/dev/null
+test -d "${dev_repo}"
+test -f "${dev_repo}/bin/debrief.mjs"
+
+dev_wt="${uninst_work}/dev-worktree"
+mkdir -p "${dev_wt}/bin" "${dev_wt}/scripts"
+printf 'gitdir: ../dev-checkout/.git/worktrees/dev\n' >"${dev_wt}/.git"
+printf '#!/usr/bin/env node\n' >"${dev_wt}/bin/debrief.mjs"
+printf '#!/usr/bin/env bash\n' >"${dev_wt}/scripts/debrief.sh"
+HOME="${uninst_home}" XDG_DATA_HOME="${uninst_data}" XDG_CONFIG_HOME="${uninst_cfg}" \
+	DEBRIEF_RUNTIME_DIR="${dev_wt}" node "${CLI}" uninstall --all >/dev/null
+test -d "${dev_wt}"
+test -f "${dev_wt}/bin/debrief.mjs"
+echo "ok - --uninstall removes managed/dangling CLI symlinks & staged runtime while preserving user data, unrelated binaries, and git checkouts"
 
 echo "PASS test-installer: 14 checks green"
