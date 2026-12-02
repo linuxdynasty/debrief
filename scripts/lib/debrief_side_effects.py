@@ -360,7 +360,7 @@ def _track_segment_vars(raw_seg, env_vars):
         return env_vars, True
     seg_env = dict(env_vars)
     for k, v in assigns:
-        seg_env[k] = _resolve_shell_word(v, seg_env)
+        seg_env[k] = _resolve_shell_word(v, env_vars)
     return seg_env, False
 
 
@@ -413,46 +413,115 @@ def _is_local_pg_ctl(seg, seg_env):
     return bool(_LOCAL_PG_CTL_RE.search(seg) or _LOCAL_PG_CTL_RE.search(_expand_tracked_vars_in_text(seg, seg_env)))
 
 
-def _has_explicit_remote_db_target(raw_seg, seg, seg_env):
-    """True if a DB DDL segment specifies a non-local host, URI, or unresolved connection var."""
-    expanded_raw = _expand_tracked_vars_in_text(raw_seg, seg_env)
-    if _EXPLICIT_DB_HOST_RE.search(raw_seg) or _EXPLICIT_DB_HOST_RE.search(expanded_raw):
-        return True
+_LOCAL_HOST_EXACT_RE = re.compile(
+    r"^(?:127\.0\.0\.1|localhost|::1|\[::1\]|host\.docker\.internal)(?::\d+)?$",
+    re.I,
+)
+_DB_CONN_ENV_KEYS = ("PGHOST", "DATABASE_URL", "DB_URL", "MYSQL_HOST")
+_DB_SQL_OR_NONHOST_FLAGS = frozenset({
+    "-c", "--command", "-e", "--execute", "-f", "--file",
+    "-U", "--username", "-p", "--port", "-v", "--set",
+})
+_DB_HOST_FLAGS = frozenset({"-h", "--host"})
+_DB_CONN_FLAGS = frozenset({"-d", "--dbname", "--url", "--database-url"})
+
+
+def _is_local_host_or_conn(val):
+    s = str(val or "").strip()
+    if not s:
+        return False
+    return bool(_LOCAL_HOST_EXACT_RE.match(s) or _LOCAL_DB_HOST_RE.search(s))
+
+
+def _classify_db_target(raw_seg, seg, arg_env, cmd_env):
+    """Return (has_local, has_remote) inspecting only DB connection targets/envs (never SQL bodies)."""
+    has_local = False
+    has_remote = False
+    if _LOCAL_CONTAINER_EXEC_RE.search(raw_seg) or _is_local_pg_ctl(seg, arg_env):
+        return True, False
+    for ek in _DB_CONN_ENV_KEYS:
+        if ek in cmd_env and str(cmd_env[ek]).strip():
+            ev = str(cmd_env[ek]).strip()
+            if _is_local_host_or_conn(ev):
+                has_local = True
+            else:
+                has_remote = True
     words = _split_shell_words(seg)
     i, n = 1, len(words)
     while i < n:
         tok = words[i]
-        if _REDIR_OP_ONLY_RE.match(tok) or tok in ("-c", "--command", "-e", "--execute", "-f", "--file", "-U", "--username", "-p", "--port"):
+        if _REDIR_OP_ONLY_RE.match(tok) or tok in _DB_SQL_OR_NONHOST_FLAGS:
             i += 2
             continue
         if _REDIR_WITH_TARGET_RE.match(tok) or tok == "&":
             i += 1
             continue
-        if tok in ("-d", "--dbname", "--url", "--database-url"):
+        if any(tok.startswith(f + "=") for f in ("--command", "--execute", "--file", "--username", "--port", "--set")):
+            i += 1
+            continue
+        if tok in _DB_HOST_FLAGS:
             if i + 1 < n:
-                val = _resolve_shell_word(words[i + 1], seg_env)
-                if "$" in val or "://" in val or "host=" in val.lower():
-                    return True
+                val = _resolve_shell_word(words[i + 1], arg_env)
+                if _is_local_host_or_conn(val):
+                    has_local = True
+                else:
+                    has_remote = True
             i += 2
+            continue
+        if tok.startswith("--host="):
+            val = _resolve_shell_word(tok[len("--host="):], arg_env)
+            if _is_local_host_or_conn(val):
+                has_local = True
+            else:
+                has_remote = True
+            i += 1
+            continue
+        if tok.startswith("-h") and len(tok) > 2:
+            val = _resolve_shell_word(tok[2:], arg_env)
+            if _is_local_host_or_conn(val):
+                has_local = True
+            else:
+                has_remote = True
+            i += 1
+            continue
+        if tok in _DB_CONN_FLAGS:
+            if i + 1 < n:
+                val = _resolve_shell_word(words[i + 1], arg_env)
+                if _is_local_host_or_conn(val):
+                    has_local = True
+                elif "$" in val or "://" in val or "host=" in val.lower():
+                    has_remote = True
+            i += 2
+            continue
+        if any(tok.startswith(f + "=") for f in ("--dbname", "--url", "--database-url")):
+            val = _resolve_shell_word(tok.split("=", 1)[1], arg_env)
+            if _is_local_host_or_conn(val):
+                has_local = True
+            elif "$" in val or "://" in val or "host=" in val.lower():
+                has_remote = True
+            i += 1
             continue
         if tok.startswith("-"):
             i += 1
             continue
-        val = _resolve_shell_word(tok, seg_env)
-        if "$" in val or "://" in val or "host=" in val.lower():
-            return True
+        val = _resolve_shell_word(tok, arg_env)
+        if "://" in val or "host=" in val.lower():
+            if _is_local_host_or_conn(val):
+                has_local = True
+            else:
+                has_remote = True
+        elif "$" in val:
+            has_remote = True
         i += 1
-    return False
+    return has_local, has_remote
 
 
-def _is_local_db_target(raw_seg, seg, seg_env, cmd_has_local_pg_ctl):
+def _is_local_db_target(raw_seg, seg, arg_env, cmd_env, cmd_has_local_pg_ctl):
     """True if DDL/migration targets localhost, local Docker/Podman exec, or temp pg_ctl."""
-    for candidate in (raw_seg, _expand_tracked_vars_in_text(raw_seg, seg_env)):
-        if _LOCAL_CONTAINER_EXEC_RE.search(candidate) or _LOCAL_DB_HOST_RE.search(candidate) or _LOCAL_PG_CTL_RE.search(candidate):
-            return True
-    if cmd_has_local_pg_ctl and not _has_explicit_remote_db_target(raw_seg, seg, seg_env):
-        return True
-    return False
+    has_local, has_remote = _classify_db_target(raw_seg, seg, arg_env, cmd_env)
+    if has_remote:
+        return False
+    return bool(has_local or cmd_has_local_pg_ctl)
 
 
 def _is_local_docker_push(seg, seg_env):
@@ -525,7 +594,7 @@ def detect_side_effects(
             seg = _LEAD_WRAPPER_RE.sub("", raw_seg.strip()).strip()
             if not seg:
                 continue
-            if _is_local_pg_ctl(seg, seg_env):
+            if _is_local_pg_ctl(seg, env_vars):
                 cmd_has_local_pg_ctl = True
             if _INSPECT_LEAD_RE.match(seg):
                 continue
@@ -545,22 +614,22 @@ def detect_side_effects(
                     elif m_pub.group(2):
                         _add("publish", "twine upload", cmd_turn, exec_tier)
                     elif m_pub.group(3):
-                        if m_pub.group(3) != "docker" or not _is_local_docker_push(seg, seg_env):
+                        if m_pub.group(3) != "docker" or not _is_local_docker_push(seg, env_vars):
                             _add("publish", f"{m_pub.group(3)} push", cmd_turn, exec_tier)
                 m_tf = _TERRAFORM_RE.match(seg)
                 if m_tf:
                     _add("infra_apply", f"{m_tf.group(1)} {m_tf.group(2)}", cmd_turn, exec_tier)
                 m_kb = _KUBECTL_RE.match(seg)
-                if m_kb and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, seg_env):
+                if m_kb and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, env_vars):
                     _add("k8s_mutate", f"kubectl {m_kb.group(1)}", cmd_turn, exec_tier)
                 m_hl = _HELM_RE.match(seg)
-                if m_hl and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, seg_env):
+                if m_hl and not _DRY_RUN_RE.search(seg) and not _has_local_kube_context(seg, env_vars):
                     _add("helm_deploy", f"helm {m_hl.group(1)}", cmd_turn, exec_tier)
                 m_rm = _RM_CMD_RE.match(seg)
-                if m_rm and _is_rm_rf(m_rm.group(1), seg_env):
+                if m_rm and _is_rm_rf(m_rm.group(1), env_vars):
                     _add("destructive_rm", "rm -rf", cmd_turn, exec_tier)
-            if not _is_local_db_target(raw_seg, seg, seg_env, cmd_has_local_pg_ctl):
-                ddl_text = _expand_tracked_vars_in_text(seg, seg_env)
+            if not _is_local_db_target(raw_seg, seg, env_vars, seg_env, cmd_has_local_pg_ctl):
+                ddl_text = _expand_tracked_vars_in_text(seg, env_vars)
                 for m_ddl in _DDL_SQL_RE.finditer(ddl_text):
                     _add("ddl_migration", re.sub(r"\s+", " ", m_ddl.group(1).upper()), cmd_turn, exec_tier)
                 for m_mig in _DDL_CLI_RE.finditer(seg):
