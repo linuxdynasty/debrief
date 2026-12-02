@@ -16,6 +16,7 @@ from debrief_common import (  # noqa: E402
     default_usage_log,
     read_json,
     resolve_since,
+    safe_float,
     safe_int,
     safe_key,
 )
@@ -368,7 +369,7 @@ def cmd_aggregate(args):
         row["eval_pass_rate"] = ev.get("pass_rate_with")
         row["eval_pairs"] = ev.get("cross_pairs")
         sk_ij = ij_by_skill.get(row["skill"]) or {}
-        row["redirect_interjections"] = safe_int(sk_ij.get("redirect_goal"), 0)
+        row["redirect_interjections"] = round(safe_float(sk_ij.get("redirect_goal"), 0.0), 2)
         row["top_interjection_reason"] = (
             max(sk_ij.items(), key=lambda kv: (kv[1], kv[0]))[0] if sk_ij else None
         )

@@ -257,7 +257,7 @@ def _compute_portfolio_fronts(skill_table):
         tax = safe_float(row.get("estimated_context_tax_tokens"), 0.0)
         ov_per_load = round(tax / loads, 1)
         err_rate = round(safe_float(row.get("error_rate_per_session"), 0.0), 4)
-        red_rate = round(safe_int(row.get("redirect_interjections"), 0) / float(loads), 4)
+        red_rate = round(safe_float(row.get("redirect_interjections"), 0.0) / float(loads), 4)
         forced_rate = (
             round(safe_float(row.get("forced_pct"), 0.0) / 100.0, 4)
             if (row.get("forced_pct") is not None and safe_int(row.get("hook_loads"), 0) >= 3)

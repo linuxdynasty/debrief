@@ -11,11 +11,12 @@ from debrief_common import (
     META_SCHEMA_VERSION,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
     load_json_lines,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_read_path,
@@ -244,6 +245,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
 
     user_prompts = []
     interjection_reasons = Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     assistant_tail = []
     subagent_runs = []
     error_samples = []
@@ -316,7 +318,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                             touched_files.append(fp[-120:])
                 elif tname == "run_command":
                     if cmd:
-                        model_tracker.record_command(cmd, tool_use_id=f"{assistants}:{len(pending) - 1}")
+                        model_tracker.record_command(cmd, tool_use_id=f"{assistants}:{len(pending) - 1}", epoch=ep)
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -410,9 +412,10 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 gaps.append(round(ep - last_assistant_ep, 2))
                 last_assistant_ep = None
             raw_u = rec.get("text") or rec.get("user_response") or rec.get("content") or ""
-            txt = truncate_text(raw_u, 260)
-            if prompts >= 2 and txt:
-                interjection_reasons[classify_interjection(txt)] += 1
+            raw_u_str = str(raw_u) if raw_u else ""
+            txt = truncate_text(raw_u_str, 260)
+            if prompts >= 2 and raw_u_str.strip():
+                record_interjection(interjection_reasons, interjection_by_skill, raw_u_str, skill_loads)
             if txt and len(user_prompts) < 8:
                 user_prompts.append(txt)
         elif rtype == "CHECKPOINT":
@@ -434,6 +437,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch="", base_commit="",
+        assistant_turns=assistants,
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -488,6 +492,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
             for sk in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

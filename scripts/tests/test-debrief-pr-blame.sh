@@ -490,13 +490,13 @@ assert m_cur and m_cl, html
 assert ">n/a<" in m_cur.group(0), m_cur.group(0)
 assert ">n/a<" not in m_cl.group(0) and '<td class="num">0</td><td class="num">—</td>' in m_cl.group(0), m_cl.group(0)
 
-# Recommendations for an unavailable harness (n >= 3):
+# Recommendations for an unavailable harness (n >= 5 facets):
 # - ESCALATE on fast/standard does not crash or fire from None review_escapes
 # - DOWNGRADE on small_edit_or_format is BLOCKED without PR join coverage
 # - DOWNGRADE on lookup_read_only IS emitted with "PR escapes n/a" (NEVER "0 escapes")
 unavail_metas = {}
 unavail_facets = {}
-for i in range(3):
+for i in range(5):
     k_fast = f"cursor__fast-{i}"
     unavail_metas[k_fast] = {
         "id": f"fast-{i}", "harness": "cursor", "project": "/work/demo", "workspaces": ["/work/demo"],

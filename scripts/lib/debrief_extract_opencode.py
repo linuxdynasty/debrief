@@ -12,10 +12,11 @@ from debrief_common import (
     canon_skill,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_read_path,
@@ -178,7 +179,7 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     if isinstance(cmd, str) and cmd:
         st["cmd_seq"] = st.get("cmd_seq", 0) + 1
         cmd_uid = f"oc-{st['cmd_seq']}"
-        st["model_tracker"].record_command(cmd, tool_use_id=cmd_uid)
+        st["model_tracker"].record_command(cmd, tool_use_id=cmd_uid, epoch=ep)
         if re.search(r"\bgit\s+commit\b", cmd):
             st["git_commits"] += 1
         if re.search(r"\bgit\s+push\b", cmd):
@@ -225,8 +226,8 @@ def _record_user_prompt(txt, ep, st):
         st["gaps"].append(round(ep - st["last_assistant_ep"], 2))
         st["last_assistant_ep"] = None
     short = truncate_text(txt, 260)
-    if st["prompts"] >= 2 and short:
-        st["interjection_reasons"][classify_interjection(short)] += 1
+    if st["prompts"] >= 2 and str(txt or "").strip():
+        record_interjection(st["interjection_reasons"], st["interjection_by_skill"], txt, st["skill_loads"])
     if short and len(st["user_prompts"]) < 8:
         st["user_prompts"].append(short)
 
@@ -434,6 +435,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "languages": Counter(), "skill_loads": set(), "skill_first_turn": {},
         "subagents": 0, "subagent_roles": Counter(),
         "msg_hours": Counter(), "gaps": [], "interjection_reasons": Counter(),
+        "interjection_by_skill": defaultdict(lambda: defaultdict(float)),
         "user_prompts": [], "assistant_tail": [], "subagent_runs": [],
         "error_samples": [], "touched_files": [], "touched_seen": set(),
         "tokens_fresh": 0, "tokens_out": 0, "tokens_cr": 0, "tokens_cw": 0,
@@ -490,6 +492,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         edited_files=st["edited_files"], prompts=st["user_prompts"],
         interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
         error_categories=st["error_cats"], base_branch="", base_commit="",
+        assistant_turns=st["assistants"],
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION, "id": sid, "harness": "opencode",
@@ -524,6 +527,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
             for sk in sorted(st["skill_loads"])
         } if has_post else {},
         "interjection_reasons": dict(st["interjection_reasons"]),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(st["interjection_by_skill"]),
     }
     meta.update(routing_meta)
     digest = {

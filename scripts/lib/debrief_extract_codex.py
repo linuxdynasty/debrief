@@ -13,11 +13,12 @@ from debrief_common import (
     canon_skill,
     canonical_token_fields,
     categorize_error,
-    classify_interjection,
     epoch_to_iso,
     epoch_to_utc_hour,
+    finalize_interjection_by_skill,
     lang_from_path,
     load_json_lines,
+    record_interjection,
     safe_int,
     session_models_from_tokens_by_model,
     skill_from_path,
@@ -269,6 +270,7 @@ def extract_session(path, mtime=0.0):
     prompts = assistants = subagents = git_commits = git_pushes = 0
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles, msg_hours, interjection_reasons = Counter(), Counter(), Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     skill_loads, touched_seen = set(), set()
     skill_first_turn, call_tools, call_turns, call_triggers = {}, {}, {}, {}
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
@@ -363,23 +365,23 @@ def extract_session(path, mtime=0.0):
             role = pl.get("role") or ""
             txt = _extract_text_blocks(pl.get("content"))
             if role == "user":
+                if _is_owner_prompt(txt):
+                    prompts += 1
+                    hr = epoch_to_utc_hour(ep)
+                    if hr is not None:
+                        msg_hours[str(hr)] += 1
+                    if last_assistant_ep is not None and ep is not None and ep > last_assistant_ep:
+                        gaps.append(round(ep - last_assistant_ep, 2))
+                        last_assistant_ep = None
+                    short = truncate_text(txt, 260)
+                    if prompts >= 2 and txt.strip():
+                        record_interjection(interjection_reasons, interjection_by_skill, txt, skill_loads)
+                    if short and len(user_prompts) < 8:
+                        user_prompts.append(short)
                 for sk in _extract_skills_from_skill_block(txt):
                     hooks.skill_loaded(sk)
                     skill_loads.add(sk)
                     skill_first_turn.setdefault(sk, max(1, assistants))
-            if role == "user" and _is_owner_prompt(txt):
-                prompts += 1
-                hr = epoch_to_utc_hour(ep)
-                if hr is not None:
-                    msg_hours[str(hr)] += 1
-                if last_assistant_ep is not None and ep is not None and ep > last_assistant_ep:
-                    gaps.append(round(ep - last_assistant_ep, 2))
-                    last_assistant_ep = None
-                short = truncate_text(txt, 260)
-                if prompts >= 2 and short:
-                    interjection_reasons[classify_interjection(short)] += 1
-                if short and len(user_prompts) < 8:
-                    user_prompts.append(short)
             elif role == "assistant":
                 assistants += 1
                 in_call_batch = False
@@ -425,7 +427,7 @@ def extract_session(path, mtime=0.0):
             elif low_t in _CODEX_SHELL_TOOLS:
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
                 if cmd_txt:
-                    model_tracker.record_command(cmd_txt, tool_use_id=cid)
+                    model_tracker.record_command(cmd_txt, tool_use_id=cid, epoch=ep)
                 read_skills = skills_from_read_command(cmd_txt)
             elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
                 for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
@@ -506,6 +508,7 @@ def extract_session(path, mtime=0.0):
         tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch=branch, base_commit=commit,
+        assistant_turns=assistants,
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -560,6 +563,7 @@ def extract_session(path, mtime=0.0):
             for sk in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

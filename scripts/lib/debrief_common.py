@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 
-META_SCHEMA_VERSION = 11
+META_SCHEMA_VERSION = 12
 FIXTURE_SESSIONS = frozenset({"abcdefghijkl", "ses9"})
 FIXTURE_SESSION_RE = re.compile(r"^t[0-9]{4,}$")
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -478,10 +478,40 @@ def validate_facet(raw):
 
 _AFFIRM = r"(?:yes|yep|yeah|yup|ok|okay|sure|lgtm|looks good|sounds good|go ahead|proceed|do it|ship it|merge|approved|great|thanks|thank you|perfect|nice|cool|awesome|good|fine|continue|please)"
 _APPROVAL_RE = re.compile(rf"^{_AFFIRM}(?:[\s,!.-]+{_AFFIRM})*[\s!.,]*$", re.IGNORECASE)
-_REDIRECT_RE = re.compile(
-    r"\b(stop|wait|hold on|don'?t|do not|you forgot|forgot to|you missed|missed the|remember to|follow the|refollow|re-?read|stick to|back to|finish|keep going|not done|still haven'?t|still need|didn'?t finish|make sure you|focus on|wrong file|wrong branch|don'?t skip|never skip)\b",
+_REDIRECT_DIRECT_RE = re.compile(
+    r"(?:"
+    r"(?:^|[.!?]\s+)(?:wait|hold\s+on)\s*[,!\u2014\u2013-]"
+    r"|\binstead\s+of\b"
+    r"|\b(?:actually\s+)?(?:do|use|try|make|keep|put|run|write|change(?:\s+it)?\s+to)\s+(?:\S+\s+){1,5}instead\b"
+    r"|\bwrong\s+(?:file|branch|repo|repository|dir|directory|path|place|approach|function|method|class|test|command|target|pr|issue)\b"
+    r"|\bthat(?:['\u2019]s|\s+is)\s+(?:wrong|incorrect|not\s+right)\b"
+    r"|\byou(?:['\u2019]re|\s+are)\s+(?:wrong|mistaken|off\s+track|drifting)\b"
+    r"|\bnot\s+what\s+i\s+(?:asked|meant|wanted|requested)\b"
+    r"|\byou\s+(?:missed|skipped|forgot|ignored|broke|deleted|removed|overwrote|reverted|left\s+out)\b"
+    r"|\b(?:still\s+haven['\u2019]t|didn['\u2019]t\s+finish|not\s+done\s+yet)\b"
+    r"|\b(?:refollow|re-?follow|re-?read\s+the|stick\s+to\s+the)\b"
+    r"|\b(?:don['\u2019]t|do\s+not|never)\s+(?:touch|skip|bypass|ignore|do\s+that|edit\s+that|modify\s+that|change\s+that|delete\s+that|push\s+yet|merge\s+yet)\b"
+    r")",
     re.IGNORECASE,
 )
+_REDIRECT_ACTION_RE = re.compile(
+    r"(?:"
+    r"(?:^|[.!?]\s+)stop(?=$|[\s,!.;:\u2014\u2013-])"
+    r"|\bplease\s+stop(?=$|[\s,!.;:\u2014\u2013-])"
+    r"|\bstop\s*[,!\u2014\u2013-]"
+    r"|\bstop\s+(?:doing|editing|modifying|touching|changing|rewriting|deleting|pushing|running|that|this|now|right\s+now)\b"
+    r"|\b(?:revert|undo|roll\s*back)\s+(?:that|this|those|these|it|the\s+(?:last|change|changes|edit|edits|commit|commits))\b"
+    r"|\bgo\s+back\s+(?:to|and)\b"
+    r")",
+    re.IGNORECASE,
+)
+_REDIRECT_NEG_PREFIX_RE = re.compile(
+    r"(?:don['\u2019]t|do\s+not|never|not\s+to|not|no\s+need\s+to|shouldn['\u2019]t|needn['\u2019]t|avoid|non-?)\s*$",
+    re.IGNORECASE,
+)
+# Backward-compatible symbol alias for DIRECT-pattern callers only;
+# ACTION-class matches (with negation checks) require _is_redirect_prompt (used by classify_interjection).
+_REDIRECT_RE = _REDIRECT_DIRECT_RE
 _DEBUG_RE = re.compile(
     r"\b(error|errors|fail|failed|failing|failure|broken|bug|crash|traceback|exception|panic|exit code|doesn'?t work|didn'?t work|not working|still failing|stuck|hang|hanging|timeout|timed out|fix this|fix it|why is it failing|why did it fail|stack trace|503|500|404|403|segfault)\b",
     re.IGNORECASE,
@@ -496,6 +526,18 @@ _SCOPE_RE = re.compile(
 )
 
 
+def _is_redirect_prompt(text):
+    """True when follow-up prompt text expresses a genuine course-correction."""
+    if _REDIRECT_DIRECT_RE.search(text):
+        return True
+    for m in _REDIRECT_ACTION_RE.finditer(text):
+        prefix = text[max(0, m.start() - 24):m.start()]
+        if _REDIRECT_NEG_PREFIX_RE.search(prefix):
+            continue
+        return True
+    return False
+
+
 def classify_interjection(text):
     """Classify a follow-up user prompt into an intent category (content-free)."""
     s = re.sub(r"\s+", " ", str(text or "")).strip()
@@ -503,7 +545,7 @@ def classify_interjection(text):
         return "clarification"
     if len(s) <= 60 and "?" not in s and _APPROVAL_RE.match(s):
         return "approval"
-    if _REDIRECT_RE.search(s):
+    if _is_redirect_prompt(s):
         return "redirect_goal"
     if _DEBUG_RE.search(s):
         return "debugging"
@@ -512,3 +554,28 @@ def classify_interjection(text):
     if _SCOPE_RE.search(s):
         return "new_scope"
     return "clarification"
+
+
+def record_interjection(interjection_reasons, interjection_by_skill, text, active_skills):
+    """Classify full follow-up prompt text and split credit across already-loaded skills."""
+    reason = classify_interjection(text)
+    interjection_reasons[reason] += 1
+    if active_skills:
+        share = 1.0 / float(len(active_skills))
+        for sk in active_skills:
+            interjection_by_skill[sk][reason] += share
+    return reason
+
+
+def finalize_interjection_by_skill(interjection_by_skill):
+    """Return sorted, rounded {skill: {reason: float}} mapping for Stage 1 meta."""
+    out = {}
+    for sk in sorted(interjection_by_skill):
+        reasons = {
+            rk: round(val, 4)
+            for rk, val in sorted(interjection_by_skill[sk].items())
+            if val > 0
+        }
+        if reasons:
+            out[sk] = reasons
+    return out

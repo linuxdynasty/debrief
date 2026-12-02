@@ -33,6 +33,7 @@ VALID_TASK_SHAPES = (
     "irreversible_side_effect",
     "debugging",
     "multi_file_impl",
+    "single_file_impl",
     "small_edit_or_format",
     "planning_or_review",
     "lookup_read_only",
@@ -45,8 +46,9 @@ _MUSE_FAST_RE = re.compile(r"(?:^|[^a-z0-9])muse-ember(?:[^a-z]|$)", re.IGNORECA
 _MUSE_STANDARD_RE = re.compile(r"(?:^|[^a-z0-9])muse-spark(?:[^a-z]|$)", re.IGNORECASE)
 _MUSE_FRONTIER_RE = re.compile(r"(?:^|[^a-z0-9])muse-wonder(?:[^a-z]|$)", re.IGNORECASE)
 
+# Explicit small/fast model families (checked before frontier/standard generation prefixes like gpt-5-mini / o3-mini).
 _FAST_TIER_RE = re.compile(
-    r"(?:^|[^a-z0-9])(haiku|flash|mini|nano|lite|tiny|micro|small|instant|spark|fast|gpt-3\.5|[1-9]b|1[0-4]b)(?:$|[^a-z0-9])",
+    r"(?:^|[^a-z0-9])(haiku|claude-instant|flash|mini|nano|lite|tiny|micro|small|gpt-3\.5|[1-9]b|1[0-4]b)(?:$|[^a-z0-9])",
     re.IGNORECASE,
 )
 _FRONTIER_TIER_RE = re.compile(
@@ -55,6 +57,12 @@ _FRONTIER_TIER_RE = re.compile(
 )
 _STANDARD_TIER_RE = re.compile(
     r"(?:^|[^a-z0-9])(sonnet|gpt-4|gpt-4o|codex|gemini|deepseek|qwen|llama|mistral|mixtral|grok|nova|claude|standard|medium|balanced)(?:$|[^a-z0-9])",
+    re.IGNORECASE,
+)
+# Generic speed/serving-mode tokens checked AFTER frontier/standard families so
+# fast-mode frontier models (e.g. claude-opus-4-fast, gpt-5.3-codex-spark) are not downgraded.
+_GENERIC_FAST_TIER_RE = re.compile(
+    r"(?:^|[^a-z0-9])(instant|spark|fast)(?:$|[^a-z0-9])",
     re.IGNORECASE,
 )
 
@@ -84,7 +92,14 @@ _FORMAT_WRITE_CMD_RE = re.compile(
 )
 _REVIEW_CMD_RE = re.compile(r"\bgh\s+pr\s+(?:diff|review|view)\b", re.IGNORECASE)
 _DEBUG_PROMPT_RE = re.compile(
-    r"\b(debug\w*|bug|broken|failing|failure|error|crash|exception|traceback|stack\s*trace|panic|flaky|regression|root\s*cause|diagnos\w*)\b",
+    r"\b(?:"
+    r"debug(?:ging|ged)?|diagnos(?:e|ing|is)|troubleshoot(?:ing)?|root[\s-]cause|bisect|"
+    r"investigat(?:e|ing)\s+(?:the\s+|this\s+|a\s+|why\s+)?(?:bug|crash|failure|error|regression|flak\w+|outage|issue|panic|hang|leak|timeout)|"
+    r"(?:fix|resolv(?:e|ing)|track\s+down|hunt\s+down|figure\s+out)\s+(?:the\s+|this\s+|a\s+)?(?:bug|crash|failing|failure|regression|flak\w+|broken|panic|exception|traceback|stack\s*trace|error|hang|deadlock|race|leak|issue)|"
+    r"why\s+(?:is|does|did|are)\s+(?:it|this|that|the\s+\w+|ci|tests?)\s+(?:fail\w*|crash\w*|break\w*|hang\w*|error\w*|panic\w*|broken)|"
+    r"traceback|stack\s*trace|segfault|panic:|null\s*pointer|nil\s*pointer|deadlock|"
+    r"flaky\s+(?:test|ci|build|failure)|regression\s+in|still\s+failing|keeps?\s+failing|broken\s+(?:build|test|ci|deploy|pipeline)"
+    r")\b",
     re.IGNORECASE,
 )
 _PLAN_PROMPT_RE = re.compile(
@@ -163,6 +178,8 @@ def classify_model_tier(model, overrides=None):
         return "frontier"
     if _STANDARD_TIER_RE.search(name):
         return "standard"
+    if _GENERIC_FAST_TIER_RE.search(name):
+        return "fast"
     return "unknown"
 
 
@@ -259,7 +276,7 @@ class ModelTurnTracker:
         """Record tool error(s) observed under the active model."""
         self._errors_on_current += max(0, safe_int(count, 1))
 
-    def record_command(self, cmd, tool_use_id=""):
+    def record_command(self, cmd, tool_use_id="", epoch=None):
         """Record a shell command executed under the current active model and turn."""
         if not isinstance(cmd, str) or not cmd.strip():
             return
@@ -268,7 +285,10 @@ class ModelTurnTracker:
             if self._active_model else "unknown"
         )
         turn = max(1, self._turn_index)
-        self._command_events.append((cmd, turn, tier))
+        if epoch is not None:
+            self._command_events.append((cmd, turn, tier, epoch))
+        else:
+            self._command_events.append((cmd, turn, tier))
         kinds = classify_check_commands(cmd)
         if kinds:
             for k in kinds:
@@ -359,11 +379,13 @@ def classify_task_shape(
     interjection_reasons=None,
     subagents=0,
     tool_calls=None,
+    error_categories=None,
+    non_path_errors=None,
+    check_runs=None,
+    check_retry_loops=0,
+    assistant_turns=0,
 ):
-    """Deterministically classify a session into one of the 7 canonical task shapes."""
-    if side_effects:
-        return "irreversible_side_effect"
-
+    """Deterministically classify a session's work shape (orthogonal to has_side_effects)."""
     tools_map = tools if isinstance(tools, dict) else {}
     total_tools = safe_int(tool_calls, 0) if tool_calls is not None else sum(safe_int(v, 0) for v in tools_map.values())
     if total_tools <= 0:
@@ -382,6 +404,18 @@ def classify_task_shape(
         if isinstance(errors, dict)
         else max(0, safe_int(errors, 0))
     )
+    if non_path_errors is not None:
+        np_errors = max(0, safe_int(non_path_errors, 0))
+    elif isinstance(error_categories, dict):
+        fnf = safe_int(error_categories.get("File Not Found"), 0)
+        np_errors = max(0, total_errors - fnf)
+    else:
+        np_errors = total_errors
+    total_check_runs = (
+        sum(safe_int(v, 0) for v in check_runs.values())
+        if isinstance(check_runs, dict)
+        else max(0, safe_int(check_runs, 0))
+    )
     ij = interjection_reasons if isinstance(interjection_reasons, dict) else {}
     cmd_blob = "\n".join(
         c[0] if isinstance(c, (tuple, list)) and c else c
@@ -392,14 +426,13 @@ def classify_task_shape(
 
     has_debug_cmd = bool(_DEBUG_CMD_RE.search(cmd_blob))
     has_debug_prompt = bool(_DEBUG_PROMPT_RE.search(prompt_blob))
-    err_rate = total_errors / float(max(1, total_tools))
+    np_err_rate = np_errors / float(max(1, total_tools))
 
     if (
         safe_int(ij.get("debugging"), 0) >= 1
-        or total_errors >= 2
-        or (total_errors >= 1 and (err_rate >= 0.25 or has_debug_cmd or has_debug_prompt))
-        or (has_debug_cmd and has_debug_prompt)
-        or (has_debug_prompt and (write_calls >= 1 or shell_calls >= 1))
+        or safe_int(check_retry_loops, 0) >= 1
+        or (np_errors >= 3 and np_err_rate >= 0.15)
+        or (has_debug_prompt and (np_errors >= 1 or has_debug_cmd or write_calls >= 1 or shell_calls >= 1))
     ):
         return "debugging"
 
@@ -407,10 +440,22 @@ def classify_task_shape(
         return "multi_file_impl"
 
     if edited_cnt == 1 or write_calls >= 1 or bool(_FORMAT_WRITE_CMD_RE.search(cmd_blob)):
+        heavy_single_file = (
+            write_calls >= 6
+            or total_tools >= 15
+            or safe_int(assistant_turns, 0) >= 8
+            or total_check_runs >= 3
+            or safe_int(subagents, 0) >= 1
+        )
+        if heavy_single_file:
+            return "single_file_impl"
         return "small_edit_or_format"
 
     if plan_calls >= 1 or safe_int(subagents, 0) >= 1 or bool(_PLAN_PROMPT_RE.search(prompt_blob)) or bool(_REVIEW_CMD_RE.search(cmd_blob)):
         return "planning_or_review"
+
+    if side_effects:
+        return "irreversible_side_effect"
 
     return "lookup_read_only"
 
@@ -427,6 +472,7 @@ def finalize_routing_meta(
     error_categories=None,
     base_branch="",
     base_commit="",
+    assistant_turns=0,
 ):
     """Compute Stage 1 model-routing fields uniformly for any harness extractor."""
     mt = model_tracker.to_meta() if model_tracker is not None else {
@@ -443,6 +489,17 @@ def finalize_routing_meta(
         model_tier=mt["model_tier"],
         model_transitions=mt["model_transitions"],
     )
+    total_errors = (
+        sum(safe_int(v, 0) for v in errors.values())
+        if isinstance(errors, dict)
+        else max(0, safe_int(errors, 0))
+    )
+    fnf = safe_int(error_categories.get("File Not Found"), 0) if isinstance(error_categories, dict) else 0
+    non_path_errors = max(0, total_errors - fnf)
+    model_turns_sum = sum(
+        safe_int(v.get("turns"), 0) for v in (mt.get("tokens_by_model") or {}).values() if isinstance(v, dict)
+    )
+    eff_turns = max(safe_int(assistant_turns, 0), model_turns_sum)
     shape = classify_task_shape(
         side_effects=se["side_effects"],
         tools=tools,
@@ -452,21 +509,20 @@ def finalize_routing_meta(
         prompts=prompts,
         interjection_reasons=interjection_reasons,
         subagents=subagents,
+        error_categories=error_categories,
+        non_path_errors=non_path_errors,
+        check_runs=mt.get("check_runs"),
+        check_retry_loops=safe_int(mt.get("check_retry_loops"), 0),
+        assistant_turns=eff_turns,
     )
     refs = extract_git_pr_refs(cmd_items, base_branch=base_branch, base_commit=base_commit)
-    total_errors = (
-        sum(safe_int(v, 0) for v in errors.values())
-        if isinstance(errors, dict)
-        else max(0, safe_int(errors, 0))
-    )
-    fnf = safe_int(error_categories.get("File Not Found"), 0) if isinstance(error_categories, dict) else 0
-    non_path_errors = max(0, total_errors - fnf)
     return {
         "tokens_by_model": mt["tokens_by_model"],
         "primary_model": mt["primary_model"],
         "model_tier": mt["model_tier"],
         "model_transitions": mt["model_transitions"],
         "task_shape": shape,
+        "has_side_effects": bool(se["side_effects"]),
         "side_effects": se["side_effects"],
         "checked_by_stronger_tier": se["checked_by_stronger_tier"],
         "branches": refs["branches"],

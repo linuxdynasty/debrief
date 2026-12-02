@@ -196,7 +196,7 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
                 for entries in tval.values():
                     if isinstance(entries, list) and entries:
                         sha = (entries[-1] or {}).get("skill_sha") or sha
-        redirs = safe_int(row.get("redirect_interjections"), 0)
+        redirs = round(safe_float(row.get("redirect_interjections"), 0.0), 2)
         out[sk] = {
             "mined_loads": loads,
             "hook_loads": safe_int(row.get("hook_loads"), 0),

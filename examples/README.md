@@ -25,7 +25,7 @@ Overlaid **6-axis Trajectory Radar** (dashed previous vs. filled current), KPI d
 ### 3. Model Routing Scorecard (`Dracula`)
 ![Dracula Model Routing Scorecard showing KPI tiles, fast-tier safety check notice, within-harness ADD_CHECK/ESCALATE/DOWNGRADE recommendations, task-shape matrix, role routing, and mid-session transitions](screenshots/10-model-routing.jpeg)
 
-Classifies sessions across 7 deterministic task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), flags unchecked fast-tier remote side effects with exact per-action counts and sample session IDs, recommends strictly within-harness `ADD_CHECK`, `ESCALATE`, and `DOWNGRADE` moves, and breaks down main vs. subagent model roles and mid-session tier escalations.
+Classifies sessions across 8 deterministic task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `single_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), flags unchecked fast-tier remote side effects with exact per-action counts and sample session IDs, recommends strictly within-harness `ADD_CHECK`, `ESCALATE`, and `DOWNGRADE` moves, and breaks down main vs. subagent model roles and mid-session tier escalations.
 
 ### 4. Hook Health & Root-Cause Guard Analysis (`Tokyo Night`)
 ![Tokyo Night Hook Health table separating broken, friction, slow, and guarding hooks with root-cause explanation of why guards fired](screenshots/06-hook-health.jpeg)

@@ -195,30 +195,58 @@ def repo_stats(metas, children):
 def interjection_reason_stats(top_metas, all_metas):
     """Aggregate why the user stepped in globally, per skill, and on unattributed sessions."""
     global_reasons = Counter()
-    per_skill = defaultdict(Counter)
-    unattributed = Counter()
+    per_skill = defaultdict(lambda: defaultdict(float))
+    unattributed = defaultdict(float)
     for m in top_metas:
         for rk, rv in (m.get("interjection_reasons") or {}).items():
             cnt = safe_int(rv, 0)
             if cnt > 0:
                 global_reasons[rk] += cnt
     for m in all_metas:
-        reasons = {rk: safe_int(rv, 0) for rk, rv in (m.get("interjection_reasons") or {}).items() if safe_int(rv, 0) > 0}
+        reasons = {
+            rk: safe_int(rv, 0)
+            for rk, rv in (m.get("interjection_reasons") or {}).items()
+            if safe_int(rv, 0) > 0
+        }
         if not reasons:
             continue
-        skills = {canon_skill(s) for s in (m.get("skill_loads") or []) if canon_skill(s)}
-        if not skills:
+        by_sk = m.get("interjection_reasons_by_skill")
+        if isinstance(by_sk, dict):
+            # Post-load split attribution emitted by v12+ extractors.
+            attributed_tot = defaultdict(float)
+            for raw_sk, rmap in by_sk.items():
+                sk = canon_skill(raw_sk)
+                if not sk or not isinstance(rmap, dict):
+                    continue
+                for rk, rv in rmap.items():
+                    share = safe_float(rv, 0.0)
+                    if share > 0:
+                        per_skill[sk][rk] += share
+                        attributed_tot[rk] += share
             for rk, cnt in reasons.items():
-                unattributed[rk] += cnt
+                rem = float(cnt) - attributed_tot.get(rk, 0.0)
+                if rem > 1e-3:
+                    unattributed[rk] += rem
         else:
-            for sk in skills:
+            # Legacy meta fallback: equal split across loaded skills (no 1.0 x N duplication).
+            skills = {canon_skill(s) for s in (m.get("skill_loads") or []) if canon_skill(s)}
+            if not skills:
                 for rk, cnt in reasons.items():
-                    per_skill[sk][rk] += cnt
+                    unattributed[rk] += float(cnt)
+            else:
+                share_div = float(len(skills))
+                for sk in skills:
+                    for rk, cnt in reasons.items():
+                        per_skill[sk][rk] += float(cnt) / share_div
     return (
         {k: global_reasons[k] for k in INTERJECTION_LABELS if global_reasons[k] > 0}
         | {k: v for k, v in global_reasons.items() if k not in INTERJECTION_LABELS and v > 0},
-        {sk: dict(cnts) for sk, cnts in per_skill.items()},
-        dict(unattributed),
+        {
+            sk: {rk: round(val, 2) for rk, val in cnts.items() if round(val, 2) > 0}
+            for sk, cnts in per_skill.items()
+            if any(round(val, 2) > 0 for val in cnts.values())
+        },
+        {rk: round(val, 2) for rk, val in unattributed.items() if round(val, 2) > 0},
     )
 
 
@@ -316,7 +344,7 @@ def build_skill_recommendations(
                     if post.get("errors_per_session") is not None:
                         row["error_rate_per_session"] = post["errors_per_session"]
                     if post.get("redirects_per_session") is not None:
-                        row["redirect_interjections"] = round(post["redirects_per_session"] * mined)
+                        row["redirect_interjections"] = round(safe_float(post["redirects_per_session"], 0.0) * mined, 2)
                     if post.get("overhead_per_load") is not None:
                         row["estimated_context_tax_tokens"] = post["overhead_per_load"] * mined
         need = 5
@@ -338,9 +366,9 @@ def build_skill_recommendations(
             if not is_review_diag and mined >= need and err_rate >= 2.0:
                 reasons.append(f"{err_rate:.2f} errors/session{cp_note}")
                 suggestions.append("add explicit verification commands and recovery steps")
-            redirs = safe_int(row.get("redirect_interjections"), 0)
+            redirs = safe_float(row.get("redirect_interjections"), 0.0)
             if not is_review_diag and mined >= need and redirs >= need and (redirs / float(mined)) >= 0.30:
-                reasons.append(f"{redirs} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
+                reasons.append(f"{redirs:g} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
                 suggestions.append("add a concise pre-flight checklist so the agent stays on goal")
         if safe_int(row.get("papercut_open"), 0) > 0:
             reasons.append(f"{safe_int(row.get('papercut_open'), 0)} open papercut issue(s)")
@@ -442,20 +470,20 @@ def build_skill_recommendations(
                 f"{unattr} sessions in {repo} ran with no skill loaded ({un_errs:,} tool errors, {red} goal-redirects, {dbg} debugging follow-ups).",
                 f"Create a concise workflow skill or repo overlay for {repo} covering its build/test commands and common pitfalls.",
             )
-    un_red = safe_int(unattributed_reasons.get("redirect_goal"), 0)
-    un_dbg = safe_int(unattributed_reasons.get("debugging"), 0)
+    un_red = safe_float(unattributed_reasons.get("redirect_goal"), 0.0)
+    un_dbg = safe_float(unattributed_reasons.get("debugging"), 0.0)
     if un_red >= 10:
         add(
             "create",
             "guardrail rule / skill for unattributed goal-redirects",
-            f"{un_red} goal-redirect follow-ups occurred in sessions with zero skills loaded.",
+            f"{un_red:g} goal-redirect follow-ups occurred in sessions with zero skills loaded.",
             "Mine those sessions via scripts/replay-eval.sh mine --top-steered and codify the recurring checklist in AGENTS.md or a new skill.",
         )
     elif un_dbg >= 15:
         add(
             "create",
             "debugging playbook for unattributed sessions",
-            f"{un_dbg} debugging follow-ups occurred in sessions with zero skills loaded.",
+            f"{un_dbg:g} debugging follow-ups occurred in sessions with zero skills loaded.",
             "Ensure your debugging skill triggers automatically or add repo-specific troubleshooting commands to AGENTS.md.",
         )
 

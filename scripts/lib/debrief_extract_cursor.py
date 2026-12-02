@@ -12,8 +12,8 @@ from pathlib import Path
 
 from debrief_common import (
     META_SCHEMA_VERSION, canon_skill, canonical_token_fields, categorize_error,
-    classify_interjection, epoch_to_iso, epoch_to_utc_hour, lang_from_path,
-    load_json_lines, safe_int, session_models_from_tokens_by_model,
+    epoch_to_iso, epoch_to_utc_hour, finalize_interjection_by_skill, lang_from_path,
+    load_json_lines, record_interjection, safe_int, session_models_from_tokens_by_model,
     skill_from_read_path, skills_from_read_command, truncate_text, ts_to_epoch,
 )
 from debrief_hook_causes import command_families
@@ -286,12 +286,16 @@ def _extract_embedded_epoch(content):
     return None
 
 
-def _clean_user_prompt(text):
+def _extract_user_prompt_full(text):
     m = _USER_QUERY_RE.search(text)
     if m:
         text = m.group(1)
     text = _EMBEDDED_TS_RE.sub(" ", text)
-    return truncate_text(text, 260)
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _clean_user_prompt(text):
+    return truncate_text(_extract_user_prompt_full(text), 260)
 
 
 def extract_session(path, mtime=0.0):
@@ -304,6 +308,7 @@ def extract_session(path, mtime=0.0):
     tools, errors, error_cats, languages = Counter(), Counter(), Counter(), Counter()
     subagent_roles, msg_hours = Counter(), Counter()
     interjection_reasons = Counter()
+    interjection_by_skill = defaultdict(lambda: defaultdict(float))
     skill_loads, skill_first_turn = set(), {}
     gaps, user_prompts, assistant_tail = [], [], []
     subagent_runs, error_samples, touched_files = [], [], []
@@ -476,7 +481,7 @@ def extract_session(path, mtime=0.0):
                 elif tl in _SHELL_TOOLS:
                     cmd = str(inp.get("command") or inp.get("cmd") or inp.get("command_line") or inp.get("CommandLine") or "")
                     if cmd:
-                        model_tracker.record_command(cmd, tool_use_id=uid)
+                        model_tracker.record_command(cmd, tool_use_id=uid, epoch=ep)
                         if uid:
                             call_triggers[uid] = command_families(cmd) or tname
                         for sk in skills_from_read_command(cmd):
@@ -529,11 +534,12 @@ def extract_session(path, mtime=0.0):
                     etxt = _block_text(blk.get("content") or blk.get("output") or blk.get("error")) if is_err else ""
                     _record_tool_result(tuid, tname, is_err, etxt, ep)
             raw_u = _block_text(content) if not has_tool_result else ""
-            clean_u = _clean_user_prompt(raw_u) if raw_u else ""
+            full_u = _extract_user_prompt_full(raw_u) if raw_u else ""
+            clean_u = truncate_text(full_u, 260) if full_u else ""
             if clean_u and not has_tool_result:
                 prompts += 1
                 if prompts >= 2:
-                    interjection_reasons[classify_interjection(clean_u)] += 1
+                    record_interjection(interjection_reasons, interjection_by_skill, full_u, skill_loads)
                 hr = epoch_to_utc_hour(ep)
                 if hr is not None:
                     msg_hours[str(hr)] += 1
@@ -569,6 +575,7 @@ def extract_session(path, mtime=0.0):
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
         error_categories=error_cats, base_branch=branch, base_commit="",
+        assistant_turns=assistants,
     )
     meta = {
         "meta_version": META_SCHEMA_VERSION,
@@ -623,6 +630,7 @@ def extract_session(path, mtime=0.0):
             for sk in sorted(skill_loads)
         } if skill_loads else {},
         "interjection_reasons": dict(interjection_reasons),
+        "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
     }
     meta.update(routing_meta)
     digest = {

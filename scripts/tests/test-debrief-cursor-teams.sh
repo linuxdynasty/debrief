@@ -310,7 +310,7 @@ found = EX.discover(EX.default_roots(), 0)
 assert [os.path.basename(p) for p, _ in found] == ["cur-sess-001.jsonl"], found
 
 meta, dig = EX.extract_session(os.path.join(cdir, "cur-sess-001.jsonl"), 1795608070.0)
-assert meta["meta_version"] == 11, meta["meta_version"]
+assert meta["meta_version"] == 12, meta["meta_version"]
 assert meta["harness"] == "cursor", meta["harness"]
 assert meta["id"] == "cur-sess-001", meta["id"]
 assert meta["project"] == "/repo/my-cursor-app", meta["project"]
@@ -329,7 +329,7 @@ assert "rp-cursor" in meta["post_load_attribution"], meta["post_load_attribution
 # v9 routing fields
 assert meta["primary_model"] == "claude-sonnet-4-5", meta["primary_model"]
 assert meta["model_tier"] == "standard", meta["model_tier"]
-assert meta["task_shape"] == "irreversible_side_effect", meta["task_shape"]
+assert meta["task_shape"] == "debugging" and meta["has_side_effects"] is True, meta
 assert any(se["kind"] == "git_push" for se in meta["side_effects"]), meta["side_effects"]
 assert dig["harness"] == "cursor" and dig["session_id"] == "cur-sess-001", dig
 PY

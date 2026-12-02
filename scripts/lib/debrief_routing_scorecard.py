@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Aggregate Model Routing Scorecard (task_shape x model) and within-harness recommendations."""
+import math
 import os
 import sys
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from debrief_common import safe_int, safe_key  # noqa: E402
+from debrief_common import safe_float, safe_int, safe_key, ts_to_epoch  # noqa: E402
 from debrief_reviews import session_has_pr_join_signal  # noqa: E402
 from debrief_routing import (  # noqa: E402
     VALID_TASK_SHAPES,
@@ -18,6 +19,99 @@ from debrief_routing import (  # noqa: E402
 )
 from debrief_routing_audit import summarize_shadow_audit  # noqa: E402
 from debrief_topology import build_session_tree  # noqa: E402
+
+MIN_ROUTING_FACETS = 5
+
+
+def _wilson_ci(successes, n, z=1.96):
+    """Return Wilson score confidence interval (low, high) in [0.0, 1.0]."""
+    n_val = safe_int(n, 0)
+    if n_val <= 0:
+        return (0.0, 1.0)
+    k = max(0, min(n_val, safe_int(successes, 0)))
+    p = float(k) / float(n_val)
+    zf = float(z)
+    z2 = zf * zf
+    denom = 1.0 + z2 / float(n_val)
+    center = (p + z2 / (2.0 * float(n_val))) / denom
+    half = (zf * math.sqrt((p * (1.0 - p) + z2 / (4.0 * float(n_val))) / float(n_val))) / denom
+    return (max(0.0, center - half), min(1.0, center + half))
+
+
+def _meta_epochs(meta):
+    """Return (first_epoch, last_epoch) floats or (None, None) when unavailable."""
+    if not isinstance(meta, dict):
+        return None, None
+    f = safe_float(meta.get("first_epoch"), 0.0)
+    l = safe_float(meta.get("last_epoch"), 0.0)
+    f_ep = f if f > 0.0 else ts_to_epoch(meta.get("first_ts"))
+    l_ep = l if l > 0.0 else ts_to_epoch(meta.get("last_ts"))
+    if f_ep is not None and l_ep is None:
+        l_ep = f_ep
+    elif l_ep is not None and f_ep is None:
+        f_ep = l_ep
+    return f_ep, l_ep
+
+
+def _tree_stronger_tier_verified(
+    key, meta, side_effects, se_has_tier, parent_of, descendants_of, session_info, metas_dict
+):
+    """True when a stronger-tier ancestor (gating/post-action) or post-action descendant verified k."""
+    fast_rank = _TIER_RANK["fast"]
+    fast_eps = [
+        safe_float(se.get("epoch"), 0.0)
+        for se in side_effects
+        if isinstance(se, dict)
+        and (not se_has_tier or se.get("tier") == "fast")
+        and safe_float(se.get("epoch"), 0.0) > 0.0
+    ]
+    se_ep = max(fast_eps) if fast_eps else None
+    k_first, k_last = _meta_epochs(meta)
+    se_ref = se_ep if se_ep is not None else k_last
+
+    cur = parent_of.get(key)
+    seen_anc = set()
+    while cur and cur not in seen_anc:
+        seen_anc.add(cur)
+        if _TIER_RANK.get(session_info.get(cur, ("", "", "unknown"))[2], 0) > fast_rank:
+            pm = metas_dict.get(cur) or {}
+            p_first, p_last = _meta_epochs(pm)
+            p_shape = str(pm.get("task_shape") or "")
+            dispatched = safe_int(pm.get("subagents"), 0) > 0 or bool(pm.get("child_sessions"))
+            if not dispatched and p_shape in ("lookup_read_only", "conversation_only"):
+                cur = parent_of.get(cur)
+                continue
+            if p_last is not None and se_ref is not None and p_last >= se_ref:
+                return True
+            if (
+                dispatched
+                and p_shape != "lookup_read_only"
+                and p_first is not None
+                and k_first is not None
+                and p_first <= k_first
+            ):
+                return True
+        cur = parent_of.get(cur)
+
+    for dk in descendants_of.get(key, ()):
+        if _TIER_RANK.get(session_info.get(dk, ("", "", "unknown"))[2], 0) <= fast_rank:
+            continue
+        dm = metas_dict.get(dk) or {}
+        d_first, d_last = _meta_epochs(dm)
+        d_shape = str(dm.get("task_shape") or "")
+        if d_first is None or se_ref is None:
+            continue
+        if se_ep is not None:
+            if d_first >= se_ep:
+                return True
+            if d_last is not None and d_last >= se_ep and d_shape not in ("lookup_read_only", "conversation_only"):
+                return True
+        else:
+            if d_shape in ("lookup_read_only", "conversation_only"):
+                continue
+            if d_first >= se_ref or (d_last is not None and d_last >= se_ref):
+                return True
+    return False
 
 
 def _meta_primary_model(meta):
@@ -229,11 +323,18 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
         np_rate = row["non_path_error_rate"]
         np_per_sess = row["non_path_errors_per_session"]
         srow = shadow_map.get((harness, shape, model))
+        f_cnt = safe_int(row.get("facets_count"), 0)
+        outcomes_map = row.get("outcomes") if isinstance(row.get("outcomes"), dict) else {}
+        good_cnt = (
+            safe_int(outcomes_map.get("fully_achieved"), 0)
+            + safe_int(outcomes_map.get("mostly_achieved"), 0)
+        )
+        w_low, w_high = _wilson_ci(good_cnt, f_cnt) if f_cnt > 0 else (0.0, 1.0)
 
         if tier in ("fast", "standard"):
             reasons = []
-            if sr is not None and sr <= 60.0:
-                reasons.append(f"{sr:.0f}% success rate")
+            if sr is not None and f_cnt >= MIN_ROUTING_FACETS and sr <= 60.0 and w_high < 0.75:
+                reasons.append(f"{sr:.0f}% success rate ({good_cnt}/{f_cnt} facets)")
             if esc_rate >= 0.30:
                 reasons.append(f"{row['sessions_with_escalation']}/{n} escalated mid-session")
             if cf_per_sess >= 1.0 or c_loops >= 2 or (c_runs >= 3 and c_fail_rate >= 0.35):
@@ -264,7 +365,12 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 })
 
         elif tier == "frontier" and shape in _SIMPLE_SHAPES:
-            clean_outcome = (sr is None) or (sr >= 80.0)
+            clean_outcome = (
+                sr is not None
+                and f_cnt >= MIN_ROUTING_FACETS
+                and sr >= 80.0
+                and w_low >= 0.50
+            )
             shape_shadow_misses = [
                 sv["miss_rate_pct"]
                 for (sh_h, sh_s, _), sv in shadow_map.items()
@@ -289,7 +395,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 lower_tier = "fast" if shape in ("lookup_read_only", "conversation_only") else "standard"
                 alt = _same_harness_model_hint(models_by_harness_tier, harness, lower_tier)
                 alt_hint = f" (e.g. {alt})" if alt else ""
-                sr_txt = f", {sr:.0f}% success" if sr is not None else ""
+                sr_txt = f", {sr:.0f}% success ({good_cnt}/{f_cnt} facets)" if sr is not None else ""
                 esc_txt = "PR escapes n/a" if esc_unavail else "0 escapes"
                 recs.append({
                     "action": "DOWNGRADE",
@@ -361,7 +467,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
     shape_buckets = defaultdict(lambda: {
         "sessions": 0, "tokens": 0, "tool_calls": 0, "tool_errors": 0,
         "non_path_errors": 0, "check_runs": 0, "check_failures": 0, "check_retry_loops": 0,
-        "escalations": 0, "sessions_with_escalation": 0,
+        "escalations": 0, "sessions_with_escalation": 0, "side_effect_sessions": 0,
         "pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0,
         "outcomes": Counter(), "facets_count": 0,
     })
@@ -395,6 +501,11 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
                 interjection_reasons=m.get("interjection_reasons"),
                 subagents=m.get("subagents"),
                 tool_calls=m.get("tool_calls"),
+                error_categories=m.get("error_categories"),
+                non_path_errors=m.get("non_path_errors"),
+                check_runs=m.get("check_runs"),
+                check_retry_loops=m.get("check_retry_loops"),
+                assistant_turns=m.get("assistant_messages"),
             )
         tokens = _meta_tokens(m)
         t_calls = safe_int(m.get("tool_calls"), 0) or sum(safe_int(v, 0) for v in (m.get("tools") or {}).values())
@@ -448,6 +559,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
                 simple_frontier += 1
 
         side_effects = m.get("side_effects") if isinstance(m.get("side_effects"), list) else []
+        has_se = bool(m.get("has_side_effects")) or bool(side_effects)
         se_has_tier = any(isinstance(se, dict) and se.get("tier") in _TIER_RANK for se in side_effects)
         has_fast_se = (
             any(isinstance(se, dict) and se.get("tier") == "fast" for se in side_effects)
@@ -465,19 +577,9 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
                             checked = True
                             break
             if not checked:
-                cur = parent_of.get(k)
-                seen_anc = set()
-                while cur and cur not in seen_anc:
-                    seen_anc.add(cur)
-                    if _TIER_RANK.get(session_info.get(cur, ("", "", "unknown"))[2], 0) > fast_rank:
-                        checked = True
-                        break
-                    cur = parent_of.get(cur)
-            if not checked:
-                for dk in descendants_of.get(k, ()):
-                    if _TIER_RANK.get(session_info.get(dk, ("", "", "unknown"))[2], 0) > fast_rank:
-                        checked = True
-                        break
+                checked = _tree_stronger_tier_verified(
+                    k, m, side_effects, se_has_tier, parent_of, descendants_of, session_info, metas_dict
+                )
             if not checked:
                 se_model = model
                 if tier != "fast":
@@ -526,6 +628,8 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         sb["escalations"] += sess_up
         if sess_up > 0:
             sb["sessions_with_escalation"] += 1
+        if has_se:
+            sb["side_effect_sessions"] += 1
         _acc_esc(sb)
         if outcome:
             sb["outcomes"][outcome] += 1
@@ -596,12 +700,17 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         cov = harness_coverage.get(harness, "not_loaded")
         esc_prs, ep0, ep1, ep2 = _summarize_escapes(b["pr_escapes"], b["fb_prs"], b["fb_p0"], b["fb_p1"], b["fb_p2"])
         unavail = cov == "unavailable"
+        f_cnt = b["facets_count"]
+        good_cnt = b["outcomes"].get("fully_achieved", 0) + b["outcomes"].get("mostly_achieved", 0)
+        ci_low, ci_high = _wilson_ci(good_cnt, f_cnt) if f_cnt > 0 else (None, None)
         row_out = {
             "task_shape": shape,
             "harness": harness,
             "model": model,
             "model_tier": tier,
             "sessions": n,
+            "side_effect_sessions": b["side_effect_sessions"],
+            "has_side_effects": b["side_effect_sessions"] > 0,
             "tokens": b["tokens"],
             "avg_tokens": int(round(b["tokens"] / float(n))) if n else 0,
             "tool_calls": b["tool_calls"],
@@ -623,8 +732,10 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "escaped_p1": None if unavail else ep1,
             "escaped_p2": None if unavail else ep2,
             "outcomes": dict(b["outcomes"]),
-            "facets_count": b["facets_count"],
-            "success_rate": _success_rate(b["outcomes"], b["facets_count"]),
+            "facets_count": f_cnt,
+            "success_rate": _success_rate(b["outcomes"], f_cnt),
+            "success_rate_ci_low": round(ci_low * 100.0, 1) if ci_low is not None else None,
+            "success_rate_ci_high": round(ci_high * 100.0, 1) if ci_high is not None else None,
         }
         srow = shadow_by_key.get((harness, shape, model))
         if srow:
