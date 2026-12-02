@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] - 2026-12-01
+
 ### Added
 - **Shared Session Topology (`scripts/lib/debrief_topology.py`)**: Single-source symmetric parent↔child and team linkage (`build_session_tree`, `rollup_skills_for_root`, `skill_load_split`) that never double-counts child tokens or skills onto parents, partitioning `skill_table` rows into `main_loads` and `subagent_loads` (`main_loads + subagent_loads == mined_loads`), rolling up `subagent_skills` into Stage 2 digests, and auto-including descendants for `--current` / `--session` scopes.
 - **Model Routing Scorecard (`task_shape x model`)**: Deterministic Stage 1 classification across 7 task shapes (`irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, `conversation_only`), per-model token/turn/transition tracking (`ModelTurnTracker`), executing-turn/tier-bound irreversible side-effect verification, `DEBRIEF_MODEL_TIERS_FILE` tier override support, within-harness `ADD_CHECK` (P1) / `ESCALATE` (P2) / `DOWNGRADE` (P2) recommendations, interactive HTML scorecard inside `02 Health`, Agent Optimization Brief / CLI summary integration, and snapshot KPIs.
@@ -25,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Skill & Reference Docs**: Updated `skills/debrief/SKILL.md` (Steps 3–4) to summarize Model Routing Scorecard findings and main/subagent skill splits; updated `README.md` for all 7 mining harnesses and new environment variables (`DEBRIEF_MODEL_TIERS_FILE`, `CURSOR_PROJECTS_DIR`); fixed stale `tool_execution_end` telemetry reference in `docs/pi-session-root-reference.md`.
 
 ### Fixed
+- Refined Model Routing Scorecard precision (`scripts/lib/debrief_side_effects.py`, `debrief_routing.py`, `debrief_routing_scorecard.py`, `META_SCHEMA_VERSION` 8 → 9): mapped Muse model tiers (`muse-ember` → `fast`, `muse-spark` → `standard`, `muse-wonder` → `frontier`), filtered `<synthetic>` placeholders, excluded local `/tmp`/`$TMPDIR` `rm -rf` cleanups, localhost/local-Docker DB DDL, and local K8s/Docker registry targets from remote side-effect alerts, and added exact per-action counts + auditable 16-char `sample_sessions` to `ADD_CHECK` recommendations.
+- Fixed Claude nested workflow subagent parent detection (`<parent>/subagents/workflows/<wf>/agent-*.jsonl` plus `isSidechain`/`sessionId` fallback) and project attribution in `debrief_extract_claude.py`.
 - Fixed `hooks/agy/skill-loaded.sh` to parse Antigravity's nested `toolCall.args` envelope (with JSON-quoted string paths) and reject failed reads (`error`) or non-read tools.
 - Added `read_file` parity to `hooks/muse/hooks.json` and opt-in `--merge-muse-hooks` to `debrief install` so debrief-tagged Muse telemetry entries can be merged into and cleanly stripped from an existing foreign `managed_hooks_path` file without modifying unrelated hooks.
 - Bound irreversible side-effect verification in `debrief_routing.py` and `debrief_routing_scorecard.py` to the executing turn and model tier so later unrelated turns cannot mask an unchecked fast-tier side effect.
@@ -151,7 +157,8 @@ Copy this block under a new `## [X.Y.Z] - YYYY-MM-DD` heading when cutting a rel
 - **New or resolved upstream limitations:** <document any newly added, changed, or resolved upstream limitations and operational caveats.>
 ```
 
-[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/linuxdynasty/debrief/compare/v0.1.12...v0.2.0
 [0.1.12]: https://github.com/linuxdynasty/debrief/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/linuxdynasty/debrief/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/linuxdynasty/debrief/compare/v0.1.9...v0.1.10
