@@ -518,10 +518,9 @@ def _read_eval_items(path):
 def load_routing_evals(paths):
     """Load and validate JSON/JSONL shadow-rerun routing comparison records."""
     raw_paths = [paths] if isinstance(paths, str) else list(paths or [])
+    clean_paths = [str(raw).strip() for raw in raw_paths if raw and str(raw).strip()]
     files, seen = [], set()
-    for raw in raw_paths:
-        if not raw or not str(raw).strip():
-            continue
+    for raw in clean_paths:
         ap = os.path.abspath(raw)
         if os.path.isfile(ap):
             cands = [ap]
@@ -560,6 +559,10 @@ def load_routing_evals(paths):
                     continue
                 dedup_idx[dkey] = len(records)
             records.append(rec)
+    if clean_paths and not records:
+        raise SystemExit(
+            f"aggregate: no valid routing eval records loaded from --routing-evals ({', '.join(clean_paths)})"
+        )
     return records
 
 

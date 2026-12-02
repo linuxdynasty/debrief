@@ -271,7 +271,7 @@ rev_hint = review_escape_stats([rev_hint_file], metas=hint_metas)
 assert rev_hint["joined_prs"] == 1 and rev_hint["unjoined_prs"] == 0, rev_hint
 assert set(rev_hint["per_session"].keys()) == {"agy__demo-explicit", "pi__demo-bare"}, rev_hint["per_session"]
 
-# 1b-iii. Regression test: command-derived `branches` fail closed on project-less sessions (no cross-repo false joins)
+# 1b-iii. Regression test: native `branch` and command-derived `branches` fail closed on project-less sessions (no cross-repo false joins)
 rev_cmdbr_file = os.path.join(work, "reviews-cmd-branch.json")
 with open(rev_cmdbr_file, "w", encoding="utf-8") as fh:
     json.dump({
@@ -287,6 +287,13 @@ cmdbr_metas = {
     "claude__cmd-br-no-proj": {
         "id": "cmd-br-no-proj", "harness": "claude", "project": "", "workspaces": [],
         "branch": "", "branches": ["feat/shared-name"], "pr_refs": [], "commits": [],
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "multi_file_impl",
+        "tool_calls": 6, "tools": {"Read": 6}, "errors": {}, "error_categories": {},
+        "non_path_errors": 0, "check_failures_total": 0,
+    },
+    "claude__native-br-no-proj": {
+        "id": "native-br-no-proj", "harness": "claude", "project": "", "workspaces": [],
+        "branch": "feat/shared-name", "branches": [], "pr_refs": [], "commits": [],
         "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "multi_file_impl",
         "tool_calls": 6, "tools": {"Read": 6}, "errors": {}, "error_categories": {},
         "non_path_errors": 0, "check_failures_total": 0,
@@ -311,7 +318,7 @@ assert rev_cmdbr["joined_prs"] == 1 and rev_cmdbr["unjoined_prs"] == 0, rev_cmdb
 assert set(rev_cmdbr["per_session"].keys()) == {"claude__cmd-br-demo-proj"}, rev_cmdbr["per_session"]
 cmdbr_samples = sample_clean_cheap_sessions(cmdbr_metas, review_escapes=rev_cmdbr, limit=10)
 cmdbr_sample_ids = {s["session_id"] for s in cmdbr_samples}
-assert cmdbr_sample_ids == {"cmd-br-no-proj", "cmd-br-other-proj"}, cmdbr_sample_ids
+assert cmdbr_sample_ids == {"cmd-br-no-proj", "native-br-no-proj", "cmd-br-other-proj"}, cmdbr_sample_ids
 
 # 1c. Joined PR escapes propagate into scorecard -> trigger ESCALATE and block DOWNGRADE
 sc_metas = {}
@@ -632,9 +639,11 @@ for i in range(3):
     write_sess(f"clean-ed-{i}", "codex", "gpt-5-mini", "fast", "small_edit_or_format", tcalls=4, goal=f"Edit {i}")
     write_sess(f"clean-ro-{i}", "claude", "claude-opus-4-6", "frontier", "lookup_read_only", tcalls=5, goal=f"Read {i}")
 write_sess("clean-plan-0", "muse", "muse-spark-1.3", "standard", "planning_or_review", tcalls=5, goal="Plan")
-# Project-less session with same command-derived branch as acme/demo PR #902 MUST stay eligible (fail-closed join)
+# Project-less sessions with same command-derived or native branch as acme/demo PR #902 MUST stay eligible (fail-closed join)
 write_sess("clean-projless-cmdbr", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6,
            br="", cmd_branches=["feat/shared-name"], project="", workspaces=[], goal="Unrelated projectless")
+write_sess("clean-projless-natbr", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6,
+           br="feat/shared-name", cmd_branches=[], project="", workspaces=[], goal="Unrelated native branch projectless")
 
 # Sessions that MUST be excluded from sample-routing:
 write_sess("dirty-cf", "claude", "claude-haiku-4-5", "fast", "multi_file_impl", tcalls=6, cf=1, goal="Check failed")
@@ -686,6 +695,13 @@ with open(os.path.join(work, "evals-b.json"), "w", encoding="utf-8") as fh:
 
 with open(os.path.join(work, "evals-corrupt.json"), "w", encoding="utf-8") as fh:
     fh.write("{malformed json [[\n")
+with open(os.path.join(work, "evals-empty-obj.json"), "w", encoding="utf-8") as fh:
+    fh.write("{}\n")
+with open(os.path.join(work, "evals-no-verdict.json"), "w", encoding="utf-8") as fh:
+    json.dump({"session_id": "clean-mf-0", "harness": "claude", "notes": "missing verdict"}, fh)
+with open(os.path.join(work, "evals-all-corrupt.jsonl"), "w", encoding="utf-8") as fh:
+    fh.write("{not valid json\n{also broken\n")
+os.makedirs(os.path.join(work, "evals-empty-dir"), exist_ok=True)
 PYEOF
 
 SAMPLE_OUT="${WORK}/sample.json"
@@ -731,6 +747,25 @@ else
 	no "aggregate fails fast on malformed --routing-evals .json file (stderr: ${CORRUPT_ERR})"
 fi
 
+# Zero-record explicit --routing-evals inputs must fail fast (non-zero exit + clear stderr)
+for zero_case in \
+	"empty-json-object:${WORK}/evals-empty-obj.json" \
+	"dict-lacking-verdict:${WORK}/evals-no-verdict.json" \
+	"all-corrupt-jsonl:${WORK}/evals-all-corrupt.jsonl" \
+	"empty-directory:${WORK}/evals-empty-dir"; do
+	zlabel="${zero_case%%:*}"
+	zpath="${zero_case#*:}"
+	ZERO_ERR=""
+	if ZERO_ERR="$(bash "${DEBRIEF}" aggregate --days 30 --cache-dir "${CACHE}" --log "${EMPTY_LOG}" \
+		--routing-evals "${zpath}" --out "${WORK}/agg-zero-${zlabel}.json" 2>&1 >/dev/null)"; then
+		no "aggregate fails fast on zero-record --routing-evals (${zlabel})"
+	elif printf '%s' "${ZERO_ERR}" | grep -q "no valid routing eval records loaded from --routing-evals"; then
+		ok "aggregate fails fast on zero-record --routing-evals (${zlabel})"
+	else
+		no "aggregate fails fast on zero-record --routing-evals (${zlabel}; stderr: ${ZERO_ERR})"
+	fi
+done
+
 SUM_OUT="$(bash "${DEBRIEF}" render --aggregate "${AGG_OUT}" --synthesis "${SYN}" --out "${HTML_OUT}" --no-snapshot)"
 
 if python3 -B - "${LIB}" "${SAMPLE_OUT}" "${SAMPLE_ALL}" "${AGG_OUT}" "${HTML_OUT}" "${SUM_OUT}" <<'PYEOF'
@@ -755,11 +790,11 @@ for s in sample3["samples"]:
     assert s["shadow_template"]["cheap_model"] == s["model"] and s["goal"], s
 
 # All-eligible sample excludes dirty-cf, dirty-err, dirty-esc, dirty-demo-cmdbr, tiny-tools, conv-only, and frontier sessions,
-# while retaining clean-projless-cmdbr (project-less command-derived branch must fail closed and not join acme/demo PR #902)
+# while retaining clean-projless-cmdbr and clean-projless-natbr (project-less branch joins must fail closed and not join acme/demo PR #902)
 all_ids = {s["session_id"] for s in sample_all["samples"]}
 assert all_ids == {
     "clean-mf-0", "clean-mf-1", "clean-mf-2", "clean-ed-0", "clean-ed-1", "clean-ed-2",
-    "clean-plan-0", "clean-projless-cmdbr",
+    "clean-plan-0", "clean-projless-cmdbr", "clean-projless-natbr",
 }, all_ids
 
 # Shadow audit metrics + ESCALATE trigger + DOWNGRADE block
