@@ -241,8 +241,11 @@ assert not any("no load signal exists" in x for x in agg["not_tracked"]), agg["n
 sc = agg["skill_costs"]
 attr_in = sum(r["attributed_tokens_in"] for r in sc["per_skill"])
 attr_out = sum(r["attributed_tokens_out"] for r in sc["per_skill"])
-assert abs((attr_in + sc["unattributed"]["tokens_in"]) - sc["totals"]["tokens_in"]) < 0.05, sc
-assert abs((attr_out + sc["unattributed"]["tokens_out"]) - sc["totals"]["tokens_out"]) < 0.05, sc
+pre_in = (sc.get("pre_load") or {}).get("tokens_in", 0.0)
+pre_out = (sc.get("pre_load") or {}).get("tokens_out", 0.0)
+assert abs((attr_in + pre_in + sc["unattributed"]["tokens_in"]) - sc["totals"]["tokens_in"]) < 0.05, sc
+assert abs((attr_out + pre_out + sc["unattributed"]["tokens_out"]) - sc["totals"]["tokens_out"]) < 0.05, sc
+assert pre_in == 2000.0 and sc["unattributed"]["sessions"] == 1 and sc["unattributed"]["tokens_in"] == 1000.0, sc
 by_sk = {r["skill"]: r for r in sc["per_skill"]}
 assert by_sk["postgres-rigor"]["attributed_tokens_in"] == 3000.0, by_sk
 assert by_sk["code-review"]["attributed_tokens_in"] >= 5000.0, by_sk

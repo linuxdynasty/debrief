@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_int, safe_key  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
-from debrief_radar import compute_radar_profile  # noqa: E402
+from debrief_radar import compare_radar_profiles, compute_radar_profile  # noqa: E402
 from debrief_routing_scorecard import compute_routing_scorecard  # noqa: E402
 
 
@@ -727,33 +727,21 @@ def build_demo_aggregate():
                     "metric": {}, "evidence": ["no target change detected"], "carry_over_count": 2,
                 },
             ],
-            "radar_diff": {
-                "axes": {
-                    "quality": {"prev": 0.54, "curr": 0.58, "delta": 0.04, "direction": "improved"},
-                    "trigger": {"prev": 0.64, "curr": 0.64, "delta": 0.0, "direction": "flat"},
-                    "reliability": {"prev": 0.55, "curr": 0.62, "delta": 0.07, "direction": "improved"},
-                    "alignment": {"prev": 0.76, "curr": 0.82, "delta": 0.06, "direction": "improved"},
-                    "efficiency": {"prev": 0.71, "curr": 0.71, "delta": 0.0, "direction": "flat"},
-                    "cache": {"prev": 0.69, "curr": 0.73, "delta": 0.04, "direction": "improved"},
-                },
-                "area_prev": 0.41, "area_curr": 0.44, "area_delta_pct": 7.3,
-                "improved_axes": ["Quality", "Reliability", "Alignment", "Cache"],
-                "regressed_axes": [],
-            },
+            "radar_diff": {},
         },
         "changepoints": {
             "skills": {
                 "split-the-work": {
                     "edited_at": "2026-02-11T09:00:00+00:00", "edited_sha": "d4e5f6a", "source": "git",
                     "verdict": "improved",
-                    "pre": {"loads": 4, "errors_per_session": 1.25, "redirects_per_session": 0.5},
+                    "pre": {"loads": 8, "errors_per_session": 1.25, "redirects_per_session": 0.5},
                     "post": {"loads": 6, "errors_per_session": 0.5, "redirects_per_session": 0.17},
                 },
                 "trace-the-regression": {
                     "edited_at": "2026-02-13T09:00:00+00:00", "edited_sha": "3c2b1a0", "source": "git",
                     "verdict": "regressed",
-                    "pre": {"loads": 3, "errors_per_session": 1.0, "redirects_per_session": 0.33},
-                    "post": {"loads": 4, "errors_per_session": 2.0, "redirects_per_session": 0.75},
+                    "pre": {"loads": 6, "errors_per_session": 1.0, "redirects_per_session": 0.33},
+                    "post": {"loads": 5, "errors_per_session": 2.0, "redirects_per_session": 0.8},
                 },
             },
             "hooks": {
@@ -762,7 +750,10 @@ def build_demo_aggregate():
                 "pre": {"sessions": 18, "hook_problems_per_session": 0.44},
                 "post": {"sessions": 22, "hook_problems_per_session": 0.14},
             },
-            "summary": {"improved": 1, "regressed": 1, "unchanged": 0, "awaiting_data": 0, "skills_edited_in_window": 2},
+            "summary": {
+                "improved": 1, "regressed": 1, "unchanged": 0,
+                "awaiting_data": 0, "insufficient_baseline": 0, "skills_edited_in_window": 2,
+            },
         },
         "facet_summaries": [],
         "sessions_detail": [],
@@ -821,6 +812,21 @@ def build_demo_aggregate():
     agg["model_routing"] = _build_demo_model_routing()
     agg["coaching_playbook"] = build_coaching_playbook(agg, agg["session_health"])
     agg["radar_profile"] = compute_radar_profile(agg)
+    prev_radar = {
+        "axes": {
+            "quality": {"score": 0.70, "raw": "70.0% goal completion (46 reviewed)", "source": "facets"},
+            "trigger": {"score": 0.79, "raw": "79.0% unnudged (78 loads across 18 skills)", "source": "hook_forced"},
+            "reliability": {"score": 0.42, "raw": "2.76 errors/session (160 / 58)", "source": "transcripts"},
+            "alignment": {"score": 0.76, "raw": "0.31 redirects/session (18 / 58)", "source": "interjections"},
+            "efficiency": {"score": 0.9995, "raw": "0.00M overhead/load (96 loads across 18 skills)", "source": "skill_costs"},
+            "cache": {"score": 0.694, "raw": "69.4% cache hit", "source": "cache_by_harness"},
+        },
+        "eval_axes": {
+            "eval_win_rate": {"score": 0.54, "raw": "54.0% eval win rate (17 skills)", "source": "eval_win_rate"},
+            "trigger_f1": {"score": 0.74, "raw": "F1 0.740 (9 skill-deciders)", "source": "trigger_evals"},
+        },
+    }
+    agg["diff_from_prev"]["radar_diff"] = compare_radar_profiles(prev_radar, agg["radar_profile"])
     agg["pareto"] = compute_pareto_analysis(agg["skill_table"], agg["eval_trends"])
     return agg
 

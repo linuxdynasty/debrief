@@ -153,7 +153,7 @@ skill_table = [
     {"skill": "code-review", "mined_loads": 400, "hook_loads": 0, "forced_pct": None, "estimated_context_tax_tokens": 10_000_000, "error_rate_per_session": 2.1, "papercut_open": 0, "redirect_interjections": 49, "eval_win_rate": 0.5, "eval_noise_band": 1.0, "eval_pass_rate": 1.0},
 ]
 repos = [
-    {"repo": "payments-svc", "main_sessions": 20, "total_sessions": 25, "prompts": 60, "tool_calls": 400, "errors": 35, "tokens_total": 5_000_000, "unattributed_sessions": 15, "interjections": 12, "interjection_reasons": {"redirect_goal": 4, "debugging": 5}, "top_interjection_reason": "debugging", "top_skills": []},
+    {"repo": "payments-svc", "main_sessions": 20, "total_sessions": 25, "prompts": 60, "tool_calls": 400, "errors": 35, "tokens_total": 5_000_000, "unattributed_sessions": 15, "unattributed_errors": 35, "unattributed_redirects": 4, "unattributed_debugging": 5, "interjections": 12, "interjection_reasons": {"redirect_goal": 4, "debugging": 5}, "top_interjection_reason": "debugging", "top_skills": []},
 ]
 skill_sizes = {"noisy-skill": 12000, "bad-eval-skill": 4000, "code-review": 9000, "dormant-skill": 6000}
 recs = build_skill_recommendations(skill_table, repos, skill_sizes, {"redirect_goal": 12}, days_active=14)
@@ -259,12 +259,14 @@ mr = by_sk["my-review"]
 assert mr["attributed_tokens_in"] == 2000.0 and mr["attributed_tokens_out"] == 200.0, mr
 assert mr["attributed_errors"] == 0.0, f"pre-load error leaked onto late-loaded skill: {mr}"
 assert mr["estimated_context_tax_tokens"] > 0, mr
-assert sc["unattributed"]["tokens_in"] == 5000.0 and sc["unattributed"]["errors"] == 1.0, sc["unattributed"]
-assert abs(mr["attributed_tokens_in"] + sc["unattributed"]["tokens_in"] - sc["totals"]["tokens_in"]) < 0.01
+assert sc["pre_load"]["tokens_in"] == 5000.0 and sc["pre_load"]["errors"] == 1.0, sc["pre_load"]
+assert sc["pre_load_tokens_in"] == 5000.0 and sc["pre_load_errors"] == 1.0, sc
+assert sc["unattributed"]["tokens_in"] == 0.0 and sc["unattributed"]["errors"] == 0.0, sc["unattributed"]
+assert abs(mr["attributed_tokens_in"] + sc["pre_load"]["tokens_in"] + sc["unattributed"]["tokens_in"] - sc["totals"]["tokens_in"]) < 0.01
 PYEOF
 
 # 8. New-schema all-zero post_load_attribution must not fall back to equal-split (legacy-only).
-python3 -B - "${KIT_DIR}/scripts/lib" <<'PYEOF' && ok "all-zero v4 post_load_attribution leaves pre-load work unattributed; legacy metas keep equal-split" || no "all-zero v4 post_load_attribution leaves pre-load work unattributed; legacy metas keep equal-split"
+python3 -B - "${KIT_DIR}/scripts/lib" <<'PYEOF' && ok "all-zero v4 post_load_attribution tracks pre-load separately from unattributed; legacy metas keep equal-split" || no "all-zero v4 post_load_attribution tracks pre-load separately from unattributed; legacy metas keep equal-split"
 import sys
 sys.path.insert(0, sys.argv[1])
 from debrief_skill_costs import attribute_skill_costs
@@ -274,13 +276,14 @@ legacy = {"id": "v3", "harness": "claude", "tokens_in": 5000, "tokens_out": 0, "
 c4 = attribute_skill_costs([v4])
 r4 = {r["skill"]: r for r in c4["per_skill"]}["late-skill"]
 assert r4["attributed_tokens_in"] == 0.0 and r4["attributed_errors"] == 0.0, r4
-assert c4["unattributed"]["tokens_in"] == 5000.0 and c4["unattributed"]["errors"] == 1.0, c4["unattributed"]
+assert c4["pre_load"]["tokens_in"] == 5000.0 and c4["pre_load"]["errors"] == 1.0, c4["pre_load"]
+assert c4["unattributed"]["sessions"] == 0 and c4["unattributed"]["tokens_in"] == 0.0 and c4["unattributed"]["errors"] == 0.0, c4["unattributed"]
 c3 = attribute_skill_costs([legacy])
 r3 = {r["skill"]: r for r in c3["per_skill"]}["late-skill"]
 assert r3["attributed_tokens_in"] == 5000.0 and r3["attributed_errors"] == 1.0, r3
 PYEOF
 
-# 9. Muse subagent-fallback sessions (no model_completed) attribute post-load tokens/errors and leave pre-load unattributed.
+# 9. Muse subagent-fallback sessions (no model_completed) attribute post-load tokens/errors and track pre-load separately.
 mkdir -p "${work}/muse-fb"
 cat >"${work}/muse-fb/session.jsonl" <<'EOF'
 {"recorded_at":"2026-11-25T12:59:59Z","stream":{"id":"muse-fb"},"payload_type":"subagent.control.runtime_observed","payload":{"subagent_id":"pre","usage":{"input_tokens":300,"output_tokens":30}}}
@@ -301,7 +304,7 @@ assert pla["late-skill"]["errors"] == 1.0 and pla["late-skill"]["tokens_in"] == 
 c = attribute_skill_costs([meta])
 r = {x["skill"]: x for x in c["per_skill"]}["late-skill"]
 assert r["attributed_errors"] == 1.0 and r["attributed_tokens_in"] == 700.0, r
-assert c["unattributed"]["tokens_in"] == 300.0, c["unattributed"]
+assert c["pre_load"]["tokens_in"] == 300.0 and c["unattributed"]["tokens_in"] == 0.0, c
 PYEOF
 
 printf '\ndebrief-insights: %d passed, %d failed\n' "${passed}" "${failed}"
