@@ -302,9 +302,9 @@ class ModelTurnTracker:
         entry = self._pending_checks.pop(uid, None)
         if not entry:
             return
-        kinds, _, tier = entry
-        for k in kinds:
-            self._fail_streak.pop((tier, k), None)
+        kinds, _, _ = entry
+        for skey in [sk for sk in self._fail_streak if sk[1] in kinds]:
+            self._fail_streak.pop(skey, None)
         if not any(v > 0 for v in self._fail_streak.values()):
             self._has_unrecovered_check_failure = False
 

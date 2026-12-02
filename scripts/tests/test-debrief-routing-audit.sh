@@ -71,6 +71,7 @@ refs = extract_git_pr_refs(
         "git push origin HEAD",
         "git push origin main",
         "git push --delete origin feat/deleted-branch",
+        "git push -fd origin feat/short-deleted",
         "git push origin :feat/colon-deleted",
         "gh pr list --limit 20",
         "gh issue view 404",
@@ -95,6 +96,29 @@ assert pr_pairs == {
     ("acme/demo", 55), ("acme/demo", 66), ("acme/demo", 123),
 }, refs["pr_refs"]
 assert not any(r["number"] in (20, 404, 999) for r in refs["pr_refs"]), refs["pr_refs"]
+
+# 1a-ii. Regression tests: subcommand-aware gh short flags + -R host-prefix/unparseable handling + foreign --head
+for cmd, expected_prs in [
+    ("gh pr merge -m 42", [{"repo": "", "number": 42}]),
+    ("gh pr merge -r 42", [{"repo": "", "number": 42}]),
+    ("gh pr review -a 88", [{"repo": "", "number": 88}]),
+    ("gh pr review -r 88", [{"repo": "", "number": 88}]),
+    ("gh pr checks -R github.com/acme/other 55", [{"repo": "acme/other", "number": 55}]),
+    ('gh pr view -R "$OTHER_REPO" 77', []),
+    ("gh pr view -R ghe.internal/acme/other 77", []),
+    ("gh pr merge 42 -R ghe.internal/acme/other", []),
+]:
+    got = extract_git_pr_refs(commands=[cmd])
+    assert got["pr_refs"] == expected_prs, (cmd, got)
+
+for cmd in [
+    'gh pr create -R "$OTHER_REPO" --head feat/bad-repo-head --title x --body y',
+    "gh pr create --head feat/foreign-repo-head -R acme/other --title x --body y",
+    "gh pr create --head feat/ghe-head -R ghe.internal/acme/other --title x --body y",
+    "git push -df origin feat/also-deleted",
+]:
+    got = extract_git_pr_refs(commands=[cmd])
+    assert got["branches"] == [], (cmd, got)
 
 # 1b. End-to-end extractors (agy, claude, muse with empty top-level branch) -> review_escape_stats join
 # Agy session (empty branch) creates worktree + pushes branch + merges PR #201 (multi-signal: must NOT double count!)
@@ -204,6 +228,49 @@ assert agy_ps["prs"] == 1 and agy_ps["real_escape_prs"] == 1 and agy_ps["real_p1
 assert rev["by_harness"]["agy"]["prs"] == 1, rev["by_harness"]
 assert "codex" not in rev["by_harness"] and "codex__wrong-repo-sess" not in rev["per_session"], rev
 
+# 1b-ii. Regression tests: bare PR join requires project/workspace, and root repo_hint propagates to pre-normalized PRs
+rev_hint_file = os.path.join(work, "reviews-root-hint.json")
+with open(rev_hint_file, "w", encoding="utf-8") as fh:
+    json.dump({
+        "repo": "acme/demo",
+        "prs": [{
+            "number": 12, "state": "OPEN", "branch": "feat/no-pr-repo-key", "commits": [],
+            "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:05:00Z",
+            "reviews": [{"reviewer_source": "human", "state": "CHANGES_REQUESTED", "counts": {"P1": 1}}],
+            "threads": [{"severity": "P1", "category": "bug", "is_timing_noise": False, "is_repeat": False, "is_advisory": False, "reply_count": 0, "is_resolved": False}],
+        }],
+    }, fh)
+hint_metas = {
+    # (a) Project-less session with bare #12 MUST NOT join acme/demo#12
+    "claude__no-project": {
+        "id": "no-project", "harness": "claude", "project": "", "workspaces": [],
+        "branch": "", "branches": [], "pr_refs": [{"repo": "", "number": 12}], "commits": [],
+    },
+    # (b) Foreign repo explicit ref other/repo#12 MUST NOT join acme/demo#12
+    "codex__other-explicit": {
+        "id": "other-explicit", "harness": "codex", "project": "/work/other", "workspaces": ["/work/other"],
+        "branch": "", "branches": [], "pr_refs": [{"repo": "other/repo", "number": 12}], "commits": [],
+    },
+    # (b) Foreign repo bare #12 MUST NOT join acme/demo#12
+    "muse__other-bare": {
+        "id": "other-bare", "harness": "muse", "project": "/work/other", "workspaces": ["/work/other"],
+        "branch": "", "branches": [], "pr_refs": [{"repo": "", "number": 12}], "commits": [],
+    },
+    # (b) Repo-qualified acme/demo#12 MUST join via propagated root repo_hint
+    "agy__demo-explicit": {
+        "id": "demo-explicit", "harness": "agy", "project": "", "workspaces": [],
+        "branch": "", "branches": [], "pr_refs": [{"repo": "acme/demo", "number": 12}], "commits": [],
+    },
+    # (b) Matching-project bare #12 MUST join via propagated root repo_hint
+    "pi__demo-bare": {
+        "id": "demo-bare", "harness": "pi", "project": "/work/demo", "workspaces": ["/work/demo"],
+        "branch": "", "branches": [], "pr_refs": [{"repo": "", "number": 12}], "commits": [],
+    },
+}
+rev_hint = review_escape_stats([rev_hint_file], metas=hint_metas)
+assert rev_hint["joined_prs"] == 1 and rev_hint["unjoined_prs"] == 0, rev_hint
+assert set(rev_hint["per_session"].keys()) == {"agy__demo-explicit", "pi__demo-bare"}, rev_hint["per_session"]
+
 # 1c. Joined PR escapes propagate into scorecard -> trigger ESCALATE and block DOWNGRADE
 sc_metas = {}
 for i in range(3):
@@ -309,6 +376,18 @@ assert mt["check_runs"] == {"test": 4}, mt
 assert mt["check_failures"] == {"test": 3} and mt["check_failures_total"] == 3, mt
 assert mt["check_retry_loops"] == 1, mt
 assert mt["check_escalations"] == 1, mt
+
+# 2b-ii. Cross-tier check failure streak reset: downward switch then passing check clears unrecovered failure
+tr_dn = ModelTurnTracker()
+tr_dn.record_turn("claude-opus-4-6", inp=200, out=40)
+tr_dn.record_command("pytest tests/", tool_use_id="d1")
+tr_dn.note_command_error("d1")
+tr_dn.record_turn("claude-haiku-4-5", inp=100, out=20)   # downward tier switch
+tr_dn.record_command("pytest tests/", tool_use_id="d2")
+tr_dn.note_command_ok("d2")                              # pass on fast clears frontier's test streak!
+tr_dn.record_turn("claude-opus-4-6", inp=200, out=40)    # subsequent upward switch must NOT count as check escalation
+mt_dn = tr_dn.to_meta()
+assert mt_dn["check_escalations"] == 0, mt_dn
 
 # 2c. All 7 extractors populate check_runs/check_failures/check_retry_loops/non_path_errors
 # Claude: 2 consecutive failing pytest runs + 1 File Not Found read error
@@ -537,6 +616,7 @@ with open(os.path.join(work, "evals-a.jsonl"), "w", encoding="utf-8") as fh:
         {"session_id": "bad-verdict", "harness": "claude", "task_shape": "multi_file_impl", "cheap_model": "claude-haiku-4-5", "verdict": "invalid_xyz"},
     ]:
         fh.write(json.dumps(rec) + "\n")
+    fh.write("{corrupt jsonl line not closed\n")
 
 with open(os.path.join(work, "evals-b.json"), "w", encoding="utf-8") as fh:
     json.dump({
@@ -546,6 +626,9 @@ with open(os.path.join(work, "evals-b.json"), "w", encoding="utf-8") as fh:
             {"session_id": "ro-s3", "harness": "claude", "task_shape": "lookup_read_only", "cheap_model": "claude-haiku-4-5", "strong_model": "claude-opus-4-6", "verdict": "better_cheap"},
         ]
     }, fh)
+
+with open(os.path.join(work, "evals-corrupt.json"), "w", encoding="utf-8") as fh:
+    fh.write("{malformed json [[\n")
 PYEOF
 
 SAMPLE_OUT="${WORK}/sample.json"
@@ -567,6 +650,7 @@ printf '{"at_a_glance":{"working":"ok"},"narrative_paragraphs":["ok"]}\n' >"${SY
 
 bash "${DEBRIEF}" aggregate --days 30 --cache-dir "${CACHE}" --log "${EMPTY_LOG}" \
 	--routing-evals "${WORK}/evals-a.jsonl" --routing-evals "${WORK}/evals-b.json" \
+	--routing-evals "${WORK}/evals-corrupt.json" \
 	--out "${AGG_OUT}" >/dev/null
 SUM_OUT="$(bash "${DEBRIEF}" render --aggregate "${AGG_OUT}" --synthesis "${SYN}" --out "${HTML_OUT}" --no-snapshot)"
 

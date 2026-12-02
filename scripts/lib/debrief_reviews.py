@@ -23,7 +23,7 @@ CATEGORY_HINTS = {
 }
 
 
-def _session_matches_repo(meta, repo_slug):
+def _session_matches_repo(meta, repo_slug, require_project=False):
     """Return True when session project/workspaces match the PR's repository name."""
     if not repo_slug:
         return True
@@ -41,6 +41,8 @@ def _session_matches_repo(meta, repo_slug):
         # Match exact repo name or worktree prefix (e.g. demo, demo-wt-123, demo-123)
         if base == repo_name or base.startswith(repo_name + "-") or base.startswith(repo_name + "_"):
             return True
+    if require_project and not seen_any:
+        return False
     return not seen_any
 
 
@@ -75,7 +77,7 @@ def _match_pr_sessions(
                 matched[(m["harness"], m["id"])] = m
         if metas_by_pr_num:
             for m in metas_by_pr_num.get(pr_num, []):
-                if _session_matches_repo(m, repo_slug):
+                if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
                     matched[(m["harness"], m["id"])] = m
     return list(matched.values())
 
@@ -99,6 +101,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 continue
             if "reviewThreads" in pr or "headRefName" in pr:
                 pr = normalize_pr_node(pr, repo_slug=pr.get("repo") or repo_hint)
+            if repo_hint and not pr.get("repo"):
+                pr = {**pr, "repo": repo_hint}
             upd = parse_iso_epoch(pr.get("updated_at") or pr.get("created_at"))
             if since_epoch and upd and upd < since_epoch:
                 continue

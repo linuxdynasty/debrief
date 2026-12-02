@@ -28,15 +28,31 @@ _TEST_SCRIPT_RE = re.compile(
 
 _GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"})
 _GIT_PUSH_VAL_FLAGS = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+_GIT_SHORT_DELETE_RE = re.compile(r"^-[a-zA-Z]*d[a-zA-Z]*$")
 _GH_PR_TARGET_SUBCMDS = frozenset({"merge", "edit", "checks", "view", "review", "comment", "ready"})
-_GH_PR_VAL_FLAGS = frozenset({
-    "-R", "--repo", "-t", "--title", "-b", "--body", "-F", "--body-file",
-    "-B", "--base", "-H", "--head", "-l", "--add-label", "--remove-label",
-    "-a", "--add-assignee", "--remove-assignee", "-r", "--add-reviewer",
-    "--remove-reviewer", "-m", "--milestone", "-p", "--add-project",
-    "--remove-project", "--subject", "--match-head-commit", "--author-email",
-    "--json", "-q", "--jq", "--template", "-i", "--interval",
-})
+_GH_PR_VAL_FLAGS_BY_SUB = {
+    "create": frozenset({
+        "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base", "-H", "--head",
+        "-l", "--label", "--add-label", "-a", "--assignee", "--add-assignee",
+        "-r", "--reviewer", "--add-reviewer", "-m", "--milestone",
+        "-p", "--project", "--add-project", "-T", "--template", "--recover",
+    }),
+    "edit": frozenset({
+        "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base",
+        "-l", "--add-label", "--remove-label", "-a", "--add-assignee", "--remove-assignee",
+        "-r", "--add-reviewer", "--remove-reviewer", "-m", "--milestone",
+        "-p", "--add-project", "--remove-project",
+    }),
+    "merge": frozenset({
+        "-t", "--subject", "-b", "--body", "-F", "--body-file",
+        "--match-head-commit", "--author-email",
+    }),
+    "review": frozenset({"-b", "--body", "-F", "--body-file"}),
+    "comment": frozenset({"-b", "--body", "-F", "--body-file"}),
+    "checks": frozenset({"-i", "--interval", "--json", "-q", "--jq", "-t", "--template"}),
+    "view": frozenset({"--json", "-q", "--jq", "-t", "--template"}),
+    "ready": frozenset(),
+}
 _INSPECT_CMDS = frozenset({
     "echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "cat", "head",
     "tail", "less", "more", "which", "whereis", "type", "man", "true", "false",
@@ -85,7 +101,7 @@ def _clean_branch(raw):
 
 
 def _clean_repo_slug(raw):
-    s = re.sub(r"^https?://github\.com/", "", _unquote(raw).strip(), flags=re.IGNORECASE)
+    s = re.sub(r"^(?:https?://)?github\.com/", "", _unquote(raw).strip(), flags=re.IGNORECASE)
     s = re.sub(r"\.git$", "", s, flags=re.IGNORECASE).strip("/")
     return s if _REPO_SLUG_RE.match(s) else ""
 
@@ -132,8 +148,8 @@ def _parse_git_segment(words, branches):
                 j += 2
             else:
                 j += 1
-    elif sub == "push" and not any(a in ("-d", "--delete") for a in args):
-        pos, j, after_dd = [], 0, False
+    elif sub == "push":
+        pos, j, after_dd, is_delete = [], 0, False, False
         while j < len(args):
             tok = args[j]
             if not after_dd:
@@ -141,10 +157,14 @@ def _parse_git_segment(words, branches):
                     after_dd = True; j += 1; continue
                 if tok in _GIT_PUSH_VAL_FLAGS:
                     j += 2; continue
+                if tok == "--delete" or _GIT_SHORT_DELETE_RE.match(tok):
+                    is_delete = True; j += 1; continue
                 if tok.startswith("-"):
                     j += 1; continue
             pos.append(tok)
             j += 1
+        if is_delete:
+            return
         for spec in pos[1:]:
             ref = spec.lstrip("+")
             if not ref or ref.startswith(":"):
@@ -162,33 +182,57 @@ def _parse_gh_segment(words, branches, pr_refs):
     if sub == "list" or (sub != "create" and sub not in _GH_PR_TARGET_SUBCMDS):
         return
 
+    val_flags = _GH_PR_VAL_FLAGS_BY_SUB.get(sub, frozenset())
     args = [_unquote(w) for w in words[3:]]
-    repo, positionals, j, after_dd = "", [], 0, False
+    repo, saw_repo_flag, head_branches, positionals, j, after_dd = "", False, [], [], 0, False
     while j < len(args):
         tok = args[j]
         if not after_dd:
             if tok == "--":
                 after_dd = True; j += 1; continue
-            if tok in ("-R", "--repo") and j + 1 < len(args):
-                repo = _clean_repo_slug(args[j + 1]) or repo; j += 2; continue
+            if tok in ("-R", "--repo"):
+                saw_repo_flag = True
+                repo = _clean_repo_slug(args[j + 1]) if j + 1 < len(args) else ""
+                j += 2 if j + 1 < len(args) else 1
+                continue
             if tok.startswith("--repo="):
-                repo = _clean_repo_slug(tok.split("=", 1)[1]) or repo; j += 1; continue
+                saw_repo_flag = True
+                repo = _clean_repo_slug(tok.split("=", 1)[1])
+                j += 1; continue
             if tok.startswith("-R") and len(tok) > 2:
-                repo = _clean_repo_slug(tok[2:]) or repo; j += 1; continue
-            if sub == "create" and ((tok in ("-H", "--head") and j + 1 < len(args)) or tok.startswith("--head=")):
-                raw_h = tok.split("=", 1)[1] if "=" in tok else args[j + 1]
+                saw_repo_flag = True
+                repo = _clean_repo_slug(tok[2:])
+                j += 1; continue
+            if sub == "create" and (
+                (tok in ("-H", "--head") and j + 1 < len(args))
+                or tok.startswith("--head=")
+                or (tok.startswith("-H") and len(tok) > 2)
+            ):
+                if "=" in tok:
+                    raw_h = tok.split("=", 1)[1]; j += 1
+                elif tok.startswith("-H") and len(tok) > 2:
+                    raw_h = tok[2:]; j += 1
+                else:
+                    raw_h = args[j + 1]; j += 2
                 br = _clean_branch(raw_h.split(":", 1)[1] if ":" in raw_h else raw_h)
                 if br:
-                    branches.add(br)
-                j += 1 if "=" in tok else 2; continue
-            if tok in _GH_PR_VAL_FLAGS:
+                    head_branches.append(br)
+                continue
+            if tok in val_flags:
                 j += 2; continue
             if tok.startswith("-"):
                 j += 1; continue
         positionals.append(tok)
         j += 1
 
+    if sub == "create":
+        if not saw_repo_flag:
+            branches.update(head_branches)
+        return
+
     if sub in _GH_PR_TARGET_SUBCMDS and positionals:
+        if saw_repo_flag and not repo:
+            return
         target = positionals[0].lstrip("#")
         if re.fullmatch(r"[1-9][0-9]*", target):
             pr_refs.add((repo, int(target)))
