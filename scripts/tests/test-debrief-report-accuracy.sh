@@ -419,12 +419,24 @@ assert d_neg60s["freshness_note"] == "", d_neg60s["freshness_note"]
 assert d_neg60s["accountability"][0]["status"] == "not_done", d_neg60s
 assert "-0.0" not in json.dumps(d_neg60s), json.dumps(d_neg60s)
 
-# 23.96h rounding boundary: rounds to 24.0h -> short_interval=False (never prints "24.0h ago (<24h)").
-s_2396h = make_snap("snap-2396h", "2026-11-29T09:57:36+00:00", carry=1)
-d_2396h = diff_snapshots(s_prev, s_2396h)
-assert d_2396h["elapsed_hours"] == 24.0 and d_2396h["short_interval"] is False, d_2396h
-assert d_2396h["freshness_note"] == "", d_2396h["freshness_note"]
-assert d_2396h["accountability"][0]["status"] == "not_done", d_2396h["accountability"]
+# Sub-second clock jitter (-0.5s): clamped to 0.0 -> short_interval=True, status=too_recent, carry_over_count preserved.
+s_jitter = make_snap("snap-jitter", "2026-11-28T09:59:59.500000+00:00", carry=1)
+d_jitter = diff_snapshots(s_prev, s_jitter)
+assert d_jitter["elapsed_hours"] == 0.0 and d_jitter["short_interval"] is True, d_jitter
+assert d_jitter["accountability"][0]["status"] == "too_recent" and d_jitter["accountability"][0]["carry_over_count"] == 1, d_jitter
+
+# 23.96h rounding-boundary safety: raw_elapsed < 24.0 stays too_recent even though round(23.96, 1) == 24.0.
+s_2396 = make_snap("snap-2396", "2026-11-29T09:57:36+00:00", carry=1)
+d_2396 = diff_snapshots(s_prev, s_2396)
+assert d_2396["short_interval"] is True and d_2396["accountability"][0]["status"] == "too_recent", d_2396
+assert d_2396["accountability"][0]["carry_over_count"] == 1, d_2396
+assert "23.9h ago (<24h)" in d_2396["freshness_note"], d_2396["freshness_note"]
+
+# Exact 24.0h boundary transitions cleanly to not_done.
+s_2400 = make_snap("snap-2400", "2026-11-29T10:00:00+00:00", carry=1)
+d_2400 = diff_snapshots(s_prev, s_2400)
+assert d_2400["short_interval"] is False and d_2400["accountability"][0]["status"] == "not_done", d_2400
+assert d_2400["accountability"][0]["carry_over_count"] == 2, d_2400
 
 # Missing timestamps (legacy snapshots) -> elapsed_hours=None, short_interval=False, still marks not_done.
 s_no_ts_1 = {**s_prev, "recorded_at": None}

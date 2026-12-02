@@ -489,10 +489,13 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     prev_ep = ts_to_epoch(prev_snap.get("recorded_at"))
     curr_ep = ts_to_epoch(curr_snap.get("recorded_at"))
     raw_elapsed = (curr_ep - prev_ep) / 3600.0 if (prev_ep is not None and curr_ep is not None) else None
+    if raw_elapsed is not None and -1.0 / 3600.0 < raw_elapsed < 0.0:
+        raw_elapsed = 0.0
     elapsed_hours = (round(raw_elapsed, 1) + 0.0) if raw_elapsed is not None else None
-    short_interval = bool(raw_elapsed is not None and raw_elapsed >= 0.0 and elapsed_hours < _MIN_CARRYOVER_HOURS)
+    short_interval = bool(raw_elapsed is not None and 0.0 <= raw_elapsed < _MIN_CARRYOVER_HOURS)
+    disp_elapsed = min(elapsed_hours, _MIN_CARRYOVER_HOURS - 0.1) if short_interval else elapsed_hours
     freshness_note = (
-        f"Previous snapshot was recorded {elapsed_hours:.1f}h ago (<24h); unchanged recommendations "
+        f"Previous snapshot was recorded {disp_elapsed:.1f}h ago (<24h); unchanged recommendations "
         "are marked too recent rather than carried over as not done."
         if short_interval
         else ""
