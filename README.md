@@ -56,13 +56,14 @@ Raw block counts are misleading. A guard hook that blocks a bad edit once and th
 
 `debrief` separates every hook into plain-English verdicts:
 - **Guarding** — blocked actions and agents complied. Counted under *what's working*, never lumped into errors.
-- **Broken** — failed to run (missing script, crash, rejected output) with exact dates showing whether it's still failing.
-- **Slow** — timed out and stalled matching tool calls.
+- **Broken** — failed to run `>= 3` times with a `>= 5%` failure rate (or `>= 3` failures when total runs are unobservable: missing script, crash, rejected output), with exact dates showing whether it's still failing.
+- **Slow** — timed out `>= 3` times and stalled matching tool calls.
 - **Friction** — trapped agents in **retry loops** (the same guard blocking 3+ times in a row).
+- **Flaky / Resolved (`resolved_historical`)** — rare or `< 5%`-rate failures (`flaky`), and historical pre-fix failures or timeouts followed by `>= 5` clean runs (`resolved_historical`, shown with a `RESOLVED` badge + note and suppressed from active coaching cards).
 
-Better yet, for every busy guard `debrief` diagnoses **why it fired** — whether subagents started without the required skill, context got wiped after compaction, the main agent failed to trigger the skill, or a specific command tripped a broad matcher — and gives you the exact **upstream fix** so guards fire less because the root cause is solved, not because you weakened the guard.
+Better yet, for every busy guard `debrief` diagnoses **why it fired** — whether subagents started without the required skill, context got wiped after compaction, a skill was re-demanded without compaction, the main agent failed to trigger the skill, or a specific command tripped a broad matcher — and gives you the exact **upstream fix** so guards fire less because the root cause is solved, not because you weakened the guard.
 
-![Hook Health verdicts separating broken, friction, slow, and guarding hooks plus root-cause analysis explaining why guards fired](examples/screenshots/06-hook-health.jpeg)
+![Hook Health verdicts separating broken, friction, slow, flaky, resolved, and guarding hooks plus root-cause analysis explaining why guards fired](examples/screenshots/06-hook-health.jpeg)
 
 ---
 

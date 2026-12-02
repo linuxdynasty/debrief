@@ -32,10 +32,14 @@ def _failing_note(rows, still_fmt, stopped_fmt):
     return stopped_fmt.format(date=last) if last else ""
 
 
+def _is_resolved(row):
+    return bool(row.get("resolved_historical") or row.get("verdict") == "resolved_historical")
+
+
 def build_hook_summary(rows):
     """Plain-language read of hook health, worst first; empty when no hook activity."""
     out = []
-    broken = [r for r in rows if r["verdict"] == "broken"]
+    broken = [r for r in rows if r["verdict"] == "broken" and not _is_resolved(r)]
     if broken:
         note = _failing_note(
             broken, " {n} {verb} still failing at the end of the window: {names}.",
@@ -51,7 +55,7 @@ def build_hook_summary(rows):
             f"{len(looping)} hook{_s(len(looping))} caused {loops:,} retry loop{_s(loops)} "
             f"(the same guard blocking {RETRY_LOOP_MIN}+ times in a row): {_names(looping)}."
         )
-    slow = sorted((r for r in rows if r["timed_out"] >= SLOW_MIN), key=lambda r: -r["timed_out"])
+    slow = sorted((r for r in rows if r["timed_out"] >= SLOW_MIN and not _is_resolved(r)), key=lambda r: -r["timed_out"])
     if slow:
         out.append(
             f"{len(slow)} hook{_s(len(slow))} timed out {SLOW_MIN}+ times "
@@ -76,7 +80,7 @@ def _span(rows):
 def build_hook_coaching_cards(hooks):
     """Build coaching cards from the full (untruncated) list of per-hook rows."""
     cards = []
-    broken = [r for r in hooks if r.get("verdict") == "broken"]
+    broken = [r for r in hooks if r.get("verdict") == "broken" and not _is_resolved(r)]
     if broken:
         names = ", ".join(
             f"{r['hook']} ({r['failed']:,}, {REASON_LABELS.get(r.get('top_reason'), 'failed')})" for r in broken[:3]
@@ -94,7 +98,7 @@ def build_hook_coaching_cards(hooks):
             "evidence": f"Retry loops (the same guard blocking {RETRY_LOOP_MIN}+ times in a row): {sum(r['retry_loops'] for r in looping):,} in total — {names}.",
             "action": "Make the block message state the exact next step, pre-load what the guard demands (for a skill guard, the skill) in role and subagent briefs, or narrow the hook's matcher if it fires on work it should allow.",
         })
-    slow = sorted((r for r in hooks if r.get("timed_out", 0) >= SLOW_MIN), key=lambda r: -r["timed_out"])
+    slow = sorted((r for r in hooks if r.get("timed_out", 0) >= SLOW_MIN and not _is_resolved(r)), key=lambda r: -r["timed_out"])
     if slow:
         names = ", ".join(f"{r['hook']} ({r['timed_out']:,})" for r in slow[:3])
         cards.append({
@@ -139,6 +143,7 @@ _CAUSE_PHRASES = {
     "subagent_without_skill": "{p}% were subagents that had not loaded the demanded skill when the guard fired",
     "skill_not_triggered": "{p}% were the main agent, which had not loaded the demanded skill when the guard fired",
     "context_lost": "{p}% demanded a skill that had already been loaded earlier in the session",
+    "re_demanded": "{p}% re-demanded a skill that was already loaded without compaction",
     "skill_demanded": "{p}% demanded a skill, and this harness does not record whether it had been loaded",
     "subagent_cold_start": "{p}% were a subagent's first steps",
     "post_compaction": "{p}% came soon after a compaction",
@@ -227,6 +232,12 @@ def hook_explanations(hook_health, rows=None):
                     " to restore skills in the same harness as this guard, repairing them is the first thing to check."
                 )
             sug.append(note)
+        if shares.get("re_demanded", 0) >= CAUSE_MIN_SHARE:
+            sug.append(
+                f"The guard re-demanded {skills} even though no compaction occurred in the session."
+                " Check the guard's loaded-skill matcher and session state tracking (for example, alias"
+                " normalization, path matching, or per-session state persistence) rather than blaming compaction."
+            )
         if shares.get("skill_not_triggered", 0) >= CAUSE_MIN_SHARE:
             sug.append(
                 f"{skills} did not load on their own in the main agent. Tighten the skill descriptions so they trigger"
@@ -255,6 +266,7 @@ _VERDICT_STYLE = {
     "friction": ("FRICTION", "var(--adverse-ink)"),
     "slow": ("SLOW", "var(--direction)"),
     "flaky": ("FLAKY", "var(--direction)"),
+    "resolved_historical": ("RESOLVED", "var(--muted)"),
     "guarding": ("GUARDING", "var(--evidence-ink)"),
 }
 
@@ -269,16 +281,19 @@ def render_hook_health_card(agg):
     rows = []
     for r in hooks:
         lbl, fg = _VERDICT_STYLE.get(r.get("verdict"), (str(r.get("verdict") or "").upper(), "var(--ink)"))
+        res_note = str(r.get("resolved_note") or "").strip()
         notes = [n for n in (
             REASON_LABELS.get(r.get("top_reason"), ""),
             f"last {r['last_failed']}" if r.get("last_failed") else "",
             "still failing" if r.get("failing") else "",
+            res_note if r.get("failed") else "",
         ) if n]
         failed = f"{safe_int(r.get('failed'), 0):,}" + (f" ({e(', '.join(notes))})" if notes and r.get("failed") else "")
+        timed_out = f"{safe_int(r.get('timed_out'), 0):,}" + (f" ({e(res_note)})" if res_note and not r.get("failed") else "")
         rows.append(
             f"<tr><td><strong>{e(r.get('hook'))}</strong></td>"
             f'<td><span class="verdict" style="color:{fg}">{e(lbl)}</span></td>'
-            f"<td>{failed}</td><td class=\"num\">{safe_int(r.get('timed_out'), 0):,}</td>"
+            f"<td>{failed}</td><td class=\"num\">{timed_out}</td>"
             f'<td class="num">{safe_int(r.get("blocked"), 0):,}</td><td class="num">{safe_int(r.get("retry_loops"), 0):,}</td>'
             f'<td class="num">{safe_int(r.get("sessions"), 0):,}</td>'
             f'<td class="date">{e(r.get("last_seen") or "—")}{" (ongoing)" if r.get("ongoing") else ""}</td></tr>'

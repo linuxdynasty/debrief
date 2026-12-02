@@ -218,7 +218,7 @@ exec(sys.argv[3])
 import debrief_extract_pi as P
 meta, _ = P.extract_session(sys.argv[2], 1.0)
 c = meta["hook_health"]["causes"]["PreToolUse:edit hook"]
-assert c["kind"] == {"context_lost": 1, "never_loaded": 2}, c
+assert c["kind"] == {"re_demanded": 1, "never_loaded": 2}, c
 assert c["demands"] == {"golang-engineering": 1, "api-review": 1, "postgres-rigor": 1}, c
 assert c["demand_state"] == {"reload": 1, "never_loaded": 2}, c
 assert meta["hook_health"]["compactions"] == 0
