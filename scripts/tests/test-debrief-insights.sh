@@ -112,10 +112,18 @@ cat >"${XDG_DATA_HOME}/muse/sessions/muse-s1/session.jsonl" <<'EOF'
 {"ts":"2026-11-25T13:01:10Z","stream":{"id":"muse-s1"},"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_message_committed","text":"Ran tests"}}}
 EOF
 
+mkdir -p "${HOME}/.claude/projects/-Users-alice-personal-repos-other-repo"
+for d in $(seq -w 12 24); do
+	cat >"${HOME}/.claude/projects/-Users-alice-personal-repos-other-repo/day-${d}.jsonl" <<EOF
+{"type":"user","timestamp":"2026-11-${d}T09:00:00Z","message":{"role":"user","content":"Check status"}}
+{"type":"assistant","timestamp":"2026-11-${d}T09:00:05Z","message":{"role":"assistant","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"text","text":"ok"}]}}
+EOF
+done
+
 mkdir -p "${work}/skills/unused-sample"
 printf -- '---\nname: unused-sample\ndescription: unused sample skill\n---\n# unused\n' >"${work}/skills/unused-sample/SKILL.md"
-bash "${DEBRIEF}" prepare --since 2026-11-20 --max-new 0 >/dev/null &&
-	bash "${DEBRIEF}" aggregate --since 2026-11-20 --skills-dir "${work}/skills" --out "${work}/agg.json" >/dev/null &&
+bash "${DEBRIEF}" prepare --since 2026-11-10 --max-new 0 >/dev/null &&
+	bash "${DEBRIEF}" aggregate --since 2026-11-10 --skills-dir "${work}/skills" --out "${work}/agg.json" >/dev/null &&
 	python3 - "${work}/agg.json" <<'PYEOF' && ok "prepare + aggregate normalize repos, classify follow-ups across 3 harnesses, and build recommendations" || no "prepare + aggregate normalize repos, classify follow-ups across 3 harnesses, and build recommendations"
 import json, sys
 agg = json.load(open(sys.argv[1]))

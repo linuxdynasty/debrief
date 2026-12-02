@@ -156,6 +156,12 @@ def interjection_stats(top_metas):
 
 def cmd_aggregate(args):
     harnesses = parse_harnesses_strict(args.harness)
+    raw_harness = str(getattr(args, "harness", "") or "").strip()
+    harness_filter = (
+        raw_harness
+        if raw_harness and raw_harness.lower() != "all" and set(harnesses) != set(VALID_HARNESSES)
+        else None
+    )
     specs = parse_session_specs(getattr(args, "session", None), getattr(args, "sessions_file", "") or "")
     is_current = bool(getattr(args, "current", False))
     all_time = bool(getattr(args, "all_time", False))
@@ -377,6 +383,8 @@ def cmd_aggregate(args):
         skill_table, repositories, skill_sizes, ij_unattr, days_active,
         pareto=pareto, changepoints=None if ignore_cp else cp_impact,
         review_escapes=review_escapes,
+        active_skills=hooks_summary.get("active_skills"),
+        harness_filter=harness_filter,
     )
     sess_health = session_health_stats(metas.values(), skill_costs)
     scope_meta = build_scope_meta(

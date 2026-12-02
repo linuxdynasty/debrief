@@ -268,7 +268,9 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         add_rec("agents_rule", "add_rule", item.get("target") or "AGENTS.md", item.get("why") or item.get("snippet") or "")
 
     pareto = agg.get("pareto") or {}
-    pareto_hv = (pareto.get("summary") or {}).get("mean_version_hv")
+    pareto_sum = pareto.get("summary") or {}
+    pareto_hv = pareto_sum.get("mean_version_hv")
+    pareto_portfolio_hv = pareto_sum.get("mean_portfolio_hv")
     return {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "snapshot_id": sid,
@@ -278,6 +280,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "kpis": kpis,
         "radar": radar,
         "pareto_hv": pareto_hv,
+        "pareto_portfolio_hv": pareto_portfolio_hv,
         "skill_metrics": sm_map,
         "recommendations": recs,
     }
@@ -452,6 +455,8 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     radar_diff = compare_radar_profiles(prev_snap.get("radar"), curr_snap.get("radar"))
     hv_prev, hv_curr = prev_snap.get("pareto_hv"), curr_snap.get("pareto_hv")
     hv_delta = round(float(hv_curr) - float(hv_prev), 4) if (hv_prev is not None and hv_curr is not None) else None
+    phv_prev, phv_curr = prev_snap.get("pareto_portfolio_hv"), curr_snap.get("pareto_portfolio_hv")
+    phv_delta = round(float(phv_curr) - float(phv_prev), 4) if (phv_prev is not None and phv_curr is not None) else None
 
     acct = [
         _verify_recommendation(r, prev_snap, curr_snap, repo_paths=repo_paths, skills_dirs=skills_dirs)
@@ -469,6 +474,7 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         "kpi_deltas": kpi_deltas,
         "radar_diff": radar_diff,
         "pareto_hv": {"prev": hv_prev, "curr": hv_curr, "delta": hv_delta},
+        "pareto_portfolio_hv": {"prev": phv_prev, "curr": phv_curr, "delta": phv_delta},
         "accountability": acct,
         "accountability_counts": counts,
     }

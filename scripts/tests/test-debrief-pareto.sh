@@ -52,7 +52,7 @@ assert vf["hypervolume"] > 0.5
 assert len(res_reg["head_regressions"]) == 1
 assert res_reg["head_regressions"][0]["head_sha"] == "3333cccc"
 
-# 1c. Portfolio front separates review_diagnostic from execution & identifies strictly dominated skill
+# 1c. Controlled eval portfolio front stratifies by quality_source & identifies strictly dominated skill
 skill_table = [
     {"skill": "lean-star", "mined_loads": 10, "hook_loads": 10, "forced_pct": 5.0, "estimated_context_tax_tokens": 5_000_000, "error_rate_per_session": 0.2, "redirect_interjections": 0, "eval_win_rate": 0.85, "eval_noise_band": 0.05},
     {"skill": "heavy-ace", "mined_loads": 10, "hook_loads": 10, "forced_pct": 5.0, "estimated_context_tax_tokens": 30_000_000, "error_rate_per_session": 0.1, "redirect_interjections": 0, "eval_win_rate": 0.95, "eval_noise_band": 0.05},
@@ -60,14 +60,17 @@ skill_table = [
 ]
 res_p = dp.compute_pareto_analysis(skill_table)
 pf = res_p["portfolio_fronts"][0]
+assert pf["stratum"] == "eval_win_rate" and pf["quality_source"] == "eval_win_rate"
 assert {f["skill"] for f in pf["frontier"]} == {"lean-star", "heavy-ace"}
 assert pf["dominated"][0]["skill"] == "bloated-lag"
 assert "lean-star" in pf["dominated"][0]["dominated_by"]
 assert pf["knee_skill"] in ("lean-star", "heavy-ace")
 assert pf["hypervolume"] > 0.0
+assert res_p["summary"]["mean_version_hv"] is None, "must not substitute portfolio HV for absent version HV"
 
 # 1d. Rendered copy accurately describes friction axis, weak dominance, portfolio vs commit scope, and missing cost axis
 card_p = dp.render_pareto_card({"pareto": res_p})
+assert "Skill Portfolio Pareto Frontier" in card_p
 assert "Friction / Load" in card_p, "portfolio table header must label friction_per_load as Friction / Load"
 assert "Errors / Load" not in card_p, "stale Errors / Load header must not appear"
 assert "more errors or overhead" not in card_p, "How-to-read must describe friction, not just errors"
@@ -143,10 +146,16 @@ HTML1="${TMP}/r1.html"
 HTML2="${TMP}/r2.html"
 
 bash "${DEBRIEF}" aggregate --cache-dir "${CACHE}" --log "${EMPTY_LOG}" --eval-history "${HIST1}" --out "${AGG1}" >/dev/null
+python3 -B - "${AGG1}" <<'PY'
+import json, sys
+a = json.load(open(sys.argv[1]))
+assert a["pareto"]["portfolio_dominated"] == [], a["pareto"]["portfolio_dominated"]
+assert len(a["pareto"]["observational_scatter"]) == 2, a["pareto"]["observational_scatter"]
+PY
 bash "${DEBRIEF}" render --aggregate "${AGG1}" --synthesis "${SYN}" --reports-dir "${REPORTS}" --out "${HTML1}" >/dev/null
 grep -q 'Pareto HEAD Regression Alert' "${HTML1}"
 grep -q 'Multi-Objective Pareto Front' "${HTML1}"
-grep -q 'Skill Portfolio Pareto Frontier' "${HTML1}"
+grep -q 'Observational Cost vs. Friction Scatter' "${HTML1}"
 
 bash "${DEBRIEF}" aggregate --cache-dir "${CACHE}" --log "${EMPTY_LOG}" --eval-history "${HIST2}" --reports-dir "${REPORTS}" --compare-prev --out "${AGG2}" >/dev/null
 python3 -B - "${AGG2}" <<'PY'

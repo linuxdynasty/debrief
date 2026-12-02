@@ -125,7 +125,9 @@ assert "fixed-skill" not in rec_targets_cp, f"improved skill should not get stal
 assert "fresh-skill" not in rec_targets_cp, f"recently edited skill (<3 post loads) should not get stale MODIFY: {rec_targets_cp}"
 assert "still-bad" in rec_targets_cp, f"still-failing post-edit skill must stay recommended: {rec_targets_cp}"
 assert "post-edit since" in rec_targets_cp["still-bad"]["reason"]
-assert "Strictly Pareto-dominated in" in rec_targets_cp["still-bad"]["reason"]
+assert "errors/session" in rec_targets_cp["still-bad"]["reason"]
+assert "Strictly Pareto-dominated in" not in rec_targets_cp["still-bad"]["reason"]
+assert acp["pareto"]["portfolio_dominated"] == [], acp["pareto"]
 assert "unedited-small" not in rec_targets_cp, f"non-edited 4-load skill must stay below 5-load floor: {rec_targets_cp}"
 
 # --ignore-changepoints restores raw pre-edit MODIFY nags

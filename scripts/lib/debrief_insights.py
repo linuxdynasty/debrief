@@ -5,7 +5,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
-from debrief_common import canon_skill, safe_float, safe_int
+from debrief_common import VALID_HARNESSES, canon_skill, safe_float, safe_int
 
 INTERJECTION_LABELS = {
     "redirect_goal": "Redirecting / Re-following Goal",
@@ -211,7 +211,33 @@ def interjection_reason_stats(top_metas, all_metas):
     )
 
 
-def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_reasons, days_active=14, pareto=None, changepoints=None, review_escapes=None):
+def _is_harness_filtered(harness_filter):
+    """Return True when aggregation is filtered to a strict subset of harnesses."""
+    if not harness_filter:
+        return False
+    if isinstance(harness_filter, str):
+        tokens = [t.strip().lower() for t in harness_filter.split(",") if t.strip()]
+    elif isinstance(harness_filter, (list, tuple, set, frozenset)):
+        tokens = [str(t).strip().lower() for t in harness_filter if str(t).strip()]
+    else:
+        return True
+    if not tokens or "all" in tokens or set(tokens) >= set(VALID_HARNESSES):
+        return False
+    return True
+
+
+def build_skill_recommendations(
+    skill_table,
+    repos,
+    skill_sizes,
+    unattributed_reasons,
+    days_active=14,
+    pareto=None,
+    changepoints=None,
+    review_escapes=None,
+    active_skills=None,
+    harness_filter=None,
+):
     """Generate evidence-backed Create / Modify / Remove skill recommendations."""
     recs = []
     seen = set()
@@ -222,6 +248,11 @@ def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_re
             return
         seen.add(key)
         recs.append({"action": action, "target": target, "reason": reason, "suggestion": suggestion})
+
+    # Global REMOVE recommendations require at least a 14-day observation window
+    # and an unfiltered multi-harness scope: a skill unused in a short window or
+    # on a single harness may be actively used on another harness.
+    allow_remove = safe_int(days_active, 0) >= 14 and not _is_harness_filtered(harness_filter)
 
     cp_skills = (changepoints or {}).get("skills") or {} if isinstance(changepoints, dict) else {}
     pareto_dom_by_skill = {}
@@ -235,13 +266,17 @@ def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_re
                 f"Revert to {peers} or beat its quality/cost/friction frontier before keeping this edit.",
             )
         for dom in pareto.get("portfolio_dominated") or []:
+            if dom.get("quality_source") not in ("eval_win_rate", "trigger_f1"):
+                continue
             dsk = dom.get("skill") or ""
             if dsk in cp_skills and cp_skills[dsk].get("verdict") in ("awaiting_data", "improved"):
                 continue
             pareto_dom_by_skill[dsk] = dom
 
     # 1. MODIFY: existing skills with concrete quality, overhead, nudge, error, redirect, or eval issues.
-    used_skills = set()
+    # Seed used_skills from the untruncated active_skills list so skills ranked #26+
+    # (outside the top-25 display skill_table) are never misclassified as 0-load REMOVE.
+    used_skills = {str(sk) for sk in (active_skills or ()) if sk}
     for row in skill_table:
         sk = row.get("skill") or ""
         if not sk:
@@ -304,14 +339,19 @@ def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_re
             wr_f = safe_float(wr, 0.0)
             nb_f = safe_float(nb, 0.0) if nb is not None else 0.0
             if wr_f < 0.4 and (wr_f + nb_f) < 0.5:
-                add(
-                    "remove",
-                    sk,
-                    f"Blind A/B eval win rate {round(wr_f * 100)}% (±{round(nb_f * 100)}% noise) underperformed stripped baseline.",
-                    "Rewrite from scratch or retire this skill and re-run scripts/replay-eval.sh.",
+                if allow_remove:
+                    add(
+                        "remove",
+                        sk,
+                        f"Blind A/B eval win rate {round(wr_f * 100)}% (±{round(nb_f * 100)}% noise) underperformed stripped baseline.",
+                        "Rewrite from scratch or retire this skill and re-run scripts/replay-eval.sh.",
+                    )
+                    continue
+                reasons.append(
+                    f"Blind A/B eval win rate {round(wr_f * 100)}% (±{round(nb_f * 100)}% noise) underperformed stripped baseline"
                 )
-                continue
-            if nb_f >= 0.5:
+                suggestions.append("rewrite from scratch or re-run scripts/replay-eval.sh across full scope")
+            elif nb_f >= 0.5:
                 pr_note = f"; deterministic pass rate {round(safe_float(pr, 0.0) * 100)}%" if pr is not None else ""
                 reasons.append(f"A/B judge noise ±{round(nb_f * 100)}% is too high{pr_note}")
                 suggestions.append("re-run replay-eval.sh judge with a stronger model (e.g., Sonnet/Opus)")
@@ -321,8 +361,11 @@ def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_re
         dom = pareto_dom_by_skill.get(sk)
         if dom:
             peers = ", ".join(dom.get("dominated_by") or [])
+            st = dom.get("stratum") or ""
+            qs = dom.get("quality_source") or ""
+            grp = f"{st} ({qs})" if (st and qs and st != qs) else (st or qs)
             reasons.append(
-                f"Strictly Pareto-dominated in {dom.get('stratum')} ({dom.get('quality_source')}) "
+                f"Strictly Pareto-dominated in {grp} "
                 f"by {peers} (eff={dom.get('effectiveness'):.2f}, ov={dom.get('overhead_per_load', 0)/1e6:.2f}M/load, "
                 f"fric={dom.get('friction_per_load'):.2f})"
             )
@@ -394,16 +437,17 @@ def build_skill_recommendations(skill_table, repos, skill_sizes, unattributed_re
             "Ensure your debugging skill triggers automatically or add repo-specific troubleshooting commands to AGENTS.md.",
         )
 
-    # 3. REMOVE / RETIRE: shipped kit skills with zero loads across the window.
-    unused = sorted(sk for sk in (skill_sizes or {}) if sk not in used_skills)
-    for sk in unused[:5]:
-        sz = safe_int(skill_sizes.get(sk), 0)
-        add(
-            "remove",
-            sk,
-            f"0 loads across this {days_active}-day window ({sz:,} bytes on disk; description still consumes prompt tokens every turn).",
-            "Confirm if this skill is seasonal/rare; otherwise retire or merge it to cut always-loaded description overhead.",
-        )
+    # 3. REMOVE / RETIRE: shipped kit skills with zero loads across a >=14-day unfiltered window.
+    if allow_remove:
+        unused = sorted(sk for sk in (skill_sizes or {}) if sk not in used_skills)
+        for sk in unused[:5]:
+            sz = safe_int(skill_sizes.get(sk), 0)
+            add(
+                "remove",
+                sk,
+                f"0 loads across this {days_active}-day window ({sz:,} bytes on disk; description still consumes prompt tokens every turn).",
+                "Confirm if this skill is seasonal/rare; otherwise retire or merge it to cut always-loaded description overhead.",
+            )
     return recs[:12]
 
 

@@ -186,15 +186,25 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
         lines.append("")
         lines.append("PARETO FRONT & DIFF ACCOUNTABILITY")
         if pf_sum:
-            hv = pf_sum.get("mean_portfolio_hv")
-            hv_s = f"{safe_float(hv, 0.0):.4f}" if hv is not None else "n/a"
-            dhv = (diff.get("pareto_hv") or {}).get("delta")
-            dhv_s = f" (Δ {dhv:+.4f})" if isinstance(dhv, (int, float)) else ""
+            vhv = pf_sum.get("mean_version_hv")
+            phv = pf_sum.get("mean_portfolio_hv")
+            obs_n = safe_int(pf_sum.get("observational_skills_count"), 0)
+            if vhv is not None:
+                dhv = (diff.get("pareto_hv") or {}).get("delta")
+                dhv_s = f" (Δ {dhv:+.4f})" if isinstance(dhv, (int, float)) else ""
+                hv_s = f"vHV={safe_float(vhv, 0.0):.4f}{dhv_s}"
+            elif phv is not None:
+                dphv = (diff.get("pareto_portfolio_hv") or {}).get("delta")
+                dphv_s = f" (Δ {dphv:+.4f})" if isinstance(dphv, (int, float)) else ""
+                hv_s = f"pHV={safe_float(phv, 0.0):.4f}{dphv_s}"
+            else:
+                hv_s = "HV=n/a"
+            obs_s = f" | {obs_n} observational" if obs_n > 0 else ""
             lines.append(
-                f"  Pareto    : {safe_int(pf_sum.get('portfolio_strata'), 0)} strata | "
+                f"  Pareto    : {safe_int(pf_sum.get('portfolio_strata'), 0)} eval strata | "
                 f"{safe_int(pf_sum.get('portfolio_dominated_count'), 0)} dominated | "
                 f"HEAD regressions: {safe_int(pf_sum.get('head_regressions_count'), 0)} | "
-                f"HV={hv_s}{dhv_s}"
+                f"{hv_s}{obs_s}"
             )
         if acct_counts:
             lines.append(
