@@ -185,7 +185,7 @@ def render_harness_skill_section(agg):
             attr_out = c.get("attributed_tokens_out")
         attr_tok = safe_float(attr_in, 0.0) + safe_float(attr_out, 0.0)
         base = f"{_e(tin)} in / {_e(tout)} out"
-        if tot_tok > 0 and attr_in is not None:
+        if tot_tok > 0 and (attr_in is not None or attr_out is not None):
             attr_pct = min(100, max(0, int(round(100.0 * attr_tok / tot_tok))))
             tok_by_h[h] = f'{base} <span class="meta-sub">({attr_pct}% attr)</span>'
         else:

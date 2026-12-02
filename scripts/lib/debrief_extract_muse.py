@@ -96,44 +96,132 @@ def _skill_from_read_skill(args):
     return canon_skill(name)
 
 
-def _parse_muse_usage(usage):
+_ANTHROPIC_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])(claude|anthropic)(?:$|[^a-z0-9])", re.IGNORECASE)
+
+
+def _is_anthropic_model(model):
+    return isinstance(model, str) and bool(_ANTHROPIC_MODEL_RE.search(model))
+
+
+def _usage_key_flags(usage):
+    pt_det = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    in_det = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
+    has_ant_raw = (
+        usage.get("cache_read_input_tokens") is not None
+        or usage.get("cache_creation_input_tokens") is not None
+    )
+    has_oai_inc = (
+        usage.get("prompt_tokens") is not None
+        or usage.get("cached_tokens") is not None
+        or usage.get("cached_input_tokens") is not None
+        or pt_det.get("cached_tokens") is not None
+        or in_det.get("cached_tokens") is not None
+    )
+    return pt_det, in_det, has_ant_raw, has_oai_inc
+
+
+def _usage_proves_exclusive(usage):
+    """Return True when a Muse usage dict proves exclusive (Anthropic) input semantics."""
+    if not isinstance(usage, dict):
+        return False
+    _, _, has_ant_raw, has_oai_inc = _usage_key_flags(usage)
+    if has_ant_raw and not has_oai_inc:
+        return True
+    if has_oai_inc:
+        return False
+    cr = max(0, safe_int(usage.get("cache_read_tokens"), 0))
+    cw_raw = (
+        usage.get("cache_write_tokens")
+        if usage.get("cache_write_tokens") is not None
+        else usage.get("cache_write_input_tokens")
+    )
+    cw = max(0, safe_int(cw_raw, 0))
+    if not (cr + cw):
+        return False
+    raw_in = max(0, safe_int(usage.get("input_tokens"), 0))
+    out_tok = max(0, safe_int(
+        usage.get("output_tokens") if usage.get("output_tokens") is not None else usage.get("completion_tokens"), 0
+    ))
+    tot_tok = safe_int(usage.get("total_tokens"), 0)
+    if tot_tok > 0:
+        if tot_tok == raw_in + out_tok + cr + cw:
+            return True
+        if tot_tok == raw_in + out_tok:
+            return False
+    return raw_in < cr + cw
+
+
+def _session_exclusive_modes(path):
+    """Pre-scan Muse records to decide (mc_exclusive, fb_exclusive) consistently per stream."""
+    mc_exclusive = False
+    fb_exclusive = False
+    for rec in load_json_lines(path):
+        pt = rec.get("payload_type") or ""
+        pl = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+        inner = pl.get("record") if isinstance(pl.get("record"), dict) else pl
+        if pt == "run.model.configured":
+            if _is_anthropic_model(inner.get("model_id")):
+                return True, True
+        elif pt == "subagent.control.runtime_observed" and not fb_exclusive:
+            if _is_anthropic_model(inner.get("model_id") or inner.get("model")) or _usage_proves_exclusive(inner.get("usage")):
+                fb_exclusive = True
+        ev = pl.get("event") if isinstance(pl.get("event"), dict) else None
+        if ev and not mc_exclusive and (ev.get("kind") or ev.get("type") or "") == "model_completed":
+            if _is_anthropic_model(ev.get("model_id") or ev.get("model")) or _usage_proves_exclusive(ev.get("usage")):
+                mc_exclusive = True
+        if mc_exclusive and fb_exclusive:
+            break
+    return mc_exclusive, fb_exclusive
+
+
+def _parse_muse_usage(usage, exclusive=False):
     """Return disjoint (fresh_in, out, cache_read, cache_write) from Muse usage."""
     if not isinstance(usage, dict):
         return 0, 0, 0, 0
     out_tok = max(0, safe_int(
         usage.get("output_tokens") if usage.get("output_tokens") is not None else usage.get("completion_tokens"), 0
     ))
-    pt_det = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
-    in_det = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
-    if usage.get("cache_read_input_tokens") is not None or usage.get("cache_creation_input_tokens") is not None:
-        fresh = max(0, safe_int(usage.get("input_tokens"), 0))
-        cr = max(0, safe_int(usage.get("cache_read_input_tokens"), 0))
-        cw = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))
-        return fresh, out_tok, cr, cw
-
-    cr_raw = (
-        usage.get("cache_read_tokens")
-        if usage.get("cache_read_tokens") is not None
-        else usage.get("cached_tokens")
-        if usage.get("cached_tokens") is not None
-        else usage.get("cached_input_tokens")
-        if usage.get("cached_input_tokens") is not None
-        else pt_det.get("cached_tokens")
-        if pt_det.get("cached_tokens") is not None
-        else in_det.get("cached_tokens")
-    )
+    pt_det, in_det, has_ant_raw, has_oai_inc = _usage_key_flags(usage)
+    ant_cr = max(0, safe_int(usage.get("cache_read_input_tokens"), 0))
+    ant_cw = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))
     cw_raw = (
         usage.get("cache_write_tokens")
         if usage.get("cache_write_tokens") is not None
         else usage.get("cache_write_input_tokens")
     )
-    cr = max(0, safe_int(cr_raw, 0))
-    cw = max(0, safe_int(cw_raw, 0))
-    has_prompt_tokens = usage.get("prompt_tokens") is not None and usage.get("input_tokens") is None
-    raw_in = max(0, safe_int(
-        usage.get("input_tokens") if usage.get("input_tokens") is not None else usage.get("prompt_tokens"), 0
-    ))
-    fresh = max(0, raw_in - cr - cw) if (has_prompt_tokens or raw_in >= cr + cw) else raw_in
+    norm_cw = max(0, safe_int(cw_raw, 0))
+
+    # 1. Unambiguous Anthropic raw keys -> exclusive.
+    if has_ant_raw and not has_oai_inc:
+        fresh = max(0, safe_int(usage.get("input_tokens"), 0))
+        return fresh, out_tok, ant_cr, ant_cw
+
+    # 2. Unambiguous OpenAI inclusive keys -> inclusive.
+    if has_oai_inc:
+        raw_in = max(0, safe_int(
+            usage.get("prompt_tokens") if usage.get("prompt_tokens") is not None else usage.get("input_tokens"), 0
+        ))
+        oai_cr = (
+            max(0, safe_int(usage.get("cached_tokens"), 0))
+            or max(0, safe_int(usage.get("cached_input_tokens"), 0))
+            or max(0, safe_int(pt_det.get("cached_tokens"), 0))
+            or max(0, safe_int(in_det.get("cached_tokens"), 0))
+        )
+        cr = oai_cr or max(0, safe_int(usage.get("cache_read_tokens"), 0)) or ant_cr
+        cw = norm_cw or ant_cw
+        return max(0, raw_in - cr - cw), out_tok, cr, cw
+
+    # 3 & 4. Muse normalized keys: disambiguate via total_tokens, else consistent session-level mode.
+    raw_in = max(0, safe_int(usage.get("input_tokens"), 0))
+    cr = max(0, safe_int(usage.get("cache_read_tokens"), 0))
+    cw = norm_cw
+    tot_tok = safe_int(usage.get("total_tokens"), 0)
+    if tot_tok > 0 and (cr + cw) > 0:
+        if tot_tok == raw_in + out_tok:
+            return max(0, raw_in - cr - cw), out_tok, cr, cw
+        if tot_tok == raw_in + out_tok + cr + cw:
+            return raw_in, out_tok, cr, cw
+    fresh = raw_in if exclusive else max(0, raw_in - cr - cw)
     return fresh, out_tok, cr, cw
 
 
@@ -201,6 +289,8 @@ def extract_session(path, mtime=0.0):
     norm_parts = os.path.normpath(path).split(os.sep)
     if len(norm_parts) >= 4 and norm_parts[-3] == "subagent":
         parent_id = norm_parts[-4]
+
+    mc_exclusive, fb_exclusive = _session_exclusive_modes(path)
 
     for rec in load_json_lines(path):
         ep = ts_to_epoch(rec.get("recorded_at"))
@@ -282,7 +372,7 @@ def extract_session(path, mtime=0.0):
             elif len(subagent_runs) < 12 and (summ or errk):
                 subagent_runs.append({"role": "subagent", "summary": summ, "error_kind": errk})
         elif pt == "subagent.control.runtime_observed":
-            f_fresh, f_out, f_cr, f_cw = _parse_muse_usage(inner.get("usage"))
+            f_fresh, f_out, f_cr, f_cw = _parse_muse_usage(inner.get("usage"), exclusive=fb_exclusive)
             f_in = f_fresh + f_cr + f_cw
             fb_tokens_fresh += f_fresh
             fb_tokens_out += f_out
@@ -352,7 +442,7 @@ def extract_session(path, mtime=0.0):
             elif ek == "model_completed":
                 has_model_completed = True
                 model_turns += 1
-                t_fresh, t_out, t_cr, t_cw = _parse_muse_usage(ev.get("usage"))
+                t_fresh, t_out, t_cr, t_cw = _parse_muse_usage(ev.get("usage"), exclusive=mc_exclusive)
                 t_in = t_fresh + t_cr + t_cw
                 mc_tokens_fresh += t_fresh
                 mc_tokens_out += t_out

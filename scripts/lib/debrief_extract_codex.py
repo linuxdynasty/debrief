@@ -274,12 +274,14 @@ def extract_session(path, mtime=0.0):
     def _accrue_usage(fresh, t_out, t_cr, t_cw):
         nonlocal tokens_fresh, tokens_out, tokens_cr, tokens_cw
         turn_in = fresh + t_cr + t_cw
+        if not (turn_in or t_out):
+            return
         tokens_fresh += fresh
         tokens_out += t_out
         tokens_cr += t_cr
         tokens_cw += t_cw
         model_tracker.record_turn("", inp=turn_in, out=t_out, cache_read=t_cr, cache_write=t_cw)
-        if skill_loads and (turn_in or t_out):
+        if skill_loads:
             n_sk = float(len(skill_loads))
             for sk in skill_loads:
                 post_in[sk] += turn_in / n_sk
@@ -325,12 +327,13 @@ def extract_session(path, mtime=0.0):
                 model_tracker.set_model(model[:60])
         elif rtype == "token_usage_record":
             u = _parse_usage_tuple(pl.get("usage"))
-            if last_tc_sig is not None and u == last_tc_sig:
-                last_tc_sig = None
-            else:
-                _accrue_usage(*u)
-                last_ur_sig = u
-                last_tc_sig = None
+            if any(u):
+                if last_tc_sig is not None and u == last_tc_sig:
+                    last_tc_sig = None
+                else:
+                    _accrue_usage(*u)
+                    last_ur_sig = u
+                    last_tc_sig = None
         elif rtype == "event_msg" and pt == "token_count":
             info = pl.get("info") if isinstance(pl.get("info"), dict) else {}
             tot = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else None
@@ -339,12 +342,13 @@ def extract_session(path, mtime=0.0):
             if last_u and (sig is None or sig != last_total_seen):
                 last_total_seen = sig
                 u = _parse_usage_tuple(last_u)
-                if last_ur_sig is not None and u == last_ur_sig:
-                    last_ur_sig = None
-                else:
-                    _accrue_usage(*u)
-                    last_tc_sig = u
-                    last_ur_sig = None
+                if any(u):
+                    if last_ur_sig is not None and u == last_ur_sig:
+                        last_ur_sig = None
+                    else:
+                        _accrue_usage(*u)
+                        last_tc_sig = u
+                        last_ur_sig = None
         elif rtype == "response_item" and pt == "message":
             last_ur_sig = last_tc_sig = None
             role = pl.get("role") or ""

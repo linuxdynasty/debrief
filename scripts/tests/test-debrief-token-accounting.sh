@@ -44,7 +44,21 @@ cat >"${CL_4}" <<'EOF'
 {"type":"assistant","timestamp":"2026-11-28T10:10:04Z","message":{"id":"msg_99","model":"claude-opus-4-6","usage":{"input_tokens":50,"cache_read_input_tokens":10000,"cache_creation_input_tokens":500,"output_tokens":75},"content":[{"type":"text","text":"Done."}]}}
 EOF
 
-if python3 -B - "${LIB}" "${CL_3}" "${CL_4}" <<'PY'
+CL_EDGE="${work}/claude-edge.jsonl"
+cat >"${CL_EDGE}" <<'EOF'
+{"type":"user","timestamp":"2026-11-28T10:20:00Z","message":{"role":"user","content":"Check skill and edge cases"}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:01Z","message":{"id":"msg_mid","usage":{"input_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":10},"content":[{"type":"text","text":"Starting..."}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:02Z","message":{"id":"msg_mid","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":40},"content":[{"type":"tool_use","id":"tu_sk","name":"Read","input":{"file_path":"/repo/skills/query-rigor/SKILL.md"}}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:03Z","message":{"id":"msg_mid","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":1000,"cache_creation_input_tokens":200,"output_tokens":80},"content":[{"type":"text","text":"Loaded skill."}]}}
+{"type":"user","timestamp":"2026-11-28T10:20:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_sk","content":"skill body"}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:05Z","message":{"id":"msg_int","model":"claude-sonnet-4-6","usage":{"input_tokens":50,"cache_read_input_tokens":2000,"cache_creation_input_tokens":0,"output_tokens":20},"content":[{"type":"tool_use","id":"tu_r","name":"Read","input":{"file_path":"/repo/a.py"}}]}}
+{"type":"user","timestamp":"2026-11-28T10:20:06Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_r","content":"file contents"}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:07Z","message":{"id":"msg_int","model":"claude-sonnet-4-6","usage":{"input_tokens":50,"cache_read_input_tokens":2000,"cache_creation_input_tokens":0,"output_tokens":60},"content":[{"type":"text","text":"Read complete."}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:08Z","message":{"id":null,"model":"claude-sonnet-4-6","usage":{"input_tokens":25,"cache_read_input_tokens":500,"cache_creation_input_tokens":0,"output_tokens":15},"content":[{"type":"text","text":"Unkeyed turn 1."}]}}
+{"type":"assistant","timestamp":"2026-11-28T10:20:09Z","message":{"id":null,"model":"claude-sonnet-4-6","usage":{"input_tokens":30,"cache_read_input_tokens":600,"cache_creation_input_tokens":0,"output_tokens":20},"content":[{"type":"text","text":"Unkeyed turn 2."}]}}
+EOF
+
+if python3 -B - "${LIB}" "${CL_3}" "${CL_4}" "${CL_EDGE}" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from debrief_extract_claude import extract_session
@@ -69,9 +83,26 @@ m4, _ = extract_session(sys.argv[3], 1000.0)
 assert m4["assistant_messages"] == 1, m4["assistant_messages"]
 assert m4["session_models"] == {"claude-opus-4-6": 1}, m4["session_models"]
 assert m4["tokens_input_fresh"] == 50 and m4["tokens_in_total"] == 10550 and m4["tokens_out"] == 75, m4
+
+# Mid-message Read SKILL.md + chunk-1 missing model + interleaved tool_result + message.id==None
+me, _ = extract_session(sys.argv[4], 1000.0)
+# 4 distinct turns: msg_mid (1), msg_int (1 across interleaved tool_result), two id=None turns (2)
+assert me["assistant_messages"] == 4, me["assistant_messages"]
+assert me["session_models"] == {"claude-sonnet-4-6": 4}, me["session_models"]
+# fresh: 100 + 50 + 25 + 30 = 205; cr: 1000 + 2000 + 500 + 600 = 4100; cw: 200; out: 80 + 60 + 15 + 20 = 175
+assert me["tokens_input_fresh"] == 205, me
+assert me["tokens_cache_read"] == 4100, me
+assert me["tokens_cache_write"] == 200, me
+assert me["tokens_in_total"] == 4505 and me["tokens_in"] == 4505, me
+assert me["tokens_out"] == 175, me
+assert me["skill_loads"] == ["query-rigor"], me["skill_loads"]
+# Mid-message Read SKILL.md on chunk 2 attributes the full deduplicated msg_mid + subsequent turns
+pe = me["post_load_attribution"]["query-rigor"]
+assert pe["tokens_in"] == 4505.0 and pe["tokens_out"] == 175.0, pe
+assert pe["tokens_cache_read"] == 4100.0 and pe["tokens_cache_write"] == 200.0, pe
 PY
 then
-	ok "Claude streaming chunks deduplicate usage, turns, session_models, and post_load_attribution"
+	ok "Claude streaming chunks deduplicate usage, turns, mid-message SKILL.md, interleaved tool_result, delayed model, and null id"
 else
 	no "Claude streaming chunks deduplication"
 fi
@@ -157,14 +188,22 @@ EOF
 CUR_ANT="${work}/cur-anthropic.jsonl"
 cat >"${CUR_ANT}" <<'EOF'
 {"role":"user","timestamp":"2026-11-28T11:10:00Z","message":{"content":"Check Anthropic"}}
-{"role":"assistant","timestamp":"2026-11-28T11:10:05Z","model":"claude-sonnet-4-6","usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":100,"output_tokens":50},"message":{"id":"cm1","content":[{"type":"text","text":"Chunk 1"}]}}
+{"role":"assistant","timestamp":"2026-11-28T11:10:05Z","usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":100,"output_tokens":50},"message":{"id":"cm1","content":[{"type":"text","text":"Chunk 1"}]}}
 {"role":"assistant","timestamp":"2026-11-28T11:10:06Z","model":"claude-sonnet-4-6","usage":{"input_tokens":200,"cache_read_input_tokens":800,"cache_creation_input_tokens":100,"output_tokens":90},"message":{"id":"cm1","content":[{"type":"text","text":"Chunk 2"}]}}
 EOF
 
-if python3 -B - "${LIB}" "${CUR_OAI}" "${CUR_ANT}" <<'PY'
+CUR_EDGE="${work}/cur-mixed-proxy.jsonl"
+cat >"${CUR_EDGE}" <<'EOF'
+{"role":"user","timestamp":"2026-11-28T11:20:00Z","message":{"content":"Check proxy & Responses API"}}
+{"role":"assistant","timestamp":"2026-11-28T11:20:01Z","model":"gpt-5.2","usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":800},"cache_read_input_tokens":0,"output_tokens":50},"message":{"content":[{"type":"text","text":"Responses API"}]}}
+{"role":"assistant","timestamp":"2026-11-28T11:20:02Z","model":"gpt-5.2","usage":{"prompt_tokens":1000,"cached_tokens":800,"cache_creation_input_tokens":0,"completion_tokens":40},"message":{"content":[{"type":"text","text":"Zero-default mixed"}]}}
+{"role":"assistant","timestamp":"2026-11-28T11:20:03Z","model":"gpt-5.2","usage":{"prompt_tokens":1000,"cache_read_input_tokens":800,"cache_creation_input_tokens":100,"completion_tokens":30},"message":{"content":[{"type":"text","text":"Proxy inclusive"}]}}
+EOF
+
+if python3 -B - "${LIB}" "${CUR_OAI}" "${CUR_ANT}" "${CUR_EDGE}" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
-from debrief_extract_cursor import extract_session
+from debrief_extract_cursor import _usage_tuple, extract_session
 
 mo, _ = extract_session(sys.argv[2], 1000.0)
 assert mo["meta_version"] == 11, mo["meta_version"]
@@ -176,6 +215,7 @@ assert mo["tokens_in_total"] == 2500 and mo["tokens_in"] == 2500, mo
 assert mo["tokens_out"] == 300, mo
 assert mo["session_models"] == {"gpt-5.2": 2}, mo["session_models"]
 
+# Delayed model on chunk 2 still counts 1 turn on claude-sonnet-4-6
 ma, _ = extract_session(sys.argv[3], 1000.0)
 assert ma["assistant_messages"] == 1, ma["assistant_messages"]
 assert ma["session_models"] == {"claude-sonnet-4-6": 1}, ma["session_models"]
@@ -184,24 +224,40 @@ assert ma["tokens_cache_read"] == 800, ma
 assert ma["tokens_cache_write"] == 100, ma
 assert ma["tokens_in_total"] == 1100 and ma["tokens_in"] == 1100, ma
 assert ma["tokens_out"] == 90, ma
+
+# Direct unit assertions on zero-default Anthropic keys & OpenAI-compatible proxy dicts
+assert _usage_tuple({"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 800}, "cache_read_input_tokens": 0, "output_tokens": 50}) == (200, 50, 800, 0)
+assert _usage_tuple({"prompt_tokens": 1000, "cached_tokens": 800, "cache_creation_input_tokens": 0, "completion_tokens": 40}) == (200, 40, 800, 0)
+assert _usage_tuple({"prompt_tokens": 1000, "cache_read_input_tokens": 800, "cache_creation_input_tokens": 100, "completion_tokens": 30}) == (100, 30, 800, 100)
+
+me, _ = extract_session(sys.argv[4], 1000.0)
+# Turn 1: fresh=200, cr=800, cw=0 (total=1000); Turn 2: fresh=200, cr=800, cw=0 (total=1000); Turn 3: fresh=100, cr=800, cw=100 (total=1000)
+assert me["tokens_input_fresh"] == 500, me
+assert me["tokens_cache_read"] == 2400, me
+assert me["tokens_cache_write"] == 100, me
+assert me["tokens_in_total"] == 3000 and me["tokens_in"] == 3000, me
+assert me["tokens_out"] == 120, me
+assert me["session_models"] == {"gpt-5.2": 3}, me["session_models"]
 PY
 then
-	ok "Cursor separates OpenAI inclusive vs Anthropic exclusive schemas and deduplicates streaming chunks"
+	ok "Cursor separates OpenAI inclusive, Responses API, proxy dicts, Anthropic exclusive, and delayed-model chunks"
 else
 	no "Cursor schema detection and streaming chunk deduplication"
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Codex mixed token_usage_record + token_count (5 turns) & Muse cache handling
+# 4. Codex mixed usage + zero-token heartbeat guard, & Muse session-consistent cache handling
 # ---------------------------------------------------------------------------
 CX_MIX="${work}/rollout-2026-11-28T12-00-00-11111111-1111-1111-1111-111111111111.jsonl"
 cat >"${CX_MIX}" <<'EOF'
 {"timestamp":"2026-11-28T12:00:00Z","type":"session_meta","payload":{"id":"cx-mix-5","cwd":"/repo/app"}}
 {"timestamp":"2026-11-28T12:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-11-28T12:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0},"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}}}
 {"timestamp":"2026-11-28T12:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run 5 turns"}]}}
 {"timestamp":"2026-11-28T12:00:03Z","type":"token_usage_record","payload":{"usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}
 {"timestamp":"2026-11-28T12:00:04Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}}
 {"timestamp":"2026-11-28T12:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Turn 1"}]}}
+{"timestamp":"2026-11-28T12:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}}}
 {"timestamp":"2026-11-28T12:00:10Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":3000,"cached_input_tokens":1900,"output_tokens":250},"last_token_usage":{"input_tokens":2000,"cached_input_tokens":1500,"output_tokens":150}}}}
 {"timestamp":"2026-11-28T12:00:11Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":3000,"cached_input_tokens":1900,"output_tokens":250},"last_token_usage":{"input_tokens":2000,"cached_input_tokens":1500,"output_tokens":150}}}}
 {"timestamp":"2026-11-28T12:00:12Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Turn 2"}]}}
@@ -210,42 +266,88 @@ cat >"${CX_MIX}" <<'EOF'
 {"timestamp":"2026-11-28T12:00:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9000,"cached_input_tokens":7000,"output_tokens":550},"last_token_usage":{"input_tokens":2000,"cached_input_tokens":1800,"output_tokens":100}}}}
 EOF
 
-MUSE_DIR="${work}/muse-cache-1"
-mkdir -p "${MUSE_DIR}"
-cat >"${MUSE_DIR}/session.jsonl" <<'EOF'
-{"recorded_at":"2026-11-28T12:00:00Z","stream":{"id":"muse-cache-1"},"payload_type":"run.model.configured","payload":{"record":{"model_id":"muse-wonder"}}}
-{"recorded_at":"2026-11-28T12:00:01Z","stream":{"id":"muse-cache-1"},"payload_type":"runtime.user_intent.accepted","payload":{"record":{"text":"Analyze cache"}}}
-{"recorded_at":"2026-11-28T12:00:05Z","stream":{"id":"muse-cache-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":1000,"output_tokens":80,"cache_read_tokens":600,"cache_write_tokens":150}}}}
-{"recorded_at":"2026-11-28T12:00:10Z","stream":{"id":"muse-cache-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":200,"output_tokens":90,"cache_read_input_tokens":3000,"cache_creation_input_tokens":500}}}}
-{"recorded_at":"2026-11-28T12:00:15Z","stream":{"id":"muse-cache-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":100,"output_tokens":60,"cache_read_tokens":4000,"cache_write_tokens":300}}}}
+MUSE_ANT="${work}/muse-anthropic-1"
+mkdir -p "${MUSE_ANT}"
+cat >"${MUSE_ANT}/session.jsonl" <<'EOF'
+{"recorded_at":"2026-11-28T12:00:00Z","stream":{"id":"muse-anthropic-1"},"payload_type":"run.model.configured","payload":{"record":{"model_id":"claude-sonnet-4-5"}}}
+{"recorded_at":"2026-11-28T12:00:01Z","stream":{"id":"muse-anthropic-1"},"payload_type":"runtime.user_intent.accepted","payload":{"record":{"text":"Analyze Anthropic cache"}}}
+{"recorded_at":"2026-11-28T12:00:05Z","stream":{"id":"muse-anthropic-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":2000,"output_tokens":80,"cache_read_tokens":500,"cache_write_tokens":200}}}}
+{"recorded_at":"2026-11-28T12:00:10Z","stream":{"id":"muse-anthropic-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":100,"output_tokens":60,"cache_read_tokens":2500,"cache_write_tokens":100}}}}
 EOF
 
-if python3 -B - "${LIB}" "${CX_MIX}" "${MUSE_DIR}/session.jsonl" <<'PY'
+MUSE_INC="${work}/muse-inclusive-1"
+mkdir -p "${MUSE_INC}"
+cat >"${MUSE_INC}/session.jsonl" <<'EOF'
+{"recorded_at":"2026-11-28T12:05:00Z","stream":{"id":"muse-inclusive-1"},"payload_type":"run.model.configured","payload":{"record":{"model_id":"muse-spark-1.3"}}}
+{"recorded_at":"2026-11-28T12:05:01Z","stream":{"id":"muse-inclusive-1"},"payload_type":"runtime.user_intent.accepted","payload":{"record":{"text":"Analyze inclusive cache"}}}
+{"recorded_at":"2026-11-28T12:05:05Z","stream":{"id":"muse-inclusive-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":1000,"output_tokens":80,"cache_read_tokens":600,"cache_write_tokens":150}}}}
+{"recorded_at":"2026-11-28T12:05:10Z","stream":{"id":"muse-inclusive-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"prompt_tokens":1200,"completion_tokens":50,"cached_tokens":800}}}}
+EOF
+
+MUSE_PROOF="${work}/muse-session-proof-1"
+mkdir -p "${MUSE_PROOF}"
+cat >"${MUSE_PROOF}/session.jsonl" <<'EOF'
+{"recorded_at":"2026-11-28T12:10:00Z","stream":{"id":"muse-session-proof-1"},"payload_type":"run.model.configured","payload":{"record":{"model_id":"muse-wonder"}}}
+{"recorded_at":"2026-11-28T12:10:01Z","stream":{"id":"muse-session-proof-1"},"payload_type":"runtime.user_intent.accepted","payload":{"record":{"text":"Check session-level consistency"}}}
+{"recorded_at":"2026-11-28T12:10:05Z","stream":{"id":"muse-session-proof-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":2000,"output_tokens":80,"cache_read_tokens":500,"cache_write_tokens":200}}}}
+{"recorded_at":"2026-11-28T12:10:10Z","stream":{"id":"muse-session-proof-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":100,"output_tokens":60,"cache_read_tokens":4000,"cache_write_tokens":300}}}}
+EOF
+
+if python3 -B - "${LIB}" "${CX_MIX}" "${MUSE_ANT}/session.jsonl" "${MUSE_INC}/session.jsonl" "${MUSE_PROOF}/session.jsonl" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from debrief_extract_codex import extract_session as ex_codex
-from debrief_extract_muse import extract_session as ex_muse
+from debrief_extract_muse import _parse_muse_usage, extract_session as ex_muse
 
 cx, _ = ex_codex(sys.argv[2], 1000.0)
 assert cx["meta_version"] == 11, cx["meta_version"]
 assert cx["tokens_in_total"] == 9000 and cx["tokens_in"] == 9000, cx
 assert cx["tokens_cache_read"] == 7000 and cx["tokens_input_fresh"] == 2000 and cx["tokens_cache_write"] == 0, cx
 assert cx["tokens_out"] == 550, cx
+# Zero-token initial & mid-session token_count heartbeats MUST NOT inflate turns beyond 5
 assert cx["session_models"] == {"gpt-5.4": 5}, cx["session_models"]
+assert cx["tokens_by_model"]["gpt-5.4"]["turns"] == 5, cx["tokens_by_model"]
 
-mu, _ = ex_muse(sys.argv[3], 1000.0)
-assert mu["meta_version"] == 11, mu["meta_version"]
-assert mu["tokens_input_fresh"] == 550, mu
-assert mu["tokens_cache_read"] == 7600, mu
-assert mu["tokens_cache_write"] == 950, mu
-assert mu["tokens_in_total"] == 9100 and mu["tokens_in"] == 9100, mu
-assert mu["tokens_out"] == 230, mu
-assert mu["session_models"] == {"muse-wonder": 3}, mu["session_models"]
+# Session A: Anthropic-backed Muse (claude-sonnet-4-5)
+# Turn 1 has raw_in=2000 >= cr(500)+cw(200) -> MUST be exclusive (fresh=2000, cr=500, cw=200, total_in=2700)
+# Turn 2: fresh=100, cr=2500, cw=100, total_in=2700
+ma, _ = ex_muse(sys.argv[3], 1000.0)
+assert ma["meta_version"] == 11, ma["meta_version"]
+assert ma["tokens_input_fresh"] == 2100, ma
+assert ma["tokens_cache_read"] == 3000, ma
+assert ma["tokens_cache_write"] == 300, ma
+assert ma["tokens_in_total"] == 5400 and ma["tokens_in"] == 5400, ma
+assert ma["tokens_out"] == 140, ma
+assert ma["session_models"] == {"claude-sonnet-4-5": 2}, ma["session_models"]
+
+# Session B: Muse inclusive / OpenAI-backed (muse-spark-1.3)
+# Turn 1: input_tokens=1000, cr=600, cw=150 -> inclusive (fresh=250, cr=600, cw=150, total_in=1000)
+# Turn 2: prompt_tokens=1200, cached_tokens=800 -> inclusive (fresh=400, cr=800, cw=0, total_in=1200)
+mb, _ = ex_muse(sys.argv[4], 1000.0)
+assert mb["meta_version"] == 11, mb["meta_version"]
+assert mb["tokens_input_fresh"] == 650, mb
+assert mb["tokens_cache_read"] == 1400, mb
+assert mb["tokens_cache_write"] == 150, mb
+assert mb["tokens_in_total"] == 2200 and mb["tokens_in"] == 2200, mb
+assert mb["tokens_out"] == 130, mb
+assert mb["session_models"] == {"muse-spark-1.3": 2}, mb["session_models"]
+
+# Session C: non-Claude model where Turn 2 proves exclusive (100 < 4300) -> Turn 1 (2000 >= 700) ALSO exclusive
+mp, _ = ex_muse(sys.argv[5], 1000.0)
+assert mp["tokens_input_fresh"] == 2100, mp
+assert mp["tokens_cache_read"] == 4500, mp
+assert mp["tokens_cache_write"] == 500, mp
+assert mp["tokens_in_total"] == 7100 and mp["tokens_in"] == 7100, mp
+assert mp["session_models"] == {"muse-wonder": 2}, mp["session_models"]
+
+# Direct total_tokens disambiguation checks
+assert _parse_muse_usage({"input_tokens": 2000, "output_tokens": 80, "cache_read_tokens": 500, "cache_write_tokens": 200, "total_tokens": 2780}) == (2000, 80, 500, 200)
+assert _parse_muse_usage({"input_tokens": 1000, "output_tokens": 80, "cache_read_tokens": 600, "cache_write_tokens": 150, "total_tokens": 1080}, exclusive=True) == (250, 80, 600, 150)
 PY
 then
-	ok "Codex merges mixed token_usage_record + token_count (5 turns) and Muse accounts disjoint cache_read + cache_write"
+	ok "Codex ignores zero-token heartbeats and Muse keeps exclusive vs inclusive consistent at the session/model level"
 else
-	no "Codex mixed usage merge and Muse cache accounting"
+	no "Codex zero-token heartbeat guard and Muse session-consistent cache accounting"
 fi
 
 # ---------------------------------------------------------------------------
@@ -261,7 +363,7 @@ cat >"${AGY_P}" <<'EOF'
 EOF
 
 OC_DB="${work}/oc-turns.db"
-if python3 -B - "${LIB}" "${CL_4}" "${CX_MIX}" "${OC_DB}" "${AGY_P}" "${MUSE_DIR}/session.jsonl" "${PI_1}" "${CUR_OAI}" <<'PY'
+if python3 -B - "${LIB}" "${CL_4}" "${CX_MIX}" "${OC_DB}" "${AGY_P}" "${MUSE_ANT}/session.jsonl" "${PI_1}" "${CUR_OAI}" <<'PY'
 import json, sqlite3, sys
 sys.path.insert(0, sys.argv[1])
 import debrief_extract_claude as ex_cl
@@ -286,7 +388,7 @@ results = [
     (ex_cx.extract_session(sys.argv[3], 1000.0)[0], {"gpt-5.4": 5}),
     (ex_oc.extract_session(f"{sys.argv[4]}#v2:oc-2t", 1000.0)[0], {"claude-sonnet-4-6": 2}),
     (ex_agy.extract_session(sys.argv[5], 1000.0, {})[0], {"gemini-2.5-pro": 3}),
-    (ex_mu.extract_session(sys.argv[6], 1000.0)[0], {"muse-wonder": 3}),
+    (ex_mu.extract_session(sys.argv[6], 1000.0)[0], {"claude-sonnet-4-5": 2}),
     (ex_pi.extract_session(sys.argv[7], 1000.0)[0], {"claude-sonnet-4-6": 2}),
     (ex_cu.extract_session(sys.argv[8], 1000.0)[0], {"gpt-5.2": 2}),
 ]

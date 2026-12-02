@@ -26,7 +26,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
-from debrief_routing import ModelTurnTracker, finalize_routing_meta
+from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
 
 
 def _claude_config_dir():
@@ -294,6 +294,8 @@ def extract_session(path, mtime=0.0):
     use_id_to_turn = {}
     assistant_turn = 0
     seen_mids = set()
+    counted_mids = set()
+    seen_any_model = False
     flushed_usage = {}
     pending_msg = None
     first_ep = None
@@ -321,7 +323,12 @@ def extract_session(path, mtime=0.0):
         cr = pending_msg["cr"]
         cw = pending_msg["cw"]
         out = pending_msg["out"]
+        turn_counted = pending_msg["turn_counted"]
         pending_msg = None
+        if not turn_counted and (clean_model_name(mdl) or (not mdl and seen_any_model)):
+            model_tracker.record_turn(mdl, count_turn=True)
+            if mid:
+                counted_mids.add(mid)
         if mid:
             pf, pcr, pcw, po = flushed_usage.get(mid, (0, 0, 0, 0))
             df = max(0, f - pf)
@@ -397,7 +404,8 @@ def extract_session(path, mtime=0.0):
             )
         if rtype == "assistant":
             msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
-            mid = msg.get("id") or rec.get("requestId")
+            raw_mid = msg.get("id") if (isinstance(msg.get("id"), str) and msg.get("id").strip()) else rec.get("requestId")
+            mid = raw_mid.strip() if isinstance(raw_mid, str) else ""
             if pending_msg is not None and (not mid or mid != pending_msg["mid"]):
                 _flush_pending()
             is_new_turn = not mid or mid not in seen_mids
@@ -409,30 +417,43 @@ def extract_session(path, mtime=0.0):
             if ep is not None:
                 last_assistant_ep = ep
             mdl = msg.get("model")
-            mdl_s = mdl if isinstance(mdl, str) else ""
-            if is_new_turn:
-                model_tracker.record_turn(mdl_s, count_turn=True)
+            mdl_s = mdl.strip() if isinstance(mdl, str) else ""
+            cleaned_mdl = clean_model_name(mdl_s)
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
             inp_tok = max(0, safe_int(usage.get("input_tokens"), 0))
             cw_tok = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))
             cr_tok = max(0, safe_int(usage.get("cache_read_input_tokens"), 0))
             out_tok = max(0, safe_int(usage.get("output_tokens"), 0))
             if pending_msg is not None and mid and pending_msg["mid"] == mid:
-                if not pending_msg["mdl"] and mdl_s:
-                    pending_msg["mdl"] = mdl_s
-                    model_tracker.set_model(mdl_s)
+                if not clean_model_name(pending_msg["mdl"]) and cleaned_mdl:
+                    pending_msg["mdl"] = cleaned_mdl
+                    seen_any_model = True
+                    if not pending_msg["turn_counted"]:
+                        model_tracker.record_turn(cleaned_mdl, count_turn=True)
+                        pending_msg["turn_counted"] = True
+                        counted_mids.add(mid)
+                    else:
+                        model_tracker.set_model(cleaned_mdl)
                 pending_msg["fresh"] = max(pending_msg["fresh"], inp_tok)
                 pending_msg["cr"] = max(pending_msg["cr"], cr_tok)
                 pending_msg["cw"] = max(pending_msg["cw"], cw_tok)
                 pending_msg["out"] = max(pending_msg["out"], out_tok)
             else:
+                turn_counted = bool(mid and mid in counted_mids)
+                if not turn_counted and cleaned_mdl:
+                    model_tracker.record_turn(cleaned_mdl, count_turn=True)
+                    seen_any_model = True
+                    turn_counted = True
+                    if mid:
+                        counted_mids.add(mid)
                 pending_msg = {
-                    "mid": mid or "",
-                    "mdl": mdl_s,
+                    "mid": mid,
+                    "mdl": cleaned_mdl or mdl_s,
                     "fresh": inp_tok,
                     "cr": cr_tok,
                     "cw": cw_tok,
                     "out": out_tok,
+                    "turn_counted": turn_counted,
                 }
             txt_parts = []
             blocks = msg.get("content")

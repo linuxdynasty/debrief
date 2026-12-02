@@ -18,7 +18,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
-from debrief_routing import ModelTurnTracker, finalize_routing_meta
+from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
 
 _CURSOR_ROLES = frozenset({"user", "assistant", "system", "tool"})
 _FOREIGN_TYPES = frozenset({
@@ -191,31 +191,37 @@ def _usage_tuple(usage):
     pt_details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
     in_details = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
 
-    has_anthropic_cache = any(
+    has_input_tokens = any(k in usage and usage[k] is not None for k in ("input_tokens", "inputTokens"))
+    has_prompt_tokens = any(k in usage and usage[k] is not None for k in ("prompt_tokens", "promptTokens"))
+    has_anthropic_cache_key = any(
         k in usage and usage[k] is not None
         for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cacheReadTokens", "cacheWriteTokens")
     )
-    has_openai_fields = (
-        ("prompt_tokens" in usage and usage["prompt_tokens"] is not None)
-        or ("cached_tokens" in usage and usage["cached_tokens"] is not None)
+    has_openai_cache = (
+        ("cached_tokens" in usage and usage["cached_tokens"] is not None)
         or ("cached_input_tokens" in usage and usage["cached_input_tokens"] is not None)
         or ("cached_tokens" in pt_details and pt_details["cached_tokens"] is not None)
         or ("cached_tokens" in in_details and in_details["cached_tokens"] is not None)
     )
 
-    if has_anthropic_cache or not has_openai_fields:
-        fresh = max(0, safe_int(_first_present(usage, "input_tokens", "inputTokens", "prompt_tokens"), 0))
-        cr = max(0, safe_int(_first_present(usage, "cache_read_input_tokens", "cacheReadTokens"), 0))
-        cw = max(0, safe_int(_first_present(usage, "cache_creation_input_tokens", "cacheWriteTokens"), 0))
-        return fresh, out_tok, cr, cw
+    ant_cr = max(0, safe_int(_first_present(usage, "cache_read_input_tokens", "cacheReadTokens"), 0))
+    ant_cw = max(0, safe_int(_first_present(usage, "cache_creation_input_tokens", "cacheWriteTokens"), 0))
+    oai_cr_raw = _first_present(usage, "cached_tokens", "cached_input_tokens")
+    if not oai_cr_raw:
+        oai_cr_raw = _first_present(pt_details, "cached_tokens") or _first_present(in_details, "cached_tokens")
+    oai_cr = max(0, safe_int(oai_cr_raw, 0))
 
-    raw_in = max(0, safe_int(_first_present(usage, "prompt_tokens", "input_tokens", "inputTokens"), 0))
-    cr_raw = _first_present(usage, "cached_tokens", "cached_input_tokens")
-    if not cr_raw:
-        cr_raw = _first_present(pt_details, "cached_tokens") or _first_present(in_details, "cached_tokens")
-    cr = max(0, safe_int(cr_raw, 0))
-    fresh = max(0, raw_in - cr)
-    return fresh, out_tok, cr, 0
+    if has_input_tokens and not has_prompt_tokens and (
+        ant_cr > 0 or ant_cw > 0 or (has_anthropic_cache_key and not has_openai_cache)
+    ):
+        fresh = max(0, safe_int(_first_present(usage, "input_tokens", "inputTokens"), 0))
+        return fresh, out_tok, ant_cr, ant_cw
+
+    raw_in = max(0, safe_int(_first_present(usage, "prompt_tokens", "promptTokens", "input_tokens", "inputTokens"), 0))
+    cr = oai_cr or ant_cr
+    cw = ant_cw
+    fresh = max(0, raw_in - cr - cw)
+    return fresh, out_tok, cr, cw
 
 
 def _iter_tool_uses(content, tool_calls):
@@ -289,7 +295,8 @@ def extract_session(path, mtime=0.0):
     tokens = [0, 0, 0, 0]  # [fresh_in, out, cache_read, cache_write]
     post_tokens = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
     post_err = defaultdict(float)
-    seen_mids, flushed_usage = set(), {}
+    seen_mids, counted_mids, flushed_usage = set(), set(), {}
+    seen_any_model = False
     pending_msg = None
 
     def _flush_pending():
@@ -298,7 +305,12 @@ def extract_session(path, mtime=0.0):
             return
         mid, mdl = pending_msg["mid"], pending_msg["mdl"]
         f, out_t, cr, cw = pending_msg["fresh"], pending_msg["out"], pending_msg["cr"], pending_msg["cw"]
+        turn_counted = pending_msg["turn_counted"]
         pending_msg = None
+        if not turn_counted and (clean_model_name(mdl) or (not mdl and seen_any_model)):
+            model_tracker.record_turn(mdl, count_turn=True)
+            if mid:
+                counted_mids.add(mid)
         if mid:
             pf, po, pcr, pcw = flushed_usage.get(mid, (0, 0, 0, 0))
             df, do, dcr, dcw = max(0, f - pf), max(0, out_t - po), max(0, cr - pcr), max(0, cw - pcw)
@@ -373,7 +385,8 @@ def extract_session(path, mtime=0.0):
             hooks.note_compaction()
 
         if role == "assistant":
-            mid = msg.get("id") or rec.get("requestId")
+            raw_mid = msg.get("id") if (isinstance(msg.get("id"), str) and msg.get("id").strip()) else rec.get("requestId")
+            mid = raw_mid.strip() if isinstance(raw_mid, str) else ""
             if pending_msg is not None and (not mid or mid != pending_msg["mid"]):
                 _flush_pending()
             is_new_turn = not mid or mid not in seen_mids
@@ -385,24 +398,37 @@ def extract_session(path, mtime=0.0):
                 last_assistant_ep = ep
             mdl = msg.get("model") or rec.get("model") or ""
             mdl_s = mdl.strip() if isinstance(mdl, str) else ""
-            if is_new_turn:
-                model_tracker.record_turn(mdl_s, count_turn=True)
+            cleaned_mdl = clean_model_name(mdl_s)
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else (
                 rec.get("usage") if isinstance(rec.get("usage"), dict) else {}
             )
             fresh_tok, out_tok, cr_tok, cw_tok = _usage_tuple(usage)
             if pending_msg is not None and mid and pending_msg["mid"] == mid:
-                if not pending_msg["mdl"] and mdl_s:
-                    pending_msg["mdl"] = mdl_s
-                    model_tracker.set_model(mdl_s)
+                if not clean_model_name(pending_msg["mdl"]) and cleaned_mdl:
+                    pending_msg["mdl"] = cleaned_mdl
+                    seen_any_model = True
+                    if not pending_msg["turn_counted"]:
+                        model_tracker.record_turn(cleaned_mdl, count_turn=True)
+                        pending_msg["turn_counted"] = True
+                        counted_mids.add(mid)
+                    else:
+                        model_tracker.set_model(cleaned_mdl)
                 pending_msg["fresh"] = max(pending_msg["fresh"], fresh_tok)
                 pending_msg["out"] = max(pending_msg["out"], out_tok)
                 pending_msg["cr"] = max(pending_msg["cr"], cr_tok)
                 pending_msg["cw"] = max(pending_msg["cw"], cw_tok)
             else:
+                turn_counted = bool(mid and mid in counted_mids)
+                if not turn_counted and cleaned_mdl:
+                    model_tracker.record_turn(cleaned_mdl, count_turn=True)
+                    seen_any_model = True
+                    turn_counted = True
+                    if mid:
+                        counted_mids.add(mid)
                 pending_msg = {
-                    "mid": mid or "", "mdl": mdl_s,
+                    "mid": mid, "mdl": cleaned_mdl or mdl_s,
                     "fresh": fresh_tok, "out": out_tok, "cr": cr_tok, "cw": cw_tok,
+                    "turn_counted": turn_counted,
                 }
 
             for uid, tname, inp in _iter_tool_uses(content, msg.get("tool_calls") or rec.get("tool_calls")):
