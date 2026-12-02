@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_int, safe_key  # noqa: E402
+from debrief_reviews import session_has_pr_join_signal  # noqa: E402
 from debrief_routing import (  # noqa: E402
     VALID_TASK_SHAPES,
     _SIMPLE_SHAPES,
@@ -75,22 +76,56 @@ def _meta_tokens(meta):
     return 0
 
 
-def _session_review_escapes(review_escapes, key, sid):
+def _session_review_escape_info(review_escapes, key, sid):
+    """Return (matched_entry, pr_escapes_list_or_None, fb_prs, fb_p0, fb_p1, fb_p2)."""
     if not isinstance(review_escapes, dict):
-        return 0
+        return False, None, 0, 0, 0, 0
     ps = review_escapes.get("per_session")
     src = ps if isinstance(ps, dict) else review_escapes
     for cand in (key, sid):
         val = src.get(cand)
-        if isinstance(val, int):
-            return max(0, val)
+        if isinstance(val, int) and not isinstance(val, bool):
+            n = max(0, val)
+            return True, None, n, 0, n, 0
         if isinstance(val, dict):
-            return max(
-                0,
-                safe_int(val.get("real_escape_prs"), 0)
-                or (safe_int(val.get("real_p1"), 0) + safe_int(val.get("real_p2"), 0)),
-            )
-    return 0
+            pe = val.get("pr_escapes")
+            if isinstance(pe, list):
+                return True, pe, 0, 0, 0, 0
+            p0 = max(0, safe_int(val.get("real_p0"), 0) or safe_int(val.get("escaped_p0"), 0))
+            p1 = max(0, safe_int(val.get("real_p1"), 0) or safe_int(val.get("escaped_p1"), 0))
+            p2 = max(0, safe_int(val.get("real_p2"), 0))
+            prs = max(0, safe_int(val.get("real_escape_prs"), 0) or (p0 + p1 + p2))
+            return True, None, prs, p0, p1, p2
+    return False, None, 0, 0, 0, 0
+
+
+def _merge_pr_escapes(target_map, pr_escapes_list):
+    for pe in pr_escapes_list or ():
+        if not isinstance(pe, dict):
+            continue
+        pk = str(pe.get("pr_key") or "").strip().lower()
+        if not pk:
+            continue
+        p0 = max(0, safe_int(pe.get("p0"), 0))
+        p1 = max(0, safe_int(pe.get("p1"), 0))
+        p2 = max(0, safe_int(pe.get("p2"), 0))
+        has_esc = bool(pe.get("has_escape")) or (p0 + p1 + p2 > 0)
+        cur = target_map.get(pk)
+        if cur is None:
+            target_map[pk] = {"p0": p0, "p1": p1, "p2": p2, "has_escape": has_esc}
+        else:
+            cur["p0"] = max(cur["p0"], p0)
+            cur["p1"] = max(cur["p1"], p1)
+            cur["p2"] = max(cur["p2"], p2)
+            cur["has_escape"] = cur["has_escape"] or has_esc
+
+
+def _summarize_escapes(pr_map, fb_prs, fb_p0, fb_p1, fb_p2):
+    esc_prs = sum(1 for v in pr_map.values() if v["has_escape"]) + fb_prs
+    p0 = sum(v["p0"] for v in pr_map.values()) + fb_p0
+    p1 = sum(v["p1"] for v in pr_map.values()) + fb_p1
+    p2 = sum(v["p2"] for v in pr_map.values()) + fb_p2
+    return esc_prs, p0, p1, p2
 
 
 def _resolve_role(key, meta, child_keys, parent_of, metas_dict):
@@ -179,7 +214,13 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
         tier = row["model_tier"]
         sr = row["success_rate"]
         esc_rate = row["sessions_with_escalation"] / float(n)
-        escape_rate = row["review_escapes"] / float(n)
+        esc_unavail = (
+            row.get("pr_join_coverage") == "unavailable"
+            or row.get("review_escapes") is None
+            or ("escaped_p1" in row and row.get("escaped_p1") is None)
+        )
+        rev_esc_cnt = 0 if esc_unavail else safe_int(row.get("review_escapes"), 0)
+        escape_rate = rev_esc_cnt / float(n)
         cf = row["check_failures"]
         cf_per_sess = cf / float(n)
         c_loops = row["check_retry_loops"]
@@ -198,8 +239,8 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
             if cf_per_sess >= 1.0 or c_loops >= 2 or (c_runs >= 3 and c_fail_rate >= 0.35):
                 loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
                 reasons.append(f"{cf} check failure(s) ({cf_per_sess:.1f}/sess{loop_txt})")
-            if row["review_escapes"] >= 1 and escape_rate >= 0.30:
-                reasons.append(f"{row['review_escapes']} PR review escape(s)")
+            if not esc_unavail and rev_esc_cnt >= 1 and escape_rate >= 0.30:
+                reasons.append(f"{rev_esc_cnt} PR review escape(s)")
             if srow and srow["sampled"] >= 3 and srow["miss_rate_pct"] >= 20.0:
                 reasons.append(f"{srow['misses']}/{srow['sampled']} shadow-rerun silent misses ({srow['miss_rate_pct']:.1f}%)")
             if np_per_sess >= 2.0 or np_rate >= 0.25:
@@ -230,9 +271,14 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 if sh_h == harness and sh_s == shape
             ]
             shadow_ok = (not shape_shadow_misses) or (max(shape_shadow_misses) < 10.0)
+            escapes_ok = (
+                (not esc_unavail and rev_esc_cnt == 0)
+                if shape == "small_edit_or_format"
+                else (esc_unavail or rev_esc_cnt == 0)
+            )
             if (
                 clean_outcome
-                and row["review_escapes"] == 0
+                and escapes_ok
                 and row["sessions_with_escalation"] == 0
                 and cf_per_sess <= 0.1
                 and c_loops == 0
@@ -244,6 +290,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 alt = _same_harness_model_hint(models_by_harness_tier, harness, lower_tier)
                 alt_hint = f" (e.g. {alt})" if alt else ""
                 sr_txt = f", {sr:.0f}% success" if sr is not None else ""
+                esc_txt = "PR escapes n/a" if esc_unavail else "0 escapes"
                 recs.append({
                     "action": "DOWNGRADE",
                     "priority": "P2",
@@ -254,7 +301,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                     "suggested_tier": lower_tier,
                     "sessions": n,
                     "target": f"{harness}:{model} ({shape})",
-                    "reason": f"{n} frontier {model} sessions in {harness} on simple {shape} tasks ran cleanly ({row['errors_per_session']:.1f} errors/sess, 0 escapes{sr_txt}).",
+                    "reason": f"{n} frontier {model} sessions in {harness} on simple {shape} tasks ran cleanly ({row['errors_per_session']:.1f} errors/sess, {esc_txt}{sr_txt}).",
                     "suggestion": f"Downgrade {shape} tasks in {harness} from {model} to a {lower_tier}-tier model{alt_hint} within {harness}.",
                 })
 
@@ -285,6 +332,11 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "unchecked_side_effects": [],
             "unchecked_side_effects_count": 0,
             "overrouted_frontier_pct": 0.0,
+            "review_escapes": 0,
+            "escaped_p0": 0,
+            "escaped_p1": 0,
+            "escaped_p2": 0,
+            "pr_join_coverage_by_harness": {},
             "shadow_audit": shadow_audit,
             "recommendations": [],
         }
@@ -309,13 +361,22 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
     shape_buckets = defaultdict(lambda: {
         "sessions": 0, "tokens": 0, "tool_calls": 0, "tool_errors": 0,
         "non_path_errors": 0, "check_runs": 0, "check_failures": 0, "check_retry_loops": 0,
-        "escalations": 0, "sessions_with_escalation": 0, "review_escapes": 0,
+        "escalations": 0, "sessions_with_escalation": 0,
+        "pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0,
         "outcomes": Counter(), "facets_count": 0,
     })
     role_buckets = defaultdict(lambda: {
         "sessions": 0, "tokens": 0, "tool_errors": 0, "escalations": 0,
-        "review_escapes": 0, "outcomes": Counter(), "facets_count": 0,
+        "pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0,
+        "outcomes": Counter(), "facets_count": 0,
     })
+    harness_escapes = defaultdict(lambda: {
+        "pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0,
+    })
+    total_escapes = {"pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0}
+    harness_total_sessions = Counter()
+    harness_joinable_sessions = Counter()
+    harness_matched_sessions = Counter()
     trans_pairs = defaultdict(lambda: {"count": 0, "err_sum": 0})
     total_trans = up_cnt = down_cnt = lat_cnt = sess_with_esc = 0
     simple_total = simple_frontier = 0
@@ -349,7 +410,14 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         else:
             c_fails = sum(safe_int(v, 0) for v in (m.get("check_failures") or {}).values()) if isinstance(m.get("check_failures"), dict) else 0
         c_loops = max(0, safe_int(m.get("check_retry_loops"), 0))
-        r_esc = _session_review_escapes(review_escapes, k, sid)
+        esc_matched, pe_list, fb_prs, fb_p0, fb_p1, fb_p2 = _session_review_escape_info(
+            review_escapes, k, sid
+        )
+        harness_total_sessions[harness] += 1
+        if session_has_pr_join_signal(m):
+            harness_joinable_sessions[harness] += 1
+        if esc_matched:
+            harness_matched_sessions[harness] += 1
 
         transitions = m.get("model_transitions") if isinstance(m.get("model_transitions"), list) else []
         sess_up = 0
@@ -437,6 +505,15 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         facet = facets.get(k) if isinstance(facets.get(k), dict) else None
         outcome = str(facet.get("outcome") or "") if facet else ""
 
+        def _acc_esc(bkt):
+            if pe_list is not None:
+                _merge_pr_escapes(bkt["pr_escapes"], pe_list)
+            else:
+                bkt["fb_prs"] += fb_prs
+                bkt["fb_p0"] += fb_p0
+                bkt["fb_p1"] += fb_p1
+                bkt["fb_p2"] += fb_p2
+
         sb = shape_buckets[(shape, harness, model, tier)]
         sb["sessions"] += 1
         sb["tokens"] += tokens
@@ -449,7 +526,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         sb["escalations"] += sess_up
         if sess_up > 0:
             sb["sessions_with_escalation"] += 1
-        sb["review_escapes"] += r_esc
+        _acc_esc(sb)
         if outcome:
             sb["outcomes"][outcome] += 1
             sb["facets_count"] += 1
@@ -460,16 +537,52 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         rb["tokens"] += tokens
         rb["tool_errors"] += t_errs
         rb["escalations"] += sess_up
-        rb["review_escapes"] += r_esc
+        _acc_esc(rb)
         if outcome:
             rb["outcomes"][outcome] += 1
             rb["facets_count"] += 1
+
+        _acc_esc(harness_escapes[harness])
+        _acc_esc(total_escapes)
 
     def _success_rate(outcomes_ctr, f_cnt):
         if f_cnt <= 0:
             return None
         good = outcomes_ctr.get("fully_achieved", 0) + outcomes_ctr.get("mostly_achieved", 0)
         return round(100.0 * good / float(f_cnt), 1)
+
+    has_reviews = isinstance(review_escapes, dict) and bool(review_escapes)
+    rev_cov_map = review_escapes.get("harness_join_coverage") if isinstance(review_escapes, dict) else None
+    rev_bh_map = review_escapes.get("by_harness") if isinstance(review_escapes, dict) else None
+    harness_coverage = {}
+    pr_join_coverage_by_harness = {}
+    for h in sorted(harness_total_sessions):
+        cov_hint = rev_cov_map.get(h) if isinstance(rev_cov_map, dict) and isinstance(rev_cov_map.get(h), dict) else {}
+        bh_hint = rev_bh_map.get(h) if isinstance(rev_bh_map, dict) and isinstance(rev_bh_map.get(h), dict) else {}
+        joinable_n = max(harness_joinable_sessions[h], safe_int(cov_hint.get("joinable_sessions"), 0))
+        hint_prs = max(safe_int(cov_hint.get("joined_prs"), 0), safe_int(bh_hint.get("prs"), 0))
+        joined_pr_n = (
+            hint_prs
+            if (cov_hint or bh_hint)
+            else (len(harness_escapes[h]["pr_escapes"]) or harness_matched_sessions[h])
+        )
+        if not has_reviews:
+            cov = "not_loaded"
+        elif joinable_n > 0 or joined_pr_n > 0 or harness_matched_sessions[h] > 0:
+            cov = "available"
+        else:
+            cov = "unavailable"
+        harness_coverage[h] = cov
+        he = harness_escapes[h]
+        _, hp0, hp1, _ = _summarize_escapes(he["pr_escapes"], he["fb_prs"], he["fb_p0"], he["fb_p1"], he["fb_p2"])
+        pr_join_coverage_by_harness[h] = {
+            "total_sessions": harness_total_sessions[h],
+            "joinable_sessions": joinable_n,
+            "joined_prs": joined_pr_n,
+            "pr_join_coverage": cov,
+            "escaped_p0": None if cov == "unavailable" else hp0,
+            "escaped_p1": None if cov == "unavailable" else hp1,
+        }
 
     shadow_by_key = {}
     if isinstance(shadow_audit, dict):
@@ -480,6 +593,9 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
     by_shape_rows = []
     for (shape, harness, model, tier), b in sorted(shape_buckets.items(), key=lambda kv: (-kv[1]["sessions"], kv[0])):
         n = b["sessions"]
+        cov = harness_coverage.get(harness, "not_loaded")
+        esc_prs, ep0, ep1, ep2 = _summarize_escapes(b["pr_escapes"], b["fb_prs"], b["fb_p0"], b["fb_p1"], b["fb_p2"])
+        unavail = cov == "unavailable"
         row_out = {
             "task_shape": shape,
             "harness": harness,
@@ -501,7 +617,11 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "check_retry_loops": b["check_retry_loops"],
             "escalations": b["escalations"],
             "sessions_with_escalation": b["sessions_with_escalation"],
-            "review_escapes": b["review_escapes"],
+            "pr_join_coverage": cov,
+            "review_escapes": None if unavail else esc_prs,
+            "escaped_p0": None if unavail else ep0,
+            "escaped_p1": None if unavail else ep1,
+            "escaped_p2": None if unavail else ep2,
             "outcomes": dict(b["outcomes"]),
             "facets_count": b["facets_count"],
             "success_rate": _success_rate(b["outcomes"], b["facets_count"]),
@@ -519,6 +639,9 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         key=lambda kv: (0 if kv[0][0] == "main" else 1, -kv[1]["sessions"], kv[0]),
     ):
         n = b["sessions"]
+        cov = harness_coverage.get(harness, "not_loaded")
+        esc_prs, ep0, ep1, ep2 = _summarize_escapes(b["pr_escapes"], b["fb_prs"], b["fb_p0"], b["fb_p1"], b["fb_p2"])
+        unavail = cov == "unavailable"
         by_role_rows.append({
             "role": role,
             "harness": harness,
@@ -529,7 +652,11 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "avg_tokens": int(round(b["tokens"] / float(n))) if n else 0,
             "tool_errors": b["tool_errors"],
             "escalations": b["escalations"],
-            "review_escapes": b["review_escapes"],
+            "pr_join_coverage": cov,
+            "review_escapes": None if unavail else esc_prs,
+            "escaped_p0": None if unavail else ep0,
+            "escaped_p1": None if unavail else ep1,
+            "escaped_p2": None if unavail else ep2,
             "success_rate": _success_rate(b["outcomes"], b["facets_count"]),
         })
 
@@ -552,6 +679,16 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         by_shape_rows, unchecked, models_by_harness_tier, shadow_by_key=shadow_by_key
     )
     total_sessions = len(metas_dict)
+    tot_esc, tot_p0, tot_p1, tot_p2 = _summarize_escapes(
+        total_escapes["pr_escapes"],
+        total_escapes["fb_prs"],
+        total_escapes["fb_p0"],
+        total_escapes["fb_p1"],
+        total_escapes["fb_p2"],
+    )
+    all_unavail = has_reviews and bool(harness_coverage) and all(
+        c == "unavailable" for c in harness_coverage.values()
+    )
     return {
         "sessions_analyzed": total_sessions,
         "by_shape_model": by_shape_rows,
@@ -568,6 +705,11 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         "unchecked_side_effects": unchecked,
         "unchecked_side_effects_count": len(unchecked),
         "overrouted_frontier_pct": round(100.0 * simple_frontier / float(simple_total), 1) if simple_total > 0 else 0.0,
+        "review_escapes": None if all_unavail else tot_esc,
+        "escaped_p0": None if all_unavail else tot_p0,
+        "escaped_p1": None if all_unavail else tot_p1,
+        "escaped_p2": None if all_unavail else tot_p2,
+        "pr_join_coverage_by_harness": pr_join_coverage_by_harness,
         "shadow_audit": shadow_audit,
         "recommendations": recs,
     }

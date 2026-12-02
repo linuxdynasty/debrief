@@ -52,6 +52,28 @@ def _fmt_pct(val):
     return f"{safe_float(val, 0.0):.1f}%"
 
 
+def _fmt_review_escapes(row):
+    cov = str(row.get("pr_join_coverage") or "").strip().lower()
+    if (
+        cov == "unavailable"
+        or ("escaped_p1" in row and row.get("escaped_p1") is None)
+        or ("review_escapes" in row and row.get("review_escapes") is None)
+    ):
+        return '<span class="muted" title="No joinable branch, commit, or PR ref signals for this harness">n/a</span>'
+    esc_prs = safe_int(row.get("review_escapes"), 0)
+    p0 = safe_int(row.get("escaped_p0"), 0)
+    p1 = safe_int(row.get("escaped_p1"), 0)
+    if esc_prs == 0 and p0 == 0 and p1 == 0:
+        return "0"
+    if p0 > 0 and p1 > 0:
+        return _e(f"{esc_prs:,} ({p0:,} P0, {p1:,} P1)")
+    if p0 > 0:
+        return _e(f"{esc_prs:,} ({p0:,} P0)")
+    if p1 > 0 and p1 != esc_prs:
+        return _e(f"{esc_prs:,} ({p1:,} P1)")
+    return _e(f"{esc_prs:,}")
+
+
 def _shape_label(shape):
     return _SHAPE_LABELS.get(str(shape or ""), str(shape or "unknown").replace("_", " ").title())
 
@@ -193,7 +215,7 @@ def render_model_routing_card(agg):
             f'<td class="num">{err_rate_pct:.1f}%</td>'
             f'<td class="num">{_e(cf_txt)}</td>'
             f'<td class="num">{safe_int(row.get("escalations"), 0):,}</td>'
-            f'<td class="num">{safe_int(row.get("review_escapes"), 0):,}</td>'
+            f'<td class="num">{_fmt_review_escapes(row)}</td>'
             f'<td class="num">{_e(_fmt_pct(row.get("success_rate")))}</td>'
             f'</tr>'
         )
@@ -311,7 +333,8 @@ def render_model_routing_card(agg):
         'concrete check failures/retry loops, PR review escapes, shadow-rerun silent misses, or high non-path errors); '
         '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (n&ge;3); '
         '<strong>ADD_CHECK</strong> flags fast-tier remote/non-temp irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
-        'without a stronger-tier check. Recommendations never cross harnesses.'
+        'without a stronger-tier check. Recommendations never cross harnesses. '
+        'Review Escapes shows <code>n/a</code> when a harness has no joinable branch, commit, or PR ref signals in the window.'
         '</p></details>'
     )
     return (

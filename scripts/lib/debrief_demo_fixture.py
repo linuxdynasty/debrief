@@ -409,6 +409,8 @@ def _build_demo_model_routing():
                 "side_effects": [dict(se) for se in side_effects],
                 "checked_by_stronger_tier": False,
             }
+            if harness == "muse" and not parent_id:
+                metas[key]["branch"] = f"feat/atlas-muse-{idx:03d}"
             facets[key] = {"outcome": outcome}
     review_escapes = {
         "per_session": {

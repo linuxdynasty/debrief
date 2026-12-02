@@ -35,6 +35,17 @@ BADGE_SEV_RE = re.compile(
     r"(?:img\.shields\.io/badge/|\b)(P[0-3])(?:\s*Badge|\b|\]|\*\*)", re.I
 )
 WORD_SEV_RE = re.compile(r"\b(critical|blocker|blocking|high|medium|warning|low|nit)\b", re.I)
+WORD_NEG_PREFIX_RE = re.compile(
+    r"(?:\b(?:not|no|non|never|neither|nor|hardly|barely|without|"
+    r"isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)"
+    r"(?:\s+(?:a|an|the|really|real|strictly|truly|very|quite|such|much|of|necessarily|actually|currently|considered)){0,3}"
+    r"[\s-]+)$",
+    re.I,
+)
+HIGH_BENIGN_SUFFIX_RE = re.compile(
+    r"^[\s-]+(?:level|confidence|water|throughput|volume|cardinality|frequency|latency)\b",
+    re.I,
+)
 REPEAT_RE = re.compile(r"\b(repeat(?:ed)?|still unfixed|prior round|from prior)\b", re.I)
 
 TIMING_NOISE_PHRASES = (
@@ -48,7 +59,7 @@ TIMING_NOISE_PHRASES = (
     "pending on this head",
     "no observed live",
     "not yet observed",
-    "needs eshu_postgres_test_dsn",
+    "test_dsn",
     "no pg_ctl",
     "ci not green on this head",
     "unrunnable in this sandbox",
@@ -201,6 +212,78 @@ def detect_reviewer_source(author_login, body):
     return "human"
 
 
+def _timing_noise_phrases():
+    raw = os.environ.get("DEBRIEF_TIMING_NOISE_PHRASES", "").strip()
+    if not raw:
+        return TIMING_NOISE_PHRASES
+    extra = []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                extra = [str(x).strip().lower() for x in parsed if str(x or "").strip()]
+        except Exception:
+            extra = []
+    else:
+        extra = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    return TIMING_NOISE_PHRASES + tuple(extra)
+
+
+def _match_word_severity(snippet):
+    """Match prose severity word while ignoring negated or benign-compound uses."""
+    for wm in WORD_SEV_RE.finditer(snippet):
+        w = wm.group(1).lower()
+        if WORD_NEG_PREFIX_RE.search(snippet[:wm.start()]):
+            continue
+        if w == "high" and HIGH_BENIGN_SUFFIX_RE.match(snippet[wm.end():]):
+            continue
+        if w in ("critical", "blocker", "blocking", "high"):
+            return "P1"
+        if w in ("medium", "warning"):
+            return "P2"
+        if w in ("low", "nit"):
+            return "P3"
+    return "ungraded"
+
+
+def _earliest_iso(timestamps):
+    best_ts, best_ep = "", 0.0
+    for raw in timestamps or ():
+        ts = str(raw or "").strip()
+        ep = parse_iso_epoch(ts)
+        if ep > 0.0 and (best_ep == 0.0 or ep < best_ep):
+            best_ts, best_ep = ts, ep
+    return best_ts
+
+
+def extract_first_review_at(reviews=None, threads=None, extra_review_ts=None):
+    """Return ISO timestamp of earliest real P0/P1 thread, else earliest review submission, else earliest thread."""
+    p01_ts = [
+        t.get("created_at") or t.get("createdAt") or ""
+        for t in (threads or ())
+        if isinstance(t, dict)
+        and str(t.get("severity") or "").upper() in ("P0", "P1")
+        and not bool(t.get("is_timing_noise"))
+    ]
+    ts = _earliest_iso(p01_ts)
+    if ts:
+        return ts
+    rev_ts = list(extra_review_ts or ()) + [
+        r.get("submitted_at") or r.get("submittedAt") or ""
+        for r in (reviews or ())
+        if isinstance(r, dict)
+    ]
+    ts = _earliest_iso(rev_ts)
+    if ts:
+        return ts
+    all_thread_ts = [
+        t.get("created_at") or t.get("createdAt") or ""
+        for t in (threads or ())
+        if isinstance(t, dict)
+    ]
+    return _earliest_iso(all_thread_ts)
+
+
 def parse_finding_meta(body, author_login="", reviewer_source="", path=""):
     """Extract content-free severity, category, timing-noise, and repeat flags."""
     txt = str(body or "")
@@ -216,15 +299,7 @@ def parse_finding_meta(body, author_login="", reviewer_source="", path=""):
         if bm:
             sev = bm.group(1).upper()
         else:
-            wm = WORD_SEV_RE.search(txt[:400])
-            if wm:
-                w = wm.group(1).lower()
-                if w in ("critical", "blocker", "blocking", "high"):
-                    sev = "P1"
-                elif w in ("medium", "warning"):
-                    sev = "P2"
-                elif w in ("low", "nit"):
-                    sev = "P3"
+            sev = _match_word_severity(txt[:400])
         if any(k in low for k in ("ci pending", "not yet observed", "sandbox has no database", "blocked offline")):
             cat = "runtime-proof-gap"
         elif any(k in low for k in ("overclaim", "overstates", "contradicts", "pr description", "pr body", "claim")):
@@ -242,8 +317,13 @@ def parse_finding_meta(body, author_login="", reviewer_source="", path=""):
         elif any(k in low for k in ("security", "injection", "secret", "auth")):
             cat = "security"
 
-    is_advisory = "advisory" in low[:260] or "non-blocking" in low[:260]
-    is_timing_noise = cat in ("runtime-proof-gap", "missing-proof") and any(p in low for p in TIMING_NOISE_PHRASES)
+    is_advisory = any(
+        p in low[:260]
+        for p in ("advisory", "non-blocking", "non blocking", "not blocking", "isn't blocking", "isn’t blocking", "not a blocker")
+    )
+    is_timing_noise = cat in ("runtime-proof-gap", "missing-proof") and any(
+        p in low for p in _timing_noise_phrases()
+    )
     return {
         "reviewer_source": src,
         "severity": sev,
@@ -263,10 +343,13 @@ def normalize_pr_node(node, repo_slug=""):
     ]
     commits = [c for c in commits if c]
 
-    reviews_out, review_src_by_sha = [], {}
+    reviews_out, review_src_by_sha, all_review_ts = [], {}, []
     for rn in (node.get("reviews") or {}).get("nodes") or []:
         if not isinstance(rn, dict):
             continue
+        sub_at = str(rn.get("submittedAt") or "")
+        if sub_at:
+            all_review_ts.append(sub_at)
         body = str(rn.get("body") or "").strip()
         if not body:
             continue
@@ -285,7 +368,7 @@ def normalize_pr_node(node, repo_slug=""):
         reviews_out.append({
             "reviewer_source": src,
             "state": str(rn.get("state") or ""),
-            "submitted_at": str(rn.get("submittedAt") or ""),
+            "submitted_at": sub_at,
             "commit": sha[:12],
             "counts": counts,
             "mentions_repeat": bool(REPEAT_RE.search(body[:450])),
@@ -334,6 +417,9 @@ def normalize_pr_node(node, repo_slug=""):
             "is_outdated": bool(tn.get("isOutdated")),
         })
 
+    first_review_at = extract_first_review_at(
+        reviews_out, threads_out, extra_review_ts=all_review_ts
+    )
     return {
         "repo": repo_slug,
         "number": safe_int(node.get("number"), 0),
@@ -342,6 +428,7 @@ def normalize_pr_node(node, repo_slug=""):
         "created_at": str(node.get("createdAt") or ""),
         "updated_at": str(node.get("updatedAt") or ""),
         "merged_at": str(node.get("mergedAt") or ""),
+        "first_review_at": first_review_at,
         "commits": [c[:12] for c in commits],
         "reviews": reviews_out,
         "threads": threads_out,

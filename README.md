@@ -328,6 +328,7 @@ Reports and snapshots are written under `$DEBRIEF_DATA_DIR/debrief-reports/` (de
 | `DEBRIEF_ALIASES_FILE` | *(none)* | Optional TSV (`alias<TAB>canonical`) for normalizing renamed skills |
 | `DEBRIEF_SKILLS_DIRS` | *(auto-discovered)* | Colon-separated skill directories; when set (or when `--skills-dir` is passed), strictly overrides automatic discovery across global harness dirs and repo-local skill trees |
 | `DEBRIEF_MODEL_TIERS_FILE` | *(built-in heuristic)* | Optional JSON map of exact model name, glob pattern, or substring → `"fast"`, `"standard"`, or `"frontier"` for the Model Routing Scorecard |
+| `DEBRIEF_TIMING_NOISE_PHRASES` | *(base `TIMING_NOISE_PHRASES`)* | Optional comma-separated list or JSON array appended to PR review timing-noise exclusion phrases |
 | `CURSOR_PROJECTS_DIR` | `~/.cursor/projects` | Override Cursor projects root directory for mining `agent-transcripts/*.jsonl` |
 | `DEBRIEF_TELEMETRY_OFF` | `0` | Set to `1` to disable hook telemetry emission |
 
