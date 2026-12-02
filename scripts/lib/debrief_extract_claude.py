@@ -3,6 +3,7 @@
 import os
 import re
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from debrief_common import (
     META_SCHEMA_VERSION,
@@ -23,7 +24,7 @@ from debrief_common import (
 )
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
-from debrief_routing import ModelTurnTracker, finalize_routing_meta
+from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
 
 
 def _claude_config_dir():
@@ -107,17 +108,23 @@ def discover(roots, since_epoch):
 
 
 def _parent_from_path(path):
-    """Detect ~/.claude/projects/<proj>/<parent-uuid>/subagents/agent-*.jsonl."""
-    parts = os.path.normpath(path).split(os.sep)
-    if len(parts) >= 3 and parts[-2] == "subagents":
-        return parts[-3]
+    """Detect <parent-id> under .../<parent-id>/subagents/**/agent-*.jsonl at any depth."""
+    parts = Path(os.path.normpath(path)).parts
+    for i in range(len(parts) - 2, 0, -1):
+        if parts[i] == "subagents":
+            cand = parts[i - 1]
+            if cand and cand not in ("/", os.sep, ".", ".."):
+                return cand
     return None
 
 
 def _project_from_path(path):
-    parts = os.path.normpath(path).split(os.sep)
-    if len(parts) >= 4 and parts[-2] == "subagents":
-        return parts[-4]
+    parts = Path(os.path.normpath(path)).parts
+    for i in range(2, len(parts) - 1):
+        if parts[i] == "subagents":
+            cand = parts[i - 2]
+            if cand and cand not in ("/", os.sep, ".", ".."):
+                return cand
     return os.path.basename(os.path.dirname(path))
 
 
@@ -316,6 +323,12 @@ def extract_session(path, mtime=0.0):
     created_team = False
 
     for rec in load_json_lines(path):
+        if not parent_id and (rec.get("isSidechain") is True or sess_id.startswith("agent-")):
+            rec_sid = rec.get("sessionId")
+            if isinstance(rec_sid, str):
+                rec_sid = rec_sid.strip()[:120]
+                if rec_sid and rec_sid != sess_id:
+                    parent_id = rec_sid
         if not team_id:
             tn = rec.get("teamName") or rec.get("team_name")
             if isinstance(tn, str) and tn.strip():
@@ -352,8 +365,9 @@ def extract_session(path, mtime=0.0):
             if ep is not None:
                 last_assistant_ep = ep
             mdl = msg.get("model")
-            if isinstance(mdl, str) and mdl:
-                session_models[mdl[:60]] += 1
+            clean_mdl = clean_model_name(mdl) if isinstance(mdl, str) else ""
+            if clean_mdl:
+                session_models[clean_mdl] += 1
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
             inp_tok = max(0, safe_int(usage.get("input_tokens"), 0))
             cw_tok = max(0, safe_int(usage.get("cache_creation_input_tokens"), 0))

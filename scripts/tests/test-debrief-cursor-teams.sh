@@ -285,7 +285,7 @@ printf '{"record_type":"event","payload_type":"runtime.session"}\n' >"${CUR_DIR}
 printf '{"type":"session","version":3,"id":"pi1"}\n' >"${CUR_DIR}/foreign-pi.jsonl"
 printf '{"foo":"bar","baz":123}\n' >"${CUR_DIR}/unrelated.jsonl"
 
-CURSOR_PROJECTS_DIR="${CUR_PROJ}" python3 -B - "${LIB}" "${CUR_DIR}" <<'PY' && ok "Cursor extractor: v8 meta parity, read-only SKILL.md guard, and strict _looks_like_cursor() rejection" || no "Cursor extractor"
+CURSOR_PROJECTS_DIR="${CUR_PROJ}" python3 -B - "${LIB}" "${CUR_DIR}" <<'PY' && ok "Cursor extractor: v9 meta parity, read-only SKILL.md guard, and strict _looks_like_cursor() rejection" || no "Cursor extractor"
 import os, sys
 sys.path.insert(0, sys.argv[1])
 import debrief_extract_cursor as EX
@@ -310,7 +310,7 @@ found = EX.discover(EX.default_roots(), 0)
 assert [os.path.basename(p) for p, _ in found] == ["cur-sess-001.jsonl"], found
 
 meta, dig = EX.extract_session(os.path.join(cdir, "cur-sess-001.jsonl"), 1795608070.0)
-assert meta["meta_version"] == 8, meta["meta_version"]
+assert meta["meta_version"] == 9, meta["meta_version"]
 assert meta["harness"] == "cursor", meta["harness"]
 assert meta["id"] == "cur-sess-001", meta["id"]
 assert meta["project"] == "/repo/my-cursor-app", meta["project"]
@@ -326,7 +326,7 @@ assert meta["git_commits"] == 1 and meta["git_pushes"] == 1, meta
 assert meta["tokens_in"] == 2200 and meta["tokens_out"] == 350, meta
 assert meta["tokens_cache_read"] == 300 and meta["tokens_cache_write"] == 100, meta
 assert "rp-cursor" in meta["post_load_attribution"], meta["post_load_attribution"]
-# v8 routing fields
+# v9 routing fields
 assert meta["primary_model"] == "claude-sonnet-4-5", meta["primary_model"]
 assert meta["model_tier"] == "standard", meta["model_tier"]
 assert meta["task_shape"] == "irreversible_side_effect", meta["task_shape"]

@@ -12,19 +12,45 @@ from debrief_routing import (  # noqa: E402
     _TIER_RANK,
     classify_model_tier,
     classify_task_shape,
+    clean_model_name,
     load_model_tier_overrides,
 )
 from debrief_topology import build_session_tree  # noqa: E402
 
 
 def _meta_primary_model(meta):
-    pm = str(meta.get("primary_model") or "").strip()
+    pm = clean_model_name(meta.get("primary_model"))
     if pm:
         return pm
+    tbm = meta.get("tokens_by_model")
+    if isinstance(tbm, dict):
+        valid_tbm = [
+            (clean_model_name(m), v)
+            for m, v in tbm.items()
+            if isinstance(v, dict)
+        ]
+        valid_tbm = [(m, v) for m, v in valid_tbm if m]
+        if valid_tbm:
+            return min(
+                valid_tbm,
+                key=lambda mv: (
+                    -safe_int(mv[1].get("turns"), 0),
+                    -(
+                        safe_int(mv[1].get("input"), 0)
+                        + safe_int(mv[1].get("output"), 0)
+                        + safe_int(mv[1].get("cache_read"), 0)
+                        + safe_int(mv[1].get("cache_write"), 0)
+                    ),
+                    mv[0],
+                ),
+            )[0]
     smod = meta.get("session_models")
     if isinstance(smod, dict) and smod:
-        return min(smod.keys(), key=lambda m: (-safe_int(smod[m], 0), str(m)))
-    return str(meta.get("model") or "").strip() or "unknown"
+        valid_smod = [(clean_model_name(m), safe_int(c, 0)) for m, c in smod.items()]
+        valid_smod = [(m, c) for m, c in valid_smod if m]
+        if valid_smod:
+            return min(valid_smod, key=lambda mc: (-mc[1], mc[0]))[0]
+    return clean_model_name(meta.get("model")) or "unknown"
 
 
 def _meta_tier(meta, model, overrides):
@@ -95,13 +121,27 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
     for item in unchecked:
         unck_groups[(item["harness"], item["model"])].append(item)
     for (harness, model), items in sorted(unck_groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        cmds = sorted({
-            str(se.get("command") or se.get("kind") or "")
-            for it in items
-            for se in (it.get("side_effects") or [])
-            if isinstance(se, dict)
-        })
-        cmd_str = ", ".join(cmds[:4]) or "irreversible action"
+        action_ctr = Counter()
+        for it in items:
+            for se in (it.get("side_effects") or []):
+                if not isinstance(se, dict):
+                    continue
+                cmd = str(se.get("command") or se.get("kind") or "").strip()
+                if cmd:
+                    action_ctr[cmd] += 1
+        ordered_actions = sorted(action_ctr.items(), key=lambda kv: (-kv[1], kv[0]))
+        action_counts = {cmd: cnt for cmd, cnt in ordered_actions}
+        cmd_str = ", ".join(cmd for cmd, _ in ordered_actions[:4]) or "irreversible action"
+        counts_str = ", ".join(f"{cmd} ×{cnt}" for cmd, cnt in ordered_actions[:4]) or "irreversible action"
+        sample_sessions = [
+            s[:16]
+            for s in sorted({
+                str(it.get("session_id") or "").strip()
+                for it in items
+                if str(it.get("session_id") or "").strip()
+            })[:3]
+        ]
+        sess_suffix = f"; sessions: {', '.join(sample_sessions)}" if sample_sessions else ""
         alt = (
             _same_harness_model_hint(models_by_harness_tier, harness, "frontier")
             or _same_harness_model_hint(models_by_harness_tier, harness, "standard")
@@ -116,8 +156,13 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
             "model_tier": "fast",
             "suggested_tier": "standard_or_frontier_check",
             "sessions": len(items),
+            "action_counts": action_counts,
+            "sample_sessions": sample_sessions,
             "target": f"{harness}:{model} (irreversible_side_effect)",
-            "reason": f"{len(items)} fast-tier {model} session(s) in {harness} ran irreversible side effects ({cmd_str}) without stronger-tier verification.",
+            "reason": (
+                f"{len(items)} fast-tier {model} session(s) in {harness} ran remote/non-temp "
+                f"irreversible side effects ({counts_str}{sess_suffix}) without stronger-tier verification."
+            ),
             "suggestion": f"Add a stronger-tier check{alt_hint} or pre-action gate within {harness} before {model} executes {cmd_str}.",
         })
 
@@ -332,16 +377,23 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
                 if tier != "fast":
                     tbm = m.get("tokens_by_model") if isinstance(m.get("tokens_by_model"), dict) else {}
                     fast_models = sorted(
-                        mn for mn in tbm if classify_model_tier(mn, overrides=overrides) == "fast"
+                        clean_model_name(mn)
+                        for mn in tbm
+                        if clean_model_name(mn) and classify_model_tier(mn, overrides=overrides) == "fast"
                     )
                     if fast_models:
                         se_model = fast_models[0]
+                flagged_se = (
+                    [se for se in side_effects if isinstance(se, dict) and se.get("tier") == "fast"]
+                    if se_has_tier
+                    else [se for se in side_effects if isinstance(se, dict)]
+                )
                 unchecked.append({
                     "session_id": sid,
                     "harness": harness,
                     "model": se_model,
                     "model_tier": "fast",
-                    "side_effects": side_effects,
+                    "side_effects": flagged_se,
                 })
 
         facet = facets.get(k) if isinstance(facets.get(k), dict) else None

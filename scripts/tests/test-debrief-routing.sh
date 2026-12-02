@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/tests/test-debrief-routing.sh — Behavioral suite for Wave 2:
 # Model Routing Scorecard (task_shape x model), ModelTurnTracker, side-effect
-# detection, all 6 extractors (META_SCHEMA_VERSION == 8), scorecard rules,
+# detection, all 6 extractors (META_SCHEMA_VERSION == 9), scorecard rules,
 # HTML card placement, agent brief, terminal summary, and snapshot diffs.
 set -euo pipefail
 
@@ -23,11 +23,11 @@ no() {
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 
-# 0. Fresh-interpreter import of debrief_routing_scorecard must have zero circular import errors.
-if python3 -B -c "import sys; sys.path.insert(0, sys.argv[1]); import debrief_routing_scorecard; assert callable(debrief_routing_scorecard.compute_routing_scorecard)" "${LIB}"; then
-	ok "fresh-interpreter import debrief_routing_scorecard has no circular import"
+# 0. Fresh-interpreter imports must have zero circular import errors.
+if python3 -B -c "import sys; sys.path.insert(0, sys.argv[1]); import debrief_side_effects, debrief_routing_scorecard; assert callable(debrief_side_effects.detect_side_effects) and callable(debrief_routing_scorecard.compute_routing_scorecard)" "${LIB}"; then
+	ok "fresh-interpreter import debrief_side_effects and debrief_routing_scorecard has no circular import"
 else
-	no "fresh-interpreter import debrief_routing_scorecard has no circular import"
+	no "fresh-interpreter import debrief_side_effects and debrief_routing_scorecard has no circular import"
 fi
 
 # 1. Task shapes (all 7 shapes + precedence), ModelTurnTracker, tier overrides, and side-effect detection.
@@ -48,7 +48,7 @@ from debrief_routing import (
     detect_side_effects,
 )
 
-assert META_SCHEMA_VERSION == 8, META_SCHEMA_VERSION
+assert META_SCHEMA_VERSION == 9, META_SCHEMA_VERSION
 
 # --- 7 task shapes + precedence ---
 assert len(VALID_TASK_SHAPES) == 7
@@ -79,6 +79,14 @@ assert classify_model_tier("claude-opus-4-6") == "frontier"
 assert classify_model_tier("gpt-5.2-codex") == "frontier"
 assert classify_model_tier("gemini-2.5-pro") == "frontier"
 assert classify_model_tier("my-internal-xyz") == "unknown"
+# Muse model tiers (muse-ember=fast, muse-spark=standard, muse-wonder=frontier) + codex-spark stays fast
+assert classify_model_tier("muse-ember-1.0") == "fast"
+assert classify_model_tier("muse-spark-1.3") == "standard"
+assert classify_model_tier("muse-wonder-full-1.0") == "frontier"
+assert classify_model_tier("gpt-5.3-codex-spark") == "fast"
+assert classify_model_tier("codex-spark") == "fast"
+assert classify_model_tier("<synthetic>") == "unknown"
+assert classify_model_tier("<synthetic-fast>") == "unknown"
 
 # DEBRIEF_MODEL_TIERS_FILE override (exact, glob, substring) + malformed/missing resilience
 tiers_path = os.path.join(work, "tiers.json")
@@ -165,8 +173,9 @@ pos_cmds = [
     "kubectl apply -f deploy.yaml -o yaml",
     "helm upgrade app ./chart",
     "helm install app ./chart -o json",
-    "rm -rf /tmp/secret-path/build",
+    "rm -rf ./secret-path/build",
     "psql -c 'DROP TABLE users; ALTER TABLE orders ADD COLUMN x INT'",
+    "psql \"$PROD_URL\" -c 'DROP DATABASE app'",
     "prisma migrate deploy",
     "alembic upgrade head",
 ]
@@ -177,8 +186,50 @@ assert se_pos["has_side_effects"] is True
 assert se_pos["checked_by_stronger_tier"] is False
 assert {"git_push", "gh_pr_merge", "gh_release", "publish", "infra_apply", "k8s_mutate", "helm_deploy", "destructive_rm", "ddl_migration"} <= kinds, kinds
 assert "kubectl apply" in cmds_out and "helm install" in cmds_out, cmds_out
+assert "DROP DATABASE" in cmds_out and "DROP TABLE" in cmds_out, cmds_out
 # Content-free / path-safe verification
-assert all("/tmp/secret-path" not in e["command"] and "users" not in e["command"] for e in se_pos["side_effects"]), cmds_out
+assert all("secret-path" not in e["command"] and "users" not in e["command"] for e in se_pos["side_effects"]), cmds_out
+
+# Additional positive side-effect checks: non-temp rm -rf, traversal, unknown var, mixed targets, remote K8s/Docker/DB
+for must_flag_cmd, expected_kind in [
+    ("rm -rf ./src", "destructive_rm"),
+    ("rm -rf /tmp/foo/../../etc", "destructive_rm"),
+    ('rm -rf "$UNKNOWN_VAR"', "destructive_rm"),
+    ("rm -rf /tmp/a ./real-dir", "destructive_rm"),
+    ('S=/tmp/a; S=/etc/foo; rm -rf "$S"', "destructive_rm"),
+    ('S=/etc; S=/tmp/safe rm -rf "$S"', "destructive_rm"),
+    ('TMPDIR=/etc && rm -rf "$TMPDIR/foo"', "destructive_rm"),
+    ("rm -rf '$TMPDIR/build'", "destructive_rm"),
+    ('rm -rf "${TMPDIR:-/etc}/foo"', "destructive_rm"),
+    ('rm -rf "${TMPDIR:-.}/build"', "destructive_rm"),
+    ('TMPDIR=/etc; tmp=$(mktemp -d); rm -rf "$tmp"', "destructive_rm"),
+    ('tmp=$(TMPDIR=/etc mktemp -d); rm -rf "$tmp"', "destructive_rm"),
+    ('tmp=$(mktemp -p/etc -d); rm -rf "$tmp"', "destructive_rm"),
+    ('psql "$PROD_URL" -c "DROP DATABASE app"', "ddl_migration"),
+    ('psql -c "DROP TABLE users"', "ddl_migration"),
+    ('psql -h localhost.prod.com -c "DROP TABLE users"', "ddl_migration"),
+    ('psql -h prod-db -c "ALTER TABLE cfg ADD COLUMN url TEXT DEFAULT \'http://localhost:3000\'"', "ddl_migration"),
+    ('psql -c "ALTER TABLE cfg ADD COLUMN url TEXT DEFAULT \'http://localhost:3000\'"', "ddl_migration"),
+    ('docker exec pg psql -c "DROP TABLE a" && psql "$PROD_URL" -c "DROP DATABASE prod"', "ddl_migration"),
+    ('pg_ctl -D /tmp/pgdata start && psql "$PROD_URL" -c "DROP DATABASE prod"', "ddl_migration"),
+    ('pg_ctl -D /tmp/pgdata start && psql -h prod.db.internal -c "DROP TABLE users"', "ddl_migration"),
+    ("docker push ghcr.io/org/app:1", "publish"),
+    ("docker push myorg/app:1", "publish"),
+    ("kubectl delete deployment/web", "k8s_mutate"),
+    ("kubectl --context prod-us-east delete pod foo", "k8s_mutate"),
+    ("kubectl --context kind-dev --context prod-us-east delete pod foo", "k8s_mutate"),
+    ("CTX=kind-dev; kubectl --context '$CTX' delete pod foo", "k8s_mutate"),
+    ("helm --kube-context prod upgrade app ./chart", "helm_deploy"),
+]:
+    res = detect_side_effects(commands=[must_flag_cmd], model_tier="fast")
+    assert res["has_side_effects"] is True and any(e["kind"] == expected_kind for e in res["side_effects"]), (must_flag_cmd, res)
+
+# ReDoS guard: adversarial repeated flags on docker must complete instantaneously
+import time
+t0 = time.monotonic()
+adv_cmd = "docker " + " ".join(["-a"] * 40) + ' psql -c "DROP TABLE users"'
+adv_res = detect_side_effects(commands=[adv_cmd], model_tier="fast")
+assert (time.monotonic() - t0) < 0.5 and adv_res["has_side_effects"] is True, adv_res
 
 # Chained commit + real push MUST still detect git push
 se_chain = detect_side_effects(commands=['git commit -m "docs: mention DROP TABLE" && git push origin main'], model_tier="fast")
@@ -196,6 +247,40 @@ neg_cmds = [
     "terraform plan",
     "rm -f temp.log",
     "rm -r old_dir",
+    # Temp/scratch rm -rf exclusions
+    "rm -rf /tmp/foo",
+    "rm -rf /private/tmp/claude-501/scratch",
+    "rm -rf /var/folders/ab/cd/T/scratch",
+    "rm -rf /tmp/foo 2>/dev/null",
+    'S=/private/tmp/x && rm -rf "$S"',
+    "S=/private/tmp/x; rm -rf $S/sub",
+    'tmp=$(mktemp -d) && rm -rf "$tmp"',
+    'rm -rf "$TMPDIR/build"',
+    'rm -rf "${TMPDIR}/build"',
+    'rm -rf "${TMPDIR:-/tmp}/build"',
+    # Local/ephemeral DB DDL exclusions
+    'psql "postgres://postgres@127.0.0.1:57149/postgres" -c "DROP DATABASE test_db"',
+    'docker compose exec postgres psql -c "DROP TABLE foo"',
+    'docker-compose exec postgres psql -c "DROP TABLE foo"',
+    'docker exec -i pg psql -c "ALTER TABLE x ADD COLUMN y INT"',
+    'podman exec pg psql -c "TRUNCATE TABLE bar"',
+    'psql -h localhost -c "TRUNCATE TABLE bar"',
+    'psql -h ::1 -c "DROP TABLE bar"',
+    'psql -h host.docker.internal -c "DROP TABLE bar"',
+    'pg_ctl -D /tmp/pgdata start && psql -c "DROP DATABASE local_probe"',
+    'pg_ctl -D /private/tmp/pgdata start && psql -c "DROP TABLE foo"',
+    'DATABASE_URL="postgres://postgres@127.0.0.1:5432/test" prisma migrate deploy',
+    # Local Docker registry & local K8s/Helm context exclusions
+    "docker push localhost:5000/app:dev",
+    "docker push 127.0.0.1:5000/org/app:latest",
+    "kubectl --context kind-dev delete pod foo",
+    "kubectl delete pod foo --context=docker-desktop",
+    "kubectl --context rancher-desktop patch deploy web",
+    "kubectl --context orbstack apply -f deploy.yaml",
+    "kubectl --context colima delete ns dev",
+    "helm --kube-context minikube upgrade app ./chart",
+    "helm --kube-context=k3d-local install app ./chart",
+    # Inspection / prose commands
     "echo 'git push origin main'",
     "grep 'DROP TABLE' migrations.sql",
     "gh release list",
@@ -257,7 +342,7 @@ else
 	no "task shapes, ModelTurnTracker, tier overrides, and side-effect detection"
 fi
 
-# 2. All 6 extractors emit META_SCHEMA_VERSION == 8 and full routing metadata while staying backward-compatible.
+# 2. All 6 extractors emit META_SCHEMA_VERSION == 9 and full routing metadata while staying backward-compatible.
 if python3 -B - "${LIB}" "${WORK}" <<'PYEOF'
 import json
 import os
@@ -300,7 +385,7 @@ with open(cl_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 cl_m, _ = ex_claude.extract_session(cl_p, mtime=1000.0)
-assert cl_m["meta_version"] == 8 and REQUIRED <= set(cl_m), cl_m
+assert cl_m["meta_version"] == 9 and REQUIRED <= set(cl_m), cl_m
 assert cl_m["task_shape"] == "irreversible_side_effect"
 assert cl_m["primary_model"] == "claude-opus-4-6" and cl_m["model_tier"] == "frontier", cl_m
 assert cl_m["checked_by_stronger_tier"] is True, cl_m
@@ -366,12 +451,12 @@ with open(cx_p, "w", encoding="utf-8") as fh:
         {"type": "session_meta", "timestamp": "2026-11-28T10:00:00Z", "payload": {"id": "cx-1", "cwd": "/repo/app"}},
         {"type": "turn_context", "timestamp": "2026-11-28T10:00:01Z", "payload": {"model": "gpt-5-mini"}},
         {"type": "response_item", "timestamp": "2026-11-28T10:00:02Z", "payload": {"type": "message", "role": "user", "content": "Clean build dir"}},
-        {"type": "response_item", "timestamp": "2026-11-28T10:00:03Z", "payload": {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": json.dumps({"cmd": "rm -rf /tmp/build"})}},
+        {"type": "response_item", "timestamp": "2026-11-28T10:00:03Z", "payload": {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": json.dumps({"cmd": "rm -rf ./build"})}},
         {"type": "token_usage_record", "timestamp": "2026-11-28T10:00:04Z", "payload": {"usage": {"input_tokens": 400, "output_tokens": 80, "cached_input_tokens": 100}}},
     ]:
         fh.write(json.dumps(rec) + "\n")
 cx_m, _ = ex_codex.extract_session(cx_p, mtime=1000.0)
-assert cx_m["meta_version"] == 8 and REQUIRED <= set(cx_m), cx_m
+assert cx_m["meta_version"] == 9 and REQUIRED <= set(cx_m), cx_m
 assert cx_m["primary_model"] == "gpt-5-mini" and cx_m["model_tier"] == "fast"
 assert cx_m["task_shape"] == "irreversible_side_effect" and cx_m["checked_by_stronger_tier"] is False
 assert cx_m["tokens_by_model"]["gpt-5-mini"]["input"] == 400
@@ -424,7 +509,7 @@ con.execute("INSERT INTO part VALUES ('mc1', 'oc-v1c', 1764320002000, ?)", (json
 con.commit()
 con.close()
 oc_m, _ = ex_oc.extract_session(f"{oc_db}#v2:oc-1", mtime=1000.0)
-assert oc_m["meta_version"] == 8 and REQUIRED <= set(oc_m), oc_m
+assert oc_m["meta_version"] == 9 and REQUIRED <= set(oc_m), oc_m
 assert oc_m["primary_model"] == "claude-sonnet-4-6" and oc_m["model_tier"] == "standard"
 assert oc_m["task_shape"] == "multi_file_impl"
 oc_v1a, _ = ex_oc.extract_session(f"{oc_db}#v1:oc-v1a", mtime=1000.0)
@@ -446,7 +531,7 @@ with open(agy_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 agy_m, _ = ex_agy.extract_session(agy_p, mtime=1000.0)
-assert agy_m["meta_version"] == 8 and REQUIRED <= set(agy_m), agy_m
+assert agy_m["meta_version"] == 9 and REQUIRED <= set(agy_m), agy_m
 assert agy_m["primary_model"] == "gemini-2.5-pro" and agy_m["model_tier"] == "frontier"
 assert agy_m["task_shape"] == "lookup_read_only"
 
@@ -461,7 +546,7 @@ with open(muse_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 muse_m, muse_d = ex_muse.extract_session(muse_p, mtime=1000.0)
-assert muse_m["meta_version"] == 8 and REQUIRED <= set(muse_m), muse_m
+assert muse_m["meta_version"] == 9 and REQUIRED <= set(muse_m), muse_m
 assert muse_m["primary_model"] == "claude-sonnet-4-6" and muse_m["model_tier"] == "standard"
 assert muse_m["task_shape"] == "conversation_only"
 assert muse_d["user_prompts"] == ["Explain CAP theorem"], muse_d["user_prompts"]
@@ -493,15 +578,91 @@ with open(pi_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 pi_m, _ = ex_pi.extract_session(pi_p, mtime=1000.0)
-assert pi_m["meta_version"] == 8 and REQUIRED <= set(pi_m), pi_m
+assert pi_m["meta_version"] == 9 and REQUIRED <= set(pi_m), pi_m
 assert pi_m["model"] == "anthropic/claude-sonnet-4-6"
 assert pi_m["task_shape"] == "small_edit_or_format"
 assert len(pi_m["model_transitions"]) == 1 and pi_m["model_transitions"][0]["direction"] == "up"
+
+# Claude <synthetic> filtering in session_models + nested workflow subagent & isSidechain parent linkage
+cl_proj = os.path.join(work, "claude-nested", "proj-wf")
+cl_parent_id = "11111111-2222-3333-4444-555555555555"
+cl_parent_p = os.path.join(cl_proj, f"{cl_parent_id}.jsonl")
+cl_wf_sub_p = os.path.join(cl_proj, cl_parent_id, "subagents", "workflows", "wf_123", "agent-abc.jsonl")
+cl_side_p = os.path.join(cl_proj, "sidechain-only.jsonl")
+cl_top_other_p = os.path.join(cl_proj, "renamed-top.jsonl")
+os.makedirs(os.path.dirname(cl_wf_sub_p), exist_ok=True)
+with open(cl_parent_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "user", "timestamp": "2026-11-28T10:00:00Z", "sessionId": cl_parent_id, "message": {"content": "Coordinate workflow"}},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:02Z", "sessionId": cl_parent_id, "message": {
+            "id": "p-syn", "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0},
+            "content": [{"type": "text", "text": "synthetic placeholder"}],
+        }},
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:05Z", "sessionId": cl_parent_id, "message": {
+            "id": "p-m1", "model": "claude-opus-4-6", "usage": {"input_tokens": 400, "output_tokens": 80},
+            "content": [{"type": "tool_use", "id": "a1", "name": "Agent", "input": {"subagent_type": "deployer", "description": "Push branch"}}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+with open(cl_wf_sub_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:10Z", "message": {
+            "id": "w-m1", "model": "claude-haiku-4-5", "usage": {"input_tokens": 120, "output_tokens": 30},
+            "content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "git push origin feat/wf"}}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+with open(cl_side_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:12Z", "isSidechain": True, "sessionId": cl_parent_id, "message": {
+            "id": "s-m1", "model": "claude-haiku-4-5", "usage": {"input_tokens": 100, "output_tokens": 20},
+            "content": [{"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "gh pr merge 7 --squash"}}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+with open(cl_top_other_p, "w", encoding="utf-8") as fh:
+    for rec in [
+        {"type": "assistant", "timestamp": "2026-11-28T10:00:15Z", "isSidechain": False, "sessionId": cl_parent_id, "message": {
+            "id": "t-m1", "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0},
+            "content": [{"type": "text", "text": "only synthetic"}],
+        }},
+    ]:
+        fh.write(json.dumps(rec) + "\n")
+
+cl_par_m, _ = ex_claude.extract_session(cl_parent_p, mtime=1000.0)
+cl_wf_m, _ = ex_claude.extract_session(cl_wf_sub_p, mtime=1000.0)
+cl_side_m, _ = ex_claude.extract_session(cl_side_p, mtime=1000.0)
+cl_top_m, _ = ex_claude.extract_session(cl_top_other_p, mtime=1000.0)
+
+assert "<synthetic>" not in cl_par_m["session_models"], cl_par_m["session_models"]
+assert cl_par_m["session_models"] == {"claude-opus-4-6": 1}, cl_par_m["session_models"]
+assert cl_wf_m["parent_session"] == cl_parent_id, cl_wf_m
+assert cl_wf_m["project"] == "proj-wf", cl_wf_m["project"]
+assert cl_side_m["parent_session"] == cl_parent_id, cl_side_m
+assert cl_top_m["parent_session"] is None, cl_top_m
+assert cl_top_m["session_models"] == {}, cl_top_m["session_models"]
+
+sc_nested = compute_routing_scorecard({
+    f"claude__{cl_parent_id}": cl_par_m,
+    "claude__agent-abc": cl_wf_m,
+    "claude__sidechain-only": cl_side_m,
+    "claude__renamed-top": cl_top_m,
+    # Stale meta with <synthetic> in session_models / primary_model must never emit <synthetic> row
+    "claude__stale-syn": {
+        "id": "stale-syn", "harness": "claude",
+        "primary_model": "<synthetic>", "session_models": {"<synthetic>": 4, "<placeholder>": 2},
+        "model": "<synthetic>", "task_shape": "conversation_only",
+        "tokens_in": 0, "tokens_out": 0, "tool_calls": 0, "errors": {},
+    },
+})
+assert sc_nested["unchecked_side_effects_count"] == 0, sc_nested["unchecked_side_effects"]
+assert all(not r["model"].startswith("<") for r in sc_nested["by_shape_model"]), sc_nested["by_shape_model"]
+assert all(not r["model"].startswith("<") for r in sc_nested["by_role_model"]), sc_nested["by_role_model"]
 PYEOF
 then
-	ok "all 6 extractors emit meta_version 8 and routing metadata with backward compatibility"
+	ok "all 6 extractors emit meta_version 9, routing metadata, synthetic filtering, and nested Claude subagents"
 else
-	no "all 6 extractors emit meta_version 8 and routing metadata with backward compatibility"
+	no "all 6 extractors emit meta_version 9, routing metadata, synthetic filtering, and nested Claude subagents"
 fi
 
 # 3. compute_routing_scorecard: ESCALATE, DOWNGRADE, ADD_CHECK, n<3 guards, topology check, within-harness isolation.
@@ -561,13 +722,26 @@ for i in range(2):
     }
     facets[k2] = {"outcome": "fully_achieved"}
 
-# D. Unchecked fast-tier irreversible side effect (n=1 >= 1 -> ADD_CHECK P1)
-metas["muse__m-unck"] = {
-    "id": "m-unck", "harness": "muse",
-    "primary_model": "claude-haiku-4-5", "model_tier": "fast",
+# D. Unchecked fast-tier irreversible side effects (n=2 >= 1 -> ADD_CHECK P1 with quantified counts & sample sessions)
+metas["muse__demo-route-001"] = {
+    "id": "demo-route-001", "harness": "muse",
+    "primary_model": "muse-ember-1.0", "model_tier": "fast",
     "task_shape": "irreversible_side_effect", "tokens_in": 900, "tokens_out": 100,
     "tool_calls": 2, "tools": {"bash": 2}, "errors": {},
-    "model_transitions": [], "side_effects": [{"kind": "git_push", "command": "git push"}],
+    "model_transitions": [],
+    "side_effects": [
+        {"kind": "git_push", "command": "git push", "tier": "fast"},
+        {"kind": "gh_pr_merge", "command": "gh pr merge", "tier": "fast"},
+    ],
+    "checked_by_stronger_tier": False,
+}
+metas["muse__demo-route-002"] = {
+    "id": "demo-route-002", "harness": "muse",
+    "primary_model": "muse-ember-1.0", "model_tier": "fast",
+    "task_shape": "irreversible_side_effect", "tokens_in": 850, "tokens_out": 90,
+    "tool_calls": 2, "tools": {"bash": 2}, "errors": {},
+    "model_transitions": [],
+    "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
     "checked_by_stronger_tier": False,
 }
 
@@ -594,8 +768,8 @@ rev_esc = {"per_session": {"codex__cx-dbg-1": {"prs": 1, "real_escape_prs": 1, "
 sc = compute_routing_scorecard(metas, facets, rev_esc, {"muse__m-child"})
 
 assert sc["sessions_analyzed"] == len(metas), sc["sessions_analyzed"]
-assert sc["unchecked_side_effects_count"] == 1, sc["unchecked_side_effects"]
-assert sc["unchecked_side_effects"][0]["session_id"] == "m-unck"
+assert sc["unchecked_side_effects_count"] == 2, sc["unchecked_side_effects"]
+assert {u["session_id"] for u in sc["unchecked_side_effects"]} == {"demo-route-001", "demo-route-002"}
 assert sc["overrouted_frontier_pct"] == 100.0, sc["overrouted_frontier_pct"]
 assert sc["escalations"]["up_count"] == 1 and sc["escalations"]["sessions_with_escalation"] == 1
 
@@ -604,6 +778,31 @@ actions = {(r["action"], r["harness"], r["task_shape"]) for r in recs}
 assert ("ADD_CHECK", "muse", "irreversible_side_effect") in actions, recs
 assert ("ESCALATE", "codex", "debugging") in actions, recs
 assert ("DOWNGRADE", "claude", "lookup_read_only") in actions, recs
+
+# Quantified ADD_CHECK assertions: action_counts, sample_sessions (<=16 chars, distinct, sorted), reason & rendered HTML
+add_check = next(r for r in recs if r["action"] == "ADD_CHECK")
+assert add_check["action_counts"] == {"git push": 2, "gh pr merge": 1}, add_check
+assert add_check["sample_sessions"] == ["demo-route-001", "demo-route-002"], add_check
+assert all(len(s) <= 16 for s in add_check["sample_sessions"]), add_check["sample_sessions"]
+assert "git push ×2" in add_check["reason"] and "gh pr merge ×1" in add_check["reason"], add_check["reason"]
+assert "sessions: demo-route-001, demo-route-002" in add_check["reason"], add_check["reason"]
+card_html = render_model_routing_card({"model_routing": sc})
+assert "git push ×2" in card_html and "demo-route-001, demo-route-002" in card_html, card_html
+
+# Long session IDs truncate to 16 chars and cap at 3 deterministic sorted samples
+sc_long = compute_routing_scorecard({
+    f"claude__agent-long-{i:02d}-abcdefghij": {
+        "id": f"agent-long-{i:02d}-abcdefghij", "harness": "claude",
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast",
+        "task_shape": "irreversible_side_effect", "tokens_in": 100, "tokens_out": 20,
+        "tool_calls": 1, "errors": {}, "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
+        "checked_by_stronger_tier": False,
+    }
+    for i in range(4)
+})
+long_rec = next(r for r in sc_long["recommendations"] if r["action"] == "ADD_CHECK")
+assert long_rec["sample_sessions"] == ["agent-long-00-ab", "agent-long-01-ab", "agent-long-02-ab"], long_rec
+assert all(len(s) <= 16 for s in long_rec["sample_sessions"]), long_rec
 # Low-sample negative guards (n=2 agy buckets) must NOT emit recommendations
 assert not any(r["harness"] == "agy" for r in recs), recs
 # Within-harness isolation: no recommendation suggests switching to another harness or foreign-harness models
@@ -644,10 +843,20 @@ xss_card = render_model_routing_card({
         }],
         "escalations": {"escalation_rate_pct": 0.0, "sessions_with_escalation": 0, "up_count": 0, "down_count": 0, "pairs": []},
         "unchecked_side_effects": [], "unchecked_side_effects_count": 0,
-        "overrouted_frontier_pct": 0.0, "recommendations": [],
+        "overrouted_frontier_pct": 0.0,
+        "recommendations": [{
+            "action": "ADD_CHECK", "harness": "claude", "task_shape": "irreversible_side_effect",
+            "model": "claude-haiku-4-5", "sessions": 1,
+            "action_counts": {"<script>act()</script>": 1},
+            "sample_sessions": ["<img src=x>"],
+            "reason": "1 fast-tier session ran <script>bad()</script>",
+            "suggestion": "Add check",
+        }],
     }
 })
 assert "<script>alert(1)</script>" not in xss_card and "<script>role()</script>" not in xss_card, xss_card
+assert "<script>bad()</script>" not in xss_card and "<script>act()</script>" not in xss_card, xss_card
+assert "<img src=x>" not in xss_card and "&lt;script&gt;bad()&lt;/script&gt;" in xss_card, xss_card
 assert "<img src=x onerror=alert(2)>" not in xss_card and "&lt;script&gt;alert(1)&lt;/script&gt;" in xss_card, xss_card
 PYEOF
 then
@@ -677,7 +886,7 @@ m1, f1, m2, f2, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sy
 def write_pair(md, fd, sid, harness, model, tier, shape, errs, trans, se, outcome):
     with open(os.path.join(md, f"{harness}__{sid}.json"), "w", encoding="utf-8") as fh:
         json.dump({
-            "meta_version": 8, "id": sid, "harness": harness,
+            "meta_version": 9, "id": sid, "harness": harness,
             "project": "/tmp/demo", "workspaces": ["/tmp/demo"],
             "first_ts": "2026-11-25T10:00:00Z", "last_ts": "2026-11-25T10:05:00Z",
             "first_epoch": now - 600, "last_epoch": now - 300, "source_mtime": now - 300,

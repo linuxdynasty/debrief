@@ -121,6 +121,26 @@ def render_model_routing_card(agg):
                 continue
             act = str(rec.get("action") or "CHECK").upper()
             cls = _ACTION_BADGE.get(act, "status-neutral")
+            reason_raw = str(rec.get("reason") or "")
+            reason_html = _e(reason_raw)
+            if act == "ADD_CHECK":
+                extras = []
+                ac = rec.get("action_counts")
+                if isinstance(ac, dict) and ac and "×" not in reason_raw:
+                    parts = [
+                        f"{_e(k)} &times;{safe_int(v, 0)}"
+                        for k, v in sorted(ac.items(), key=lambda kv: (-safe_int(kv[1], 0), str(kv[0])))[:4]
+                        if str(k or "").strip() and safe_int(v, 0) > 0
+                    ]
+                    if parts:
+                        extras.append(", ".join(parts))
+                ss = rec.get("sample_sessions")
+                if isinstance(ss, list) and ss and "sessions:" not in reason_raw:
+                    s_parts = [f"<code>{_e(str(s)[:16])}</code>" for s in ss[:3] if str(s or "").strip()]
+                    if s_parts:
+                        extras.append("sessions: " + ", ".join(s_parts))
+                if extras:
+                    reason_html += f' <span class="muted">({"; ".join(extras)})</span>'
             rec_rows.append(
                 f'<tr>'
                 f'<td><span class="status-badge {cls}">{_e(act)}</span></td>'
@@ -128,7 +148,7 @@ def render_model_routing_card(agg):
                 f'<td>{_e(_shape_label(rec.get("task_shape")))}</td>'
                 f'<td><code>{_e(rec.get("model"))}</code></td>'
                 f'<td class="num">{safe_int(rec.get("sessions"), 0)}</td>'
-                f'<td>{_e(rec.get("reason"))}</td>'
+                f'<td>{reason_html}</td>'
                 f'<td>{_e(rec.get("suggestion"))}</td>'
                 f'</tr>'
             )
@@ -240,7 +260,7 @@ def render_model_routing_card(agg):
         'Compares task complexity against model tier within each harness. '
         '<strong>ESCALATE</strong> flags fast/standard models struggling on a shape (n&ge;3); '
         '<strong>DOWNGRADE</strong> flags frontier models succeeding cleanly on simple read-only, formatting, or Q&amp;A tasks (n&ge;3); '
-        '<strong>ADD_CHECK</strong> flags fast-tier irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
+        '<strong>ADD_CHECK</strong> flags fast-tier remote/non-temp irreversible side effects (pushes, merges, publishes, deploys, migrations, destructive deletes) '
         'without a stronger-tier check. Recommendations never cross harnesses.'
         '</p></details>'
     )
