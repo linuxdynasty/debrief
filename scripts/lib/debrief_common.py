@@ -506,7 +506,7 @@ _REDIRECT_ACTION_RE = re.compile(
     re.IGNORECASE,
 )
 _REDIRECT_NEG_PREFIX_RE = re.compile(
-    r"(?:don['\u2019]t|do\s+not|never|not|no\s+need\s+to|shouldn['\u2019]t|needn['\u2019]t|avoid|non-?)\s*$",
+    r"(?:don['\u2019]t|do\s+not|never|not\s+to|not|no\s+need\s+to|shouldn['\u2019]t|needn['\u2019]t|avoid|non-?)\s*$",
     re.IGNORECASE,
 )
 # Backward-compatible symbol alias for DIRECT-pattern callers only;

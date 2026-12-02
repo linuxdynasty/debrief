@@ -63,6 +63,8 @@ non_redirects = [
     "wait for CI",
     "back to the main task",
     "no need to revert that",
+    "I told you not to revert that",
+    "please try not to undo this change",
     "don't undo that change",
     "the stop hook fired cleanly",
 ]
