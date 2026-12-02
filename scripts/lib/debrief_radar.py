@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Offline inline-SVG 6-axis Trajectory Radar chart for /debrief (standalone + diff overlay)."""
-import html
 import math
 
 from debrief_common import safe_float, safe_int
+from debrief_format import extract_cache_pct, html_escape as _e
 
 RADAR_AXES = (
     ("quality", "Outcome Quality", "Live workspace goal achievement from session facets (higher = better)"),
@@ -37,7 +37,6 @@ def compute_radar_profile(agg):
     charts = agg.get("charts") or {}
     by_h = agg.get("by_harness") or {}
     skills = agg.get("skill_table") or []
-    health = agg.get("session_health") or {}
     trig = agg.get("trigger_evals") or {}
 
     total_sess = sum(safe_int(v.get("sessions"), 0) for v in by_h.values())
@@ -133,25 +132,8 @@ def compute_radar_profile(agg):
         axes["efficiency"] = {"score": None, "raw": "n/a", "source": None}
 
     # 6. Cache Efficiency: weighted prompt cache hit % from cache_by_harness or skill_costs totals.
-    cbh = health.get("cache_by_harness") or {}
-    c_hits = 0.0
-    c_tot = 0.0
-    for hv in cbh.values():
-        if not isinstance(hv, dict):
-            continue
-        tin = safe_float(hv.get("tokens_in"), 0.0)
-        hpct = hv.get("cache_hit_pct")
-        if tin > 0 and hpct is not None:
-            c_hits += tin * (safe_float(hpct, 0.0) / 100.0)
-            c_tot += tin
-    if c_tot <= 0:
-        totals = (agg.get("skill_costs") or {}).get("totals") or {}
-        cr = safe_float(totals.get("tokens_cache_read"), 0.0)
-        tin = safe_float(totals.get("tokens_in"), 0.0)
-        if tin > 0 and cr > 0:
-            c_hits, c_tot = min(cr, tin), tin
-    if c_tot > 0:
-        ch = c_hits / c_tot
+    ch = extract_cache_pct(agg)
+    if ch is not None:
         axes["cache"] = {"score": _clamp01(ch), "raw": f"{ch * 100:.1f}% cache hit", "source": "cache_by_harness"}
     else:
         axes["cache"] = {"score": None, "raw": "n/a", "source": None}
@@ -286,10 +268,6 @@ def compare_radar_profiles(prev_profile, curr_profile):
 def _xy(cx, cy, radius, idx, total):
     angle = -math.pi / 2.0 + (2.0 * math.pi * idx / total)
     return cx + radius * math.cos(angle), cy + radius * math.sin(angle)
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def _series_svg(pts, css_class, stroke_width, extra_attrs=""):

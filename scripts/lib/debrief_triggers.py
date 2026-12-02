@@ -4,12 +4,12 @@
 Reads `kind == "trigger-eval"` JSON written by `replay-eval.sh trigger --json-out`.
 Results never flow through --evals, so win_rate rows are never affected.
 """
-import html
 import json
 import math
 import os
 
 from debrief_common import canon_skill
+from debrief_format import html_escape as _e
 
 # A live router beats a custom decider, which beats the lexical rubric proxy.
 _LIVE_DECIDERS = frozenset({"claude", "agy", "muse", "codex", "opencode", "pi", "cursor"})
@@ -113,8 +113,8 @@ def render_trigger_card(agg):
         key=lambda e: (e["f1"] is None, e["f1"] if e["f1"] is not None else 0.0, e["skill"]),
     )[:15]
     body = "".join(
-        f'<tr><td><code>{html.escape(e["skill"])}</code></td>'
-        f'<td><code>{html.escape(e["decider"])}</code>{" (partial)" if e.get("partial") else ""}</td>'
+        f'<tr><td><code>{_e(e["skill"])}</code></td>'
+        f'<td><code>{_e(e["decider"])}</code>{" (partial)" if e.get("partial") else ""}</td>'
         f'<td class="num">{_cell(e["precision"])}</td><td class="num">{_cell(e["recall"])}</td>'
         f'<td class="num">{_cell(e["f1"])}</td><td class="num">{e["fp"]} / {e["fn"]}</td>'
         f'<td class="num">{"—" if forced.get(e["skill"]) is None else str(forced[e["skill"]]) + "%"}</td></tr>'
@@ -132,5 +132,5 @@ def render_trigger_card(agg):
         '<th class="num" title="Percent of hook loads forced after a nudge (live usage)">Nudged %</th></tr></thead>'
         f'<tbody>{body}</tbody></table>'
         f'<div class="chart-foot">Scored from skill names and descriptions only. '
-        f'{html.escape(" ".join(notes))} Lowest F1 first.</div></div>'
+        f'{_e(" ".join(notes))} Lowest F1 first.</div></div>'
     )

@@ -41,6 +41,7 @@
     "hooks/",
     "lib/",
     "scripts/debrief.sh",
+    "scripts/assets/",
     "scripts/lib/",
     "!**/__pycache__/",
     "!**/*.pyc",

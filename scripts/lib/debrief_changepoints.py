@@ -5,12 +5,12 @@ Prevents long-window (30d / --all-time) averages from firing stale MODIFY
 recommendations for skills or hooks the user already improved mid-window.
 """
 import datetime
-import html
 import math
 import os
 import subprocess
 
 from debrief_common import canon_skill, safe_float, safe_int, ts_to_epoch
+from debrief_format import html_escape as _e
 from debrief_hook_health import session_hook_problems
 
 MIN_CHANGEPOINT_LOADS = 5
@@ -547,10 +547,6 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             "regressed": counts["regressed"],
         },
     }
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def render_changepoint_card(agg):

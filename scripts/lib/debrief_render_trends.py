@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """Skill Quality Trends (Version History) card for /debrief (issue #118)."""
-import html
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_evals import _opt_float  # noqa: E402
+from debrief_format import html_escape as _e  # noqa: E402
 from debrief_render_skills import _fmt_pct  # noqa: E402
 
 TITLE = "Skill Quality Trends (Version History)"
 SHOWN = 5  # newest versions per (skill, harness) on the card
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def _signed(val, fmt):

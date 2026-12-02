@@ -1,35 +1,15 @@
 #!/usr/bin/env python3
 """Harness activity and Skill Quality Flywheel HTML sections for /debrief v2."""
-import html
 import math
 
 from debrief_common import safe_float, safe_int
+from debrief_format import fmt_pct, fmt_tokens, html_escape as _e
 from debrief_hook_report import render_hook_health_card
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def _fmt_tokens(val):
     """Compact token figure: billions (1.2B), millions (1.2M), thousands (12.5k), or plain ints."""
-    if isinstance(val, bool) or val is None:
-        return "—"
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return "—"
-    if not math.isfinite(num):
-        return "—"
-    if num >= 1_000_000_000:
-        return f"{num / 1_000_000_000.0:.1f}B"
-    if num >= 1_000_000:
-        return f"{num / 1_000_000.0:.1f}M"
-    if num >= 1000:
-        return f"{num / 1000.0:.1f}k"
-    if num == int(num):
-        return str(int(num))
-    return f"{num:.2f}"
+    return fmt_tokens(val, none_str="—", keep_small_decimals=True)
 
 
 def _fmt_num(val):
@@ -47,17 +27,7 @@ def _fmt_num(val):
 
 
 def _fmt_pct(val):
-    if isinstance(val, bool) or val is None:
-        return None
-    try:
-        num = float(val)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(num):
-        return None
-    if 0.0 <= num <= 1.0:
-        num *= 100.0
-    return f"{round(num)}%"
+    return fmt_pct(val, decimals=0, scale_ratio="auto", none_str=None)
 
 
 def _fmt_latency(row):

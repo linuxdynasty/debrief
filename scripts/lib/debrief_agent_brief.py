@@ -1,43 +1,14 @@
 #!/usr/bin/env python3
 """Structured, content-free workflow-optimization brief for downstream agents and humans."""
-import html
-
 from debrief_common import safe_float, safe_int
+from debrief_format import extract_cache_pct, html_escape as _e
 from debrief_hook_report import hook_explanations
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def _clean_text(val):
     if isinstance(val, list):
         return " ".join(str(x).strip() for x in val if str(x).strip())
     return str(val or "").strip()
-
-
-def _extract_cache_pct(agg):
-    sh = agg.get("session_health") or {}
-    cbh = sh.get("cache_by_harness") or {}
-    hits, total = 0.0, 0.0
-    if isinstance(cbh, dict):
-        for row in cbh.values():
-            if not isinstance(row, dict):
-                continue
-            tin = safe_float(row.get("tokens_in"), 0.0)
-            hp = row.get("cache_hit_pct")
-            if tin > 0 and hp is not None:
-                hits += tin * (safe_float(hp, 0.0) / 100.0)
-                total += tin
-    if total <= 0:
-        totals = (agg.get("skill_costs") or {}).get("totals") or {}
-        tin = safe_float(totals.get("tokens_in"), 0.0)
-        cr = safe_float(totals.get("tokens_cache_read"), 0.0)
-        if tin > 0 and cr > 0:
-            hits, total = min(cr, tin), tin
-    if total <= 0:
-        return None
-    return round(100.0 * min(1.0, max(0.0, hits / total)), 1)
 
 
 def build_agent_brief(agg, syn=None):
@@ -294,7 +265,7 @@ def build_agent_brief(agg, syn=None):
             "tool_calls": total_tools,
             "errors": total_errors,
             "errors_per_session": round(total_errors / float(total_sessions), 3) if total_sessions else 0.0,
-            "cache_hit_pct": _extract_cache_pct(agg),
+            "cache_hit_pct": extract_cache_pct(agg, as_percent=True, decimals=1),
         },
         "scope_warnings": list(diff.get("scope_warnings") or []),
         "radar": radar_out,

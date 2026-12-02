@@ -2,7 +2,6 @@
 """Deterministic offline HTML renderer for /debrief v2 (aggregate + synthesis JSON)."""
 import argparse
 import datetime
-import html
 import json
 import os
 import shutil
@@ -13,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_agent_brief import build_agent_brief, render_agent_brief_panel  # noqa: E402
 from debrief_common import default_reports_dir, read_json, safe_float, safe_int  # noqa: E402
 from debrief_coaching import render_coaching_playbook_card, render_session_health_section  # noqa: E402
+from debrief_format import html_escape as _e  # noqa: E402
 from debrief_html_assets import REPORT_CSS, REPORT_JS  # noqa: E402
 from debrief_insights import (  # noqa: E402
     render_interjection_reasons_card,
@@ -30,10 +30,6 @@ from debrief_routing import render_model_routing_card  # noqa: E402
 from debrief_scope import render_single_session_banner  # noqa: E402
 from debrief_summary import format_terminal_summary  # noqa: E402
 from debrief_triggers import render_trigger_card  # noqa: E402
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
 
 
 def _safe_js_json(obj):

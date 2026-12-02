@@ -1,19 +1,11 @@
 #!/usr/bin/env python3
 """Post-Push PR Review Catches & Escape Rate HTML card for /debrief."""
-import html
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_int  # noqa: E402
-
-
-def _e(val):
-    return html.escape(str(val if val is not None else ""), quote=True)
-
-
-def _fmt_pct_val(val):
-    return "—" if val is None else f"{val:.1f}%"
+from debrief_format import fmt_pct as _fmt_pct_val, html_escape as _e  # noqa: E402
 
 
 def render_review_escapes_card(agg):

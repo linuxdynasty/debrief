@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Flexible scoping for /debrief: --current, --session, --sessions-file, --all-time, and sessions listing."""
 import hashlib
-import html
 import json
 import os
 import sys
 import time
 
 from debrief_common import VALID_HARNESSES, resolve_since, safe_int
+from debrief_format import html_escape as _e
 from debrief_topology import build_session_tree, rollup_skills_for_root
 
 
@@ -346,7 +346,7 @@ def render_single_session_banner(agg):
     if not details:
         return ""
     d = details[0]
-    esc = lambda v: html.escape(str(v if v is not None else ""), quote=True)
+    esc = _e
     main_skills = list(d.get("skills") or [])
     sub_skills = list(d.get("subagent_skills") or [])
     if main_skills and sub_skills:

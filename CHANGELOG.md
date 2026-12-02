@@ -8,10 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Model Routing Audit (`scripts/lib/debrief_routing_audit.py`, `META_SCHEMA_VERSION` 9 → 10)**:
+- **Model Routing Audit (`scripts/lib/debrief_routing_audit.py`)**:
   - **Multi-signal Git/PR reference extraction**: Scans executed shell commands across all 7 extractors (`git checkout -b`, `git switch -c`, `git worktree add -b`, `git push`, `gh pr create --head`, `gh pr merge|edit|checks|view|review|comment|ready <N>`, and GitHub PR URLs) to populate `branches`, `pr_refs`, and `commits`, upgrading `debrief_reviews.py` PR-to-session joins without double-counting or cross-repo leakage.
   - **Concrete verification check-failure & retry-loop tracking**: Classifies `test`, `lint`, `typecheck`, `build`, and `schema` commands across all 7 extractors, tracks per-tool-use pass/fail outcomes (`check_runs`, `check_failures`, `check_failures_total`, `check_retry_loops`, `check_escalations`), and separates `non_path_errors` from `File Not Found` path probes so `ESCALATE`/`DOWNGRADE` recommendations fire on real failures rather than path-probe noise.
   - **Shadow-rerun sampling & silent-miss auditing (`debrief sample-routing` + `debrief aggregate --routing-evals`)**: Deterministically samples clean cheap-tier sessions stratified across `(task_shape, harness, model)` and ingests JSON/JSONL strong-model comparison results to compute `shadow_audit` silent miss rates, gate `ESCALATE`/`DOWNGRADE`, and render in HTML, terminal summary, and Agent Optimization Brief.
+- **SQLite Meta Index (`scripts/lib/debrief_meta_index.py`)**: Stdlib `sqlite3` `meta_index.db` providing O(window) indexed session metadata lookups, mtime/size-aware cache sync, and single canonical meta file storage.
+- **Externalized HTML Report Assets & Shared Formatters (`scripts/assets/report.{css,js}`, `scripts/lib/debrief_format.py`)**: Extracted standalone CSS and vanilla JS assets out of `scripts/lib/debrief_html_assets.py` (with CI `node --check scripts/assets/report.js` validation) and centralized HTML escaping (`html_escape`), compact token/percentage formatting (`fmt_tokens`, `fmt_pct`), and cache hit rate extraction (`extract_cache_pct`) across all report modules. Standardized billion-scale token display to 1 decimal place (e.g., `72.2B`) across coaching, insights, and HTML views, and made `extract_cache_pct` fallback v11/disjoint-aware (`tokens_in_total`, clamped to `[0, 1]` / `[0, 100]`).
+
+### Changed
+- **Canonical Disjoint Token & Turn Accounting (`META_SCHEMA_VERSION` 9 → 12)**:
+  - Unified disjoint `tokens_input_fresh`, `tokens_cache_read`, `tokens_cache_write`, `tokens_in_total`, and `tokens_out` fields across all 7 extractors with uniform turn-based `session_models` and total harness token columns in `Per-Harness Activity`.
+  - Hardened per-harness token accounting: Claude streaming-chunk deduplication, Pi inclusive cache math, Cursor OpenAI/Anthropic usage schema detection, Codex mirror deduplication across interleaved `response_item` records, and Muse session-consistent usage.
+- **Honest Pareto & Skill-Action Gating**:
+  - Split controlled-eval Pareto frontier analysis (with noise bands) from observational live usage scatter so confounded live metrics never manufacture false dominance claims.
+  - Eliminated Top-25 `REMOVE` truncation false positives and gated `REMOVE` suggestions to `>= 14`-day, unfiltered windows.
+- **Classifiers, Routing Rigor & Statistical Floors**:
+  - Expanded deterministic routing classification to 8 task shapes (adding `single_file_impl`), separated orthogonal `has_side_effects` from task shape, switched tier matching to frontier-first precedence, hardened negation-aware `_REDIRECT_RE` and full-prompt classification, split post-load redirects, added Wilson 95% CI + `facets_count >= 5` statistical floors on routing recommendations, and made causal ancestor/team tree verification fail closed on missing timestamps.
+- **PR Escape Deduplication & Causal Blame**:
+  - Deduplicated multi-session PR escapes, excluded post-review fixer sessions from defect attribution, reported explicit `n/a` PR join coverage for unjoinable harnesses, and hardened negation-aware `WORD_SEV_RE` plus configurable `DEBRIEF_TIMING_NOISE_PHRASES`.
+- **Metrics Rigor (Radar, Changepoints, Diff Accountability & Skill Costs)**:
+  - Separated live operational Radar axes from eval benchmarks, replaced area-order-dependent averages with order-invariant shared-axis means, and omitted `None` SVG vertices instead of plotting fake zeros.
+  - Upgraded Git Changepoints to whole-directory commit scans with Fisher's exact test + Welch's t-test and `>= 5` pre/post sample floors (`insufficient_baseline`).
+  - Upgraded Diff Accountability to rate-based comparisons with per-metric minimum margins and sample-size floors.
+  - Separated `pre_load` from `unattributed` skill token costs and weighted context tax by cache reuse and compaction events.
+- **Hook Telemetry Reliability & Rate/Recency Verdicts**:
+  - Added lock-safe 5 MiB rotation for `skills-usage.jsonl` with `.jsonl.1` lookback reads, 64-char `(harness, sid)` keying, chronological `forced` causality, capped `telemetry-errors.log`, bash fast-path telemetry emission, and Pi `tool_result` + synchronous flush handling.
+  - Upgraded Hook Health verdicts to rate-gated `broken` (`failed >= 3` and `>= 5%` failure rate, with count fallback when runs are unobservable), `flaky` (`1–2` failures/timeouts, or `3+` failures below `5%`), `resolved_historical` (historical pre-fix failures followed by `5+` clean runs), and `re_demanded` guard root-cause classification, with matching HTML legend copy.
+- **Cache Freshness & Extractor Format Hardening**:
+  - Added Cursor and Muse format parsing fixes, config-hash cache invalidation, `claude-native-facets` mtime expiry, and canonical single-file meta storage.
+
+### Fixed
+- **Atomic Installer & Clean Uninstall (`lib/installer.mjs`)**: Made `stageRuntime` atomic via staging-directory swap with rollback, narrowed hook ownership matching to anchored boundaries, POSIX single-quoted generated shell hooks, guarded existing `~/.local/bin/debrief` entries during `linkLocalBin`, and ensured `--uninstall` performs complete runtime and hook cleanup.
 
 ---
 
