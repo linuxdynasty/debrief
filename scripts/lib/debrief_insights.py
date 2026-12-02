@@ -144,14 +144,16 @@ def repo_stats(metas, children):
         if not skills:
             row["unattributed_sessions"] += 1
             row["unattributed_errors"] += sess_errs
-            row["unattributed_redirects"] += safe_int(ij_map.get("redirect_goal"), 0)
-            row["unattributed_debugging"] += safe_int(ij_map.get("debugging"), 0)
+            if is_main:
+                row["unattributed_redirects"] += safe_int(ij_map.get("redirect_goal"), 0)
+                row["unattributed_debugging"] += safe_int(ij_map.get("debugging"), 0)
         for sk in skills:
             row["skills"][sk] += 1
-        for rk, rv in ij_map.items():
-            cnt = safe_int(rv, 0)
-            if cnt > 0:
-                row["reasons"][rk] += cnt
+        if is_main:
+            for rk, rv in ij_map.items():
+                cnt = safe_int(rv, 0)
+                if cnt > 0:
+                    row["reasons"][rk] += cnt
 
     out = []
     for repo, r in acc.items():
@@ -177,17 +179,17 @@ def repo_stats(metas, children):
     return out
 
 
-def interjection_reason_stats(top_metas, all_metas):
-    """Aggregate why the user stepped in globally, per skill, and on unattributed sessions."""
+def interjection_reason_stats(top_metas, all_metas=None):
+    """Aggregate why the user stepped in globally, per skill, and on unattributed sessions.
+
+    Only top-level (user-facing) sessions have real human interjections; child subagent prompts
+    are automated orchestrator dispatches and are excluded so per-skill + unattributed always
+    conserve global_reasons.
+    """
     global_reasons = Counter()
     per_skill = defaultdict(lambda: defaultdict(float))
     unattributed = defaultdict(float)
     for m in top_metas:
-        for rk, rv in (m.get("interjection_reasons") or {}).items():
-            cnt = safe_int(rv, 0)
-            if cnt > 0:
-                global_reasons[rk] += cnt
-    for m in all_metas:
         reasons = {
             rk: safe_int(rv, 0)
             for rk, rv in (m.get("interjection_reasons") or {}).items()
@@ -195,6 +197,8 @@ def interjection_reason_stats(top_metas, all_metas):
         }
         if not reasons:
             continue
+        for rk, cnt in reasons.items():
+            global_reasons[rk] += cnt
         by_sk = m.get("interjection_reasons_by_skill")
         if isinstance(by_sk, dict):
             # Post-load split attribution emitted by v12+ extractors.
@@ -475,11 +479,14 @@ def build_skill_recommendations(
                 med_err = row.get("median_errors_per_session")
                 max_share = row.get("max_session_error_share_pct")
                 aff_n = row.get("affected_error_sessions")
+                med_f = safe_float(med_err, 0.0) if med_err is not None else None
                 is_outlier_driven = (
-                    med_err is not None
+                    med_f is not None
                     and max_share is not None
-                    and safe_float(med_err, 0.0) < 1.5
-                    and ((aff_n is not None and safe_int(aff_n, 0) < 3) or safe_float(max_share, 0.0) >= 60.0)
+                    and (
+                        (med_f < 1.5 and ((aff_n is not None and safe_int(aff_n, 0) < 3) or safe_float(max_share, 0.0) >= 60.0))
+                        or (med_f < 1.0 and aff_n is not None and (safe_int(aff_n, 0) / float(max(1, mined))) < 0.35)
+                    )
                 )
                 all_ev_fails = _top_skill_failures(failure_evidence, sk, limit=None)
                 by_sk_totals = failure_evidence.get("by_skill_totals") if isinstance(failure_evidence, dict) else None
@@ -491,10 +498,20 @@ def build_skill_recommendations(
                     tot_ev = sum(e["count"] for e in all_ev_fails)
                     rec_edit_ev = sum(e["recovered"] for e in all_ev_fails if e["category"] == "Edit Failed")
                 is_recovered_edit_only = tot_ev > 0 and (rec_edit_ev / float(tot_ev)) >= 0.80
+                top_ev_fails = all_ev_fails[:2]
+                is_low_med_recovered_edit = (
+                    med_f is not None
+                    and med_f < 1.0
+                    and bool(top_ev_fails)
+                    and all(e["category"] == "Edit Failed" and e["recovered"] >= e["count"] for e in top_ev_fails)
+                )
                 if not is_outlier_driven and not is_recovered_edit_only:
                     med_note = f" (median {safe_float(med_err, 0.0):.1f})" if med_err is not None else ""
                     reasons.append(f"{err_rate:.2f} errors/session{med_note}{cp_note}")
-                    suggestions.append(_dominant_error_suggestion(all_ev_fails))
+                    sugg = _dominant_error_suggestion(all_ev_fails)
+                    if is_low_med_recovered_edit and sugg == _ERROR_CATEGORY_SUGGESTIONS["Edit Failed"]:
+                        sugg = _DEFAULT_ERROR_SUGGESTION
+                    suggestions.append(sugg)
             redirs = safe_float(row.get("redirect_interjections"), 0.0)
             if not is_review_diag and mined >= need and redirs >= need and (redirs / float(mined)) >= 0.30:
                 reasons.append(f"{redirs:g} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
@@ -616,14 +633,18 @@ def build_skill_recommendations(
                 "Have your PR reviewer wait for required CI checks (or mark pending CI non-blocking) so real defects are not buried under timing noise.",
             )
         for crow in (review_escapes.get("by_category") or [])[:3]:
-            cnt = safe_int(crow.get("p0"), 0) + safe_int(crow.get("p1"), 0) + safe_int(crow.get("p2"), 0)
+            p0 = safe_int(crow.get("p0"), 0)
+            p1 = safe_int(crow.get("p1"), 0)
+            p2 = safe_int(crow.get("p2"), 0)
+            cnt = p0 + p1 + p2
             if cnt >= 2:
                 cat = crow.get("category") or "general"
                 prs_lbl = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
+                sev_lbl = f"{p0} P0, {p1} P1, {p2} P2" if p0 > 0 else f"{p1} P1, {p2} P2"
                 add(
                     "modify",
                     f"pre-push guard ({cat})",
-                    f"{cnt} post-push review catch(es) in '{cat}' ({safe_int(crow.get('p1'), 0)} P1, {safe_int(crow.get('p2'), 0)} P2; PRs {prs_lbl}).",
+                    f"{cnt} post-push review catch(es) in '{cat}' ({sev_lbl}; PRs {prs_lbl}).",
                     str(crow.get("hint") or "Add a pre-push check targeting this defect class.").capitalize() + ".",
                 )
         unans_pct = review_escapes.get("unanswered_pct")
@@ -666,14 +687,14 @@ def build_skill_recommendations(
         add(
             "create",
             "guardrail rule / skill for unattributed goal-redirects",
-            f"{un_red:g} goal-redirect follow-ups occurred in sessions with zero skills loaded.",
+            f"{un_red:g} goal-redirect follow-ups occurred without an active skill (in skill-free sessions or before any skill loaded).",
             "Mine those sessions via scripts/replay-eval.sh mine --top-steered and codify the recurring checklist in AGENTS.md or a new skill.",
         )
     elif un_dbg >= 15:
         add(
             "create",
             "debugging playbook for unattributed sessions",
-            f"{un_dbg:g} debugging follow-ups occurred in sessions with zero skills loaded.",
+            f"{un_dbg:g} debugging follow-ups occurred without an active skill (in skill-free sessions or before any skill loaded).",
             "Ensure your debugging skill triggers automatically or add repo-specific troubleshooting commands to AGENTS.md.",
         )
 

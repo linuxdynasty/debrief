@@ -439,8 +439,9 @@ w_join = " ".join(fb["working"])
 h_join = " ".join(fb["hindering"])
 q_join = " ".join(fb["quick_wins"])
 a_join = " ".join(fb["ambitious"])
-assert "84% goal completion" in w_join and "88.5%" in w_join and "+6.4%" in w_join and "guard hook" in w_join, w_join
-assert "fast-tier" in h_join and "bad<script>alert(1)</script>.sh" in h_join and "Missing file or path guesses" in h_join, h_join
+assert "84% of 50 reviewed sessions (42) fully or mostly achieved their goal." in w_join and "88.5%" in w_join and "+6.4%" in w_join and "guard hook" in w_join, w_join
+assert "3 sessions ran irreversible side effects" in h_join and "fast-tier" not in h_join and "bad<script>alert(1)</script>.sh" in h_join and "Post-push PR review caught real issues on 4 of 10 PRs (2 P1, 5 P2 catches)." in h_join, h_join
+assert fb["hindering"][0].startswith("1 active hook issue:"), fb["hindering"]
 assert "guard-ok.sh" not in h_join and "old-fixed.sh" not in h_join, h_join
 assert "multi-file implementation" in q_join and "multi_file_impl" not in q_join, q_join
 assert "debrief sample-routing" in a_join and "--routing-evals" in a_join and "--evals" in a_join and "carried-over" in a_join, a_join
@@ -664,7 +665,7 @@ fb_p3 = build_fallback_at_a_glance(p3_agg)
 w_p3 = " ".join(fb_p3["working"])
 h_p3 = " ".join(fb_p3["hindering"])
 q_p3 = " ".join(fb_p3["quick_wins"])
-assert "goal completion" not in w_p3 and "Tracked 10 sessions across 1 harness over 4 active days." in w_p3, w_p3
+assert "fully or mostly achieved" not in w_p3 and "goal completion" not in w_p3 and "Tracked 10 sessions across 1 harness over 4 active days." in w_p3, w_p3
 assert "improved post-edit hook reliability." in w_p3 and "0.00" not in w_p3, w_p3
 assert "(1 P1 catch)" in h_p3 and "catches" not in h_p3, h_p3
 assert "8 reviewed sessions (1 reviewed session had regressions)." in q_p3 and "facet" not in q_p3.lower(), q_p3

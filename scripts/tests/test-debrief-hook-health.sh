@@ -226,9 +226,10 @@ assert aggregate_hook_health([{"first_epoch": D26}])["hooks"] == []
 assert gate["ongoing"] is False and rows["flaky.sh"]["ongoing"] is True and rows["context-guard-stop.mjs"]["ongoing"] is True, rows
 assert rows["skill-nudge.sh"]["ongoing"] is False and rows["branch-guard.sh"]["ongoing"] is None, rows
 summ = " ".join(h["summary"])
-assert "1 hook failed to run 3+ times (50 failures): guard-live-gate.sh" in summ, summ
+assert "1 broken hook exceeded the failure threshold (50 failures): guard-live-gate.sh" in summ, summ
 assert "None are still failing; the last failure was on 2026-11-19" in summ, summ
 assert "skill-nudge.sh" in summ and "retry loop" in summ, summ
+assert "1 unresolved hook timed out 3+ times (4 timeouts): context-guard-stop.mjs" in summ, summ
 assert "2 hooks only blocked actions and agents complied (35 blocks)" in summ, summ
 still = aggregate_hook_health([{"first_epoch": D26, "last_epoch": D26, "hook_health": {"failed": {"a.sh": 9, "b.sh": 4}}},
                                {"first_epoch": D16, "last_epoch": D16, "hook_health": {"failed": {"c.sh": 5}}}])
@@ -281,14 +282,18 @@ assert "10,627" in fix[0]["evidence"] and "guard-live-gate.sh" in fix[0]["eviden
 assert "2026-11-16" in fix[0]["evidence"], fix
 assert "not protecting" in fix[0]["action"], fix
 assert "Still failing at the end of the window: guard-live-gate.sh, issue-capture.sh" in fix[0]["evidence"], fix
-# Later loops on a repaired hook must not make the coaching card say it is still failing.
+# Historical hooks that stopped failing (failing=False) stay out of active "Repair hooks" coaching cards,
+# while later retry loops still emit the active retry-loop card and summary keeps the stopped-failure date.
 relooped = broken + [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health": {
     "blocked": {"guard-live-gate.sh": 9}, "retry_loops": {"guard-live-gate.sh": 2}}}]
-fix = [c for c in cards(relooped) if c["title"] == "Repair hooks that are failing to run"]
-assert "None have failed since 2026-11-16" in fix[0]["evidence"] and "Still failing" not in fix[0]["evidence"], fix
+relooped_cards = cards(relooped)
+assert not any(c["title"] == "Repair hooks that are failing to run" for c in relooped_cards), relooped_cards
+assert any(c["title"] == "Break retry loops into guard hooks" and "guard-live-gate.sh" in c["evidence"] for c in relooped_cards), relooped_cards
+assert "None are still failing; the last failure was on 2026-11-16" in " ".join(aggregate_hook_health(relooped)["summary"])
 stopped = broken + [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0}]
-fix = [c for c in cards(stopped) if c["title"] == "Repair hooks that are failing to run"]
-assert "None have failed since 2026-11-16" in fix[0]["evidence"] and "Still failing" not in fix[0]["evidence"], fix
+stopped_cards = cards(stopped)
+assert not any(c["title"] == "Repair hooks that are failing to run" for c in stopped_cards), stopped_cards
+assert "None are still failing; the last failure was on 2026-11-16" in " ".join(aggregate_hook_health(stopped)["summary"])
 assert not any("retry" in c["title"].lower() for c in got), got
 
 looping = [{"first_epoch": 1795651200.0, "last_epoch": 1795651200.0, "hook_health": {

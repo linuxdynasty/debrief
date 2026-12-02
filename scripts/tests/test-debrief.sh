@@ -458,7 +458,7 @@ assert "82% (±8%)" in html and "35.0s" in html and "1 (1.00/sess)" in html, "ev
 PYEOF
 
 printf '{"at_a_glance":{}}' >"${work}/syn-empty.json"
-bash "${DEBRIEF}" render --aggregate "${work}/agg-hostile.json" --synthesis "${work}/syn-empty.json" --out "${work}/fb.html" >/dev/null &&
+bash "${DEBRIEF}" render --aggregate "${work}/agg-hostile.json" --synthesis "${work}/syn-empty.json" --out "${work}/fb.html" --no-snapshot >/dev/null &&
 	python3 - "${work}/fb.html" <<'PYEOF' && ok "render auto-generates Where Things Go Wrong summary + remediation when synthesis omits friction_categories" || no "render auto-generates Where Things Go Wrong summary + remediation when synthesis omits friction_categories"
 import sys
 h = open(sys.argv[1], encoding="utf-8").read()

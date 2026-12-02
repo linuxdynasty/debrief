@@ -119,8 +119,8 @@ def _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data):
     pct = round(100.0 * ach / float(out_total)) if out_total > 0 else 0
     if out_total > 0 and ach > 0 and pct >= 50:
         working.append(
-            f"{pct}% goal completion across {out_total:,} reviewed {_plural(out_total, 'session')} "
-            f"({ach:,} fully or mostly achieved)."
+            f"{pct}% of {out_total:,} reviewed {_plural(out_total, 'session')} ({ach:,}) "
+            "fully or mostly achieved their goal."
         )
     elif has_data:
         raw_harnesses = _as_list(meta.get("harnesses")) or sorted(by_h)
@@ -165,7 +165,7 @@ def _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data):
         working.append(radar_phrase[:1].upper() + radar_phrase[1:] + ".")
 
     hooks_rows = [h for h in _as_list(hh.get("hooks")) if isinstance(h, dict)]
-    guarding = [h for h in hooks_rows if h.get("verdict") == "guarding"]
+    guarding = [h for h in hooks_rows if h.get("verdict") == "guarding" and safe_int(h.get("blocked"), 0) > 0]
     hooks_cp = _as_dict(cp.get("hooks"))
     cp_hooks_ok = hooks_cp.get("verdict") == "improved"
     if guarding:
@@ -191,14 +191,9 @@ def _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data):
 
 
 def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
-    hindering = []
-    unck_n = max(0, safe_int(mr.get("unchecked_side_effects_count"), 0))
-    if unck_n > 0:
-        hindering.append(
-            f"{unck_n:,} fast-tier {_plural(unck_n, 'session')} ran irreversible side effects "
-            "without passing verification checks or a stronger-tier gate."
-        )
+    ranked = []
 
+    # 1. Active failing / ongoing hook issues (priority 1)
     hooks_rows = [h for h in _as_list(hh.get("hooks")) if isinstance(h, dict)]
     prob_hooks = [
         h for h in hooks_rows
@@ -217,11 +212,60 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
             ) if s
         ]
         det = f" ({', '.join(parts)})" if parts else ""
-        hindering.append(
+        ranked.append((
+            1,
             f"{len(active_hooks)} active hook {_plural(len(active_hooks), 'issue')}: "
-            f"{_hook_names(active_hooks)}{det}."
-        )
+            f"{_hook_names(active_hooks)}{det}.",
+        ))
 
+    # 2 / 6. Unchecked irreversible side effects (priority 2 if high-impact or explicit override, else 6)
+    unck_n = max(0, safe_int(mr.get("unchecked_side_effects_count"), 0))
+    if unck_n > 0:
+        add_check_recs = [
+            r for r in _as_list(mr.get("recommendations"))
+            if isinstance(r, dict) and str(r.get("action") or "").strip().upper() == "ADD_CHECK"
+        ]
+        if add_check_recs:
+            has_override = any(
+                str(r.get("tier_source") or _as_dict(r.get("evidence_packet")).get("tier_source") or "").strip().lower() == "override"
+                for r in add_check_recs
+            )
+        else:
+            has_override = any(
+                isinstance(u, dict) and str(u.get("tier_source") or "").strip().lower() == "override"
+                for u in _as_list(mr.get("unchecked_side_effects"))
+            )
+        tier_lbl = "fast-tier " if has_override else ""
+        prio = 2 if (unck_n >= 3 or has_override) else 6
+        ranked.append((
+            prio,
+            f"{unck_n:,} {tier_lbl}{_plural(unck_n, 'session')} ran irreversible side effects "
+            "without passing verification checks or a stronger-tier gate.",
+        ))
+
+    # 3 / 5. Real post-push PR review escapes (priority 3 if P0/P1 catches, else 5)
+    esc_prs = max(0, safe_int(rev.get("prs_with_real_escapes"), 0))
+    if esc_prs > 0:
+        rev_prs = max(0, safe_int(rev.get("prs_reviewed"), 0))
+        p0 = max(0, safe_int(rev.get("real_p0"), 0))
+        p1 = max(0, safe_int(rev.get("real_p1"), 0))
+        p2 = max(0, safe_int(rev.get("real_p2"), 0))
+        total_catches = p0 + p1 + p2
+        sev = [
+            s for s in (
+                f"{p0:,} P0" if p0 > 0 else "",
+                f"{p1:,} P1" if p1 > 0 else "",
+                f"{p2:,} P2" if p2 > 0 else "",
+            ) if s
+        ]
+        sev_txt = f" ({', '.join(sev)} {_plural(total_catches, 'catch', 'catches')})" if sev else ""
+        span = f"{esc_prs:,} of {rev_prs:,} {_plural(rev_prs, 'PR')}" if rev_prs > 0 else f"{esc_prs:,} {_plural(esc_prs, 'PR')}"
+        ranked.append((
+            3 if (p0 + p1) > 0 else 5,
+            f"Post-push PR review caught real issues on {span}{sev_txt}.",
+        ))
+
+    # 4 / 7. Top recurring friction pattern or tool error (priority 4 if cnt >= 10, else 7)
     pft_top = sorted(
         ((k, safe_int(v, 0)) for k, v in _as_dict(charts.get("primary_friction_types")).items() if safe_int(v, 0) > 0),
         key=lambda kv: (-kv[1], str(kv[0])),
@@ -236,27 +280,21 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
     )
     if pft_top:
         k, cnt = pft_top[0]
-        hindering.append(f"Top friction pattern: {_plain_friction_label(k)} ({cnt:,} {_plural(cnt, 'session')}).")
+        ranked.append((4 if cnt >= 10 else 7, f"Top friction pattern: {_plain_friction_label(k)} ({cnt:,} {_plural(cnt, 'occurrence')})."))
     elif tec_top:
         k, cnt = tec_top[0]
-        hindering.append(f"Top tool error: {_plain_friction_label(k)} ({cnt:,} {_plural(cnt, 'occurrence')}).")
+        ranked.append((4 if cnt >= 10 else 7, f"Top tool error: {_plain_friction_label(k)} ({cnt:,} {_plural(cnt, 'occurrence')})."))
 
-    esc_prs = max(0, safe_int(rev.get("prs_with_real_escapes"), 0))
-    if esc_prs > 0:
-        rev_prs = max(0, safe_int(rev.get("prs_reviewed"), 0))
-        p1 = max(0, safe_int(rev.get("real_p0"), 0)) + max(0, safe_int(rev.get("real_p1"), 0))
-        p2 = max(0, safe_int(rev.get("real_p2"), 0))
-        total_catches = p1 + p2
-        sev = [s for s in (f"{p1:,} P1" if p1 > 0 else "", f"{p2:,} P2" if p2 > 0 else "") if s]
-        sev_txt = f" ({', '.join(sev)} {_plural(total_catches, 'catch', 'catches')})" if sev else ""
-        span = f"{esc_prs:,} of {rev_prs:,} {_plural(rev_prs, 'PR')}" if rev_prs > 0 else f"{esc_prs:,} {_plural(esc_prs, 'PR')}"
-        hindering.append(f"Post-push PR review caught real issues on {span}{sev_txt}.")
-
+    # 8. Historical (stopped) hook issues (priority 8)
     if not active_hooks and prob_hooks:
-        hindering.append(
+        ranked.append((
+            8,
             f"Earlier in the window, {len(prob_hooks)} {_plural(len(prob_hooks), 'hook')} hit failures, "
-            f"timeouts, or retry loops ({_hook_names(prob_hooks)})."
-        )
+            f"timeouts, or retry loops ({_hook_names(prob_hooks)}).",
+        ))
+
+    ranked.sort(key=lambda item: item[0])
+    hindering = [msg for _, msg in ranked]
 
     if not hindering and has_data:
         tot_errs = sum(max(0, safe_int(v.get("errors"), 0)) for v in by_h.values() if isinstance(v, dict))
@@ -267,7 +305,7 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
             )
         else:
             hindering.append(
-                "No recurring friction patterns, active hook failures, or unchecked fast-tier "
+                "No recurring friction patterns, active hook failures, or unchecked irreversible "
                 "side effects detected in this window."
             )
     return hindering
@@ -330,18 +368,24 @@ def _ambitious_bullets(diff, hh, mr, pf, has_data):
             f"Run controlled A/B skill evals (--evals) on your {obs_n:,} observational "
             f"{_plural(obs_n, 'skill')} to unlock Pareto dominance rankings."
         )
-    not_done = max(0, safe_int(_as_dict(diff.get("accountability_counts")).get("not_done"), 0)) or sum(
-        1 for a in _as_list(diff.get("accountability")) if isinstance(a, dict) and a.get("status") == "not_done"
-    )
-    if not_done > 0:
-        ambitious.append(
-            f"Close out {not_done:,} carried-over prior {_plural(not_done, 'recommendation')} "
-            "still unaddressed since the last report."
+    if not diff.get("short_interval"):
+        not_done = max(0, safe_int(_as_dict(diff.get("accountability_counts")).get("not_done"), 0)) or sum(
+            1 for a in _as_list(diff.get("accountability")) if isinstance(a, dict) and a.get("status") == "not_done"
         )
+        if not_done > 0:
+            ambitious.append(
+                f"Close out {not_done:,} carried-over prior {_plural(not_done, 'recommendation')} "
+                "still unaddressed since the last report."
+            )
+    stopped_hooks = {
+        str(h.get("hook") or "").strip()
+        for h in _as_list(hh.get("hooks"))
+        if isinstance(h, dict) and (h.get("failing") is False or _is_resolved_hook(h))
+    }
     failing_comp = [
         str(x).strip()
         for x in _as_list(_as_dict(hh.get("compaction")).get("failing_hooks"))
-        if _is_briefing_scalar(x)
+        if _is_briefing_scalar(x) and str(x).strip() not in stopped_hooks
     ]
     if failing_comp:
         c_names = ", ".join(failing_comp[:2]) + (f" (+{len(failing_comp) - 2} more)" if len(failing_comp) > 2 else "")
@@ -399,10 +443,10 @@ def build_fallback_key_insight(agg, fallback_glance=None):
         if n_s > 0:
             s1 = (
                 f"Across {n_s:,} {'main ' if top_s > 0 else ''}{_plural(n_s, 'session')} "
-                f"({out_total:,} reviewed), {pct}% achieved their goal."
+                f"({out_total:,} reviewed), {pct}% fully or mostly achieved their goal."
             )
         else:
-            s1 = f"{pct}% of {out_total:,} reviewed {_plural(out_total, 'session')} achieved their goal."
+            s1 = f"{pct}% of {out_total:,} reviewed {_plural(out_total, 'session')} fully or mostly achieved their goal."
     else:
         n_s = top_s or total_s or reviewed
         days = max(0, safe_int(meta.get("days_active"), 0))

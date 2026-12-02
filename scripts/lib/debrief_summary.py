@@ -197,11 +197,13 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
                 f"{hv_s}{obs_s}"
             )
         if acct_counts:
+            too_rec = safe_int(acct_counts.get("too_recent"), 0)
+            too_rec_s = f" | {too_rec} too recent (<24h)" if too_rec > 0 else ""
             lines.append(
                 f"  Prior Recs: {safe_int(acct_counts.get('implemented_verified'), 0)} verified | "
                 f"{safe_int(acct_counts.get('implemented_ineffective'), 0)} ineffective | "
                 f"{safe_int(acct_counts.get('implemented_pending_data'), 0)} pending data | "
-                f"{safe_int(acct_counts.get('not_done'), 0)} not done"
+                f"{safe_int(acct_counts.get('not_done'), 0)} not done{too_rec_s}"
             )
         scope_warns = diff.get("scope_warnings") or []
         if scope_warns:
@@ -269,22 +271,32 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
         esc_s = f"{esc_pct:.1f}%" if esc_pct is not None else "n/a"
         rep_s = f"{rep_pct:.1f}%" if rep_pct is not None else "n/a"
         unans_s = f"{unans_pct:.1f}%" if unans_pct is not None else "n/a"
+        real_p0 = safe_int(rev.get("real_p0"), 0)
+        real_p1 = safe_int(rev.get("real_p1"), 0)
+        real_p2 = safe_int(rev.get("real_p2"), 0)
+        sev_str = (
+            f"{real_p0} real P0, {real_p1} real P1, {real_p2} real P2"
+            if real_p0 > 0 else
+            f"{real_p1} real P1, {real_p2} real P2"
+        )
         lines.append("")
         lines.append("POST-PUSH PR REVIEW CATCHES")
         lines.append(
             f"  Escapes  : {esc_s} ({safe_int(rev.get('prs_with_real_escapes'), 0)}/{safe_int(rev.get('prs_reviewed'), 0)} PRs) | "
-            f"{safe_int(rev.get('real_p0'), 0) + safe_int(rev.get('real_p1'), 0)} real P1, "
-            f"{safe_int(rev.get('real_p2'), 0)} real P2 | "
+            f"{sev_str} | "
             f"{safe_int(rev.get('timing_noise_p1'), 0)} CI-timing noise P1"
         )
         lines.append(
             f"  Threads  : Repeat-P1 {rep_s} ({safe_int(rev.get('prs_with_repeat_p1'), 0)}/{safe_int(rev.get('prs_multi_round'), 0)} multi-round) | "
             f"Unanswered {unans_s} | Open at merge: {safe_int(rev.get('threads_unresolved_on_merged'), 0)}"
         )
-        top_cats = [
-            f"{c['category']}({safe_int(c.get('p0'), 0) + safe_int(c.get('p1'), 0)}P1/{safe_int(c.get('p2'), 0)}P2)"
-            for c in (rev.get("by_category") or [])[:4]
-        ]
+        top_cats = []
+        for c in (rev.get("by_category") or [])[:4]:
+            cp0 = safe_int(c.get("p0"), 0)
+            cp1 = safe_int(c.get("p1"), 0)
+            cp2 = safe_int(c.get("p2"), 0)
+            c_sev = f"{cp0}P0/{cp1}P1/{cp2}P2" if cp0 > 0 else f"{cp1}P1/{cp2}P2"
+            top_cats.append(f"{c['category']}({c_sev})")
         if top_cats:
             lines.append(f"  Top Catch: {', '.join(top_cats)}")
 

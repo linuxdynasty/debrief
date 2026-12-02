@@ -75,6 +75,19 @@ bash "${DEBRIEF}" render --aggregate "${AGG1}" --synthesis "${SYN}" --reports-di
 }
 echo "ok - render persists snapshot + latest-snapshot + --snapshot-out"
 
+# Backdate Window 1 snapshots by 48h so Window 2 is >= 24h later (eligible for not_done carry-over).
+python3 -B - "${SNAP1}" "${REPORTS}/snapshots" <<'PY'
+import datetime, glob, json, os, sys
+snap1, sdir = sys.argv[1], sys.argv[2]
+old_iso = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=48)).isoformat(timespec="seconds")
+paths = [snap1] + glob.glob(os.path.join(sdir, "*.json"))
+for p in paths:
+    if os.path.isfile(p):
+        d = json.load(open(p, encoding="utf-8"))
+        d["recorded_at"] = old_iso
+        json.dump(d, open(p, "w", encoding="utf-8"), indent=2, sort_keys=True)
+PY
+
 # Simulate edits between Window 1 and Window 2:
 #  - alpha-skill edited AND errors drop 3 -> 0 (implemented_verified)
 #  - beta-skill edited BUT errors stay 3 -> 4 (implemented_ineffective)
@@ -171,4 +184,31 @@ set -e
 }
 echo "ok - missing --compare exits 2"
 
-echo "PASS debrief-diff: 5 checks green"
+# 6. Rapid rerun (<24h between snapshots) sets short_interval=True, marks unchanged recs too_recent,
+#    does not increment carry_over_count, and renders Too recent (<24h) badge without carry-over nag.
+SNAP_RECENT="${TMP}/snap-recent.json"
+python3 -B - "${SNAP1}" "${SNAP_RECENT}" <<'PY'
+import datetime, json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+d["recorded_at"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat(timespec="seconds")
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"), indent=2, sort_keys=True)
+PY
+AGG_RECENT="${TMP}/agg-recent.json"
+HTML_RECENT="${TMP}/report-recent.html"
+bash "${DEBRIEF}" aggregate --cache-dir "${CACHE2}" --log "${EMPTY_LOG}" --skills-dir "${SKILLS}" --compare "${SNAP_RECENT}" --out "${AGG_RECENT}" >/dev/null
+python3 -B - "${AGG_RECENT}" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))["diff_from_prev"]
+assert d["short_interval"] is True, d
+assert d["elapsed_hours"] is not None and 0.0 <= d["elapsed_hours"] < 24.0, d
+assert d["scope_warnings"] == [], d["scope_warnings"]
+assert d["freshness_note"], d
+by_t = {r["target"]: r for r in d["accountability"]}
+assert by_t["gamma-skill"]["status"] == "too_recent", by_t["gamma-skill"]
+assert by_t["gamma-skill"]["carry_over_count"] == 0, by_t["gamma-skill"]
+PY
+bash "${DEBRIEF}" render --aggregate "${AGG_RECENT}" --synthesis "${SYN}" --out "${HTML_RECENT}" --no-snapshot >/dev/null
+grep -q 'Too recent (&lt;24h)' "${HTML_RECENT}"
+echo "ok - <24h rapid rerun marks unchanged recs too_recent with carry_over_count unchanged"
+
+echo "PASS debrief-diff: 6 checks green"

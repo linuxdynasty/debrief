@@ -10,6 +10,8 @@ DEBRIEF="${KIT_DIR}/scripts/debrief.sh"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export DEBRIEF_DATA_DIR="${TMP}/data"
+mkdir -p "${DEBRIEF_DATA_DIR}"
 
 CACHE="${TMP}/cache"
 META="${CACHE}/meta"
@@ -207,7 +209,7 @@ echo "ok - --current env resolution, CWD ambiguity guard, and --harness disambig
 SYN="${TMP}/syn.json"
 printf '{"at_a_glance":{"working":"ok"},"narrative_paragraphs":["done"]}\n' >"${SYN}"
 HTML_OUT="${TMP}/one.html"
-bash "${DEBRIEF}" render --aggregate "${AGG_ONE}" --synthesis "${SYN}" --out "${HTML_OUT}" >/dev/null
+bash "${DEBRIEF}" render --aggregate "${AGG_ONE}" --synthesis "${SYN}" --out "${HTML_OUT}" --no-snapshot >/dev/null
 grep -q 'Session Deep-Dive' "${HTML_OUT}"
 grep -q 'sessalpha1111' "${HTML_OUT}"
 echo "ok - single-session HTML report renders Session Deep-Dive banner"

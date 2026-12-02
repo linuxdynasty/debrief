@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Statistical & Evidence Accuracy for Routing and Skill Recommendations (`scripts/lib/debrief_routing_recs.py`, `debrief_insights.py`, `debrief_evidence.py`, `debrief_skill_costs.py`, `debrief_hooks.py`)**:
+  - Replaced raw check-failure count triggers on `ESCALATE` with Wilson-CI / rate-floored check failure gates so large-volume models with rare failures no longer trigger false escalations.
+  - Made skill `MODIFY` recommendations outlier- and recovery-safe, computing the recovered `Edit Failed` guard from untruncated `by_skill_totals` (instead of top-N truncated lists) and emitting category-matched suggestions aligned with each skill's dominant failure mode.
+- **Report Accuracy, Recency Guards & Test Isolation (`scripts/lib/debrief_hook_report.py`, `debrief_briefing.py`, `debrief_agent_brief.py`, `debrief_diff.py`, `debrief_radar.py`, `debrief_render_reviews.py`, `debrief_summary.py`, `scripts/run-tests.sh`)**:
+  - Restricted hook coaching callouts and `01 Summary` hook issues to active/ongoing hooks (stopping historical/resolved hooks from surfacing as active blockers) and deduplicated `priority_actions` in the Agent Optimization Brief.
+  - Disambiguated Radar (`weighted outcome score`) vs Summary (`goal achievement`) outcome labels, reported explicit `P0` catch counts across PR review escapes and summaries, and ranked `Key insight` and hindering bullets by real impact (omitting guessed `fast-tier` labels unless explicitly overridden).
+  - Added a `<24h` rapid-rerun accountability guard (`too_recent`) to `diff_snapshots` (with clock-skew / `-0.0` normalization and `23.96h` rounding-boundary safety) so back-to-back runs do not prematurely mark prior recommendations `not_done` or increment `carry_over_count`.
+  - Isolated `HOME`, `XDG_DATA_HOME`, and `DEBRIEF_DATA_DIR` across `scripts/run-tests.sh` and test scripts so test runs never write snapshots or telemetry into the user's real data directory.
+
 ## [0.2.1] - 2026-12-02
 
 ### Added

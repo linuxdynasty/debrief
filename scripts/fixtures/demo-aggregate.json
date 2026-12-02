@@ -216,24 +216,24 @@
   "coaching_playbook": {
     "for_agents": [
       {
-        "action": "Restore the missing or crashing scripts, or remove their entries from the hook config. A hook that fails to run is not protecting anything, and every failure adds noise to the agent's context.",
-        "evidence": "6 hook runs failed instead of running: doc-staleness.sh (6, script missing). First seen 2026-02-04. None have failed since 2026-02-06.",
-        "title": "Repair hooks that are failing to run"
-      },
-      {
         "action": "Make the block message state the exact next step, pre-load what the guard demands (for a skill guard, the skill) in role and subagent briefs, or narrow the hook's matcher if it fires on work it should allow.",
         "evidence": "Retry loops (the same guard blocking 3+ times in a row): 2 in total \u2014 skill-nudge.sh (2 of 23 blocks).",
         "title": "Break retry loops into guard hooks"
       },
       {
-        "action": "Move slow work out of the hook or raise its timeout. A timed-out hook delays every matching tool call and then does nothing.",
-        "evidence": "4 hook runs were cancelled at their timeout: context-guard.mjs (4).",
-        "title": "Speed up hooks that time out"
-      },
-      {
         "action": "Put schema-migration, api-review in the brief of the subagent roles that do this work, so their first step complies without the guard. Skills loaded earlier in the session are being demanded again. Check what clears them: re-load skills and restate the goal right after compaction (a compaction hook or a standing instruction), and confirm the guard's own record of loaded skills survives the session.",
         "evidence": "skill-nudge.sh blocked 23 actions. Of those, 61% were subagents that had not loaded the demanded skill when the guard fired, 26% demanded a skill that had already been loaded earlier in the session, 13% were the main agent, which had not loaded the demanded skill when the guard fired. The hook said: \"BLOCKED: <path> is governed by skill(s) not loaded in this context: <skills>\". Most demanded: schema-migration (15), api-review (8). 4 blocks came within 15 tool calls of a compaction. Triggered by: Edit (16), Write (7).",
         "title": "Make skill-nudge.sh fire less"
+      },
+      {
+        "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and fix stale links with check-md-links.sh.",
+        "evidence": "12 File Not Found reads and 9 Edit Failed target mismatches.",
+        "title": "Stop blind path guesses and stale edits"
+      },
+      {
+        "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and file papercuts (scripts/file-papercut.sh) for brittle scripts.",
+        "evidence": "22 Command Failed exits and 4 tool timeouts (0 sessions hit 20+ errors).",
+        "title": "Harden recurring shell commands and slow tests"
       }
     ],
     "for_you": [
@@ -362,12 +362,12 @@
         },
         "quality": {
           "curr": 0.749,
-          "curr_raw": "74.9% goal completion (51 reviewed)",
+          "curr_raw": "74.9% weighted outcome score (51 reviewed)",
           "delta": 0.049,
           "direction": "improved",
           "label": "Outcome Quality",
           "prev": 0.7,
-          "prev_raw": "70.0% goal completion (46 reviewed)"
+          "prev_raw": "70.0% weighted outcome score (46 reviewed)"
         },
         "reliability": {
           "curr": 0.4806,
@@ -603,9 +603,9 @@
     ],
     "hooks_total": 4,
     "summary": [
-      "1 hook failed to run 3+ times (6 failures): doc-staleness.sh. None are still failing; the last failure was on 2026-02-06.",
+      "1 broken hook exceeded the failure threshold (6 failures): doc-staleness.sh. None are still failing; the last failure was on 2026-02-06.",
       "1 hook caused 2 retry loops (the same guard blocking 3+ times in a row): skill-nudge.sh.",
-      "1 hook timed out 3+ times (4 timeouts): context-guard.mjs.",
+      "1 unresolved hook timed out 3+ times (4 timeouts): context-guard.mjs.",
       "1 hook only blocked actions and agents complied (18 blocks): working as intended."
     ],
     "totals": {
@@ -1720,6 +1720,7 @@
       {
         "check_failures": 0,
         "check_runs": 0,
+        "failure_evidence": [],
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
@@ -1738,6 +1739,7 @@
       {
         "check_failures": 0,
         "check_runs": 0,
+        "failure_evidence": [],
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
@@ -2188,7 +2190,7 @@
         "source": "skill_costs"
       },
       "quality": {
-        "raw": "74.9% goal completion (51 reviewed)",
+        "raw": "74.9% weighted outcome score (51 reviewed)",
         "score": 0.749,
         "source": "facets"
       },

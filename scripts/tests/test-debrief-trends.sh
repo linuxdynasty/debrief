@@ -73,7 +73,7 @@ with open(work + "/ledger-big.jsonl", "w") as fh:
 PYEOF
 SYN='{"at_a_glance":{"working":"Good","hindering":"None","quick_wins":"None","ambitious":"None"},"project_areas":[],"narrative_paragraphs":[],"key_insight":"Ok","wins_intro":"","big_wins":[],"friction_intro":"","friction_categories":[],"agents_md_additions":[],"features_to_try":[],"usage_patterns":[],"horizon_intro":"","horizon_workflows":[]}'
 printf '%s' "${SYN}" >"${work}/syn.json"
-render() { bash "${DEBRIEF}" render --aggregate "$1" --synthesis "${work}/syn.json" --out "$2" >/dev/null; }
+render() { bash "${DEBRIEF}" render --aggregate "$1" --synthesis "${work}/syn.json" --out "$2" --no-snapshot >/dev/null; }
 
 # 1. Versions: ordered, one per (skill, harness, sha), runs folded, newest run shown, harnesses apart.
 agg "${work}/agg.json" --eval-history "${work}/ledger.jsonl" --evals "${work}/evals-dup.json" &&

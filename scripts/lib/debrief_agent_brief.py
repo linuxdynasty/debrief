@@ -3,6 +3,7 @@
 from debrief_briefing import resolve_briefing
 from debrief_common import safe_float, safe_int
 from debrief_format import extract_cache_pct, html_escape as _e
+from debrief_hook_health import SLOW_MIN
 from debrief_hook_report import hook_explanations
 
 
@@ -131,9 +132,13 @@ def build_agent_brief(agg, syn=None):
         if isinstance(hh.get("explanations"), list)
         else hook_explanations(hh, rows=hooks_rows)
     )
+    explained_hooks = set()
     for ex in explained[:3]:
         sugs = [str(s).strip() for s in (ex.get("suggestions") or []) if str(s).strip()]
         if sugs:
+            hook_name = str(ex.get("hook") or "").strip()
+            if hook_name:
+                explained_hooks.add(hook_name)
             _add_action(
                 "P1",
                 "guard_upstream_fix",
@@ -161,32 +166,39 @@ def build_agent_brief(agg, syn=None):
                 rec.get("suggestion") or "",
             )
 
-    # P1: Real PR review escape defect classes when present.
+    # P0/P1/P2: Real PR review escape defect classes when present.
+    emitted_escape_targets = set()
     if safe_int(rev.get("prs_reviewed"), 0) > 0:
         for crow in (rev.get("by_category") or [])[:3]:
-            p1 = safe_int(crow.get("p0"), 0) + safe_int(crow.get("p1"), 0)
-            p2 = safe_int(crow.get("p2"), 0)
-            if p1 > 0 or p2 >= 2:
+            p0, p1, p2 = safe_int(crow.get("p0"), 0), safe_int(crow.get("p1"), 0), safe_int(crow.get("p2"), 0)
+            if p0 > 0 or p1 > 0 or p2 >= 2:
+                cat = str(crow.get("category") or "general")
+                emitted_escape_targets.add(f"pre-push guard ({cat})")
                 prs = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
+                sev_lbl = f"{p0} P0 / {p1} P1 / {p2} P2" if p0 > 0 else f"{p1} P1 / {p2} P2"
                 _add_action(
-                    "P1" if p1 > 0 else "P2",
+                    "P0" if p0 > 0 else ("P1" if p1 > 0 else "P2"),
                     "review_escape_guard",
-                    f"pre-push check ({crow.get('category', 'general')})",
-                    f"{p1} P1 / {p2} P2 real post-push catches across {prs or 'recent PRs'}.",
+                    f"pre-push check ({cat})",
+                    f"{sev_lbl} real post-push catches across {prs or 'recent PRs'}.",
                     crow.get("hint") or "Add a pre-push check targeting this defect class.",
                 )
 
     # P2: Coaching playbook agent-side fixes + top skill recommendations.
     pb = agg.get("coaching_playbook") if isinstance(agg.get("coaching_playbook"), dict) else {}
-    for card in (pb.get("for_agents") if isinstance(pb.get("for_agents"), list) else [])[:4]:
+    skip_guard_titles = {f"Make {h} fire less" for h in explained_hooks} | {
+        f"Highest-leverage skill fix: {t}" for t in emitted_escape_targets
+    }
+    added_coaching = 0
+    for card in (pb.get("for_agents") if isinstance(pb.get("for_agents"), list) else []):
+        if added_coaching >= 4:
+            break
         if isinstance(card, dict):
-            _add_action(
-                "P2",
-                "agent_coaching",
-                card.get("title") or "workflow",
-                card.get("evidence") or "",
-                card.get("action") or "",
-            )
+            title = str(card.get("title") or "").strip()
+            if title in skip_guard_titles:
+                continue
+            _add_action("P2", "agent_coaching", title or "workflow", card.get("evidence") or "", card.get("action") or "")
+            added_coaching += 1
 
     for rec in mr_recs:
         act = str(rec.get("action") or "").strip().lower()
@@ -196,27 +208,19 @@ def build_agent_brief(agg, syn=None):
             proof = _format_failure_proof(ev_pkt.get("top_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
-            _add_action(
-                "P2",
-                f"model_routing_{act}",
-                rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
-                ev_txt,
-                rec.get("suggestion") or "",
-            )
+            tgt = rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}"
+            _add_action("P2", f"model_routing_{act}", tgt, ev_txt, rec.get("suggestion") or "")
 
     for rec in (agg.get("skill_recommendations") if isinstance(agg.get("skill_recommendations"), list) else [])[:6]:
         if isinstance(rec, dict):
+            tgt = str(rec.get("target") or "")
+            if tgt in emitted_escape_targets:
+                continue
             ev_txt = str(rec.get("reason") or "").strip()
             proof = _format_failure_proof(rec.get("evidence_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
-            _add_action(
-                "P2",
-                f"skill_{str(rec.get('action') or 'modify').lower()}",
-                rec.get("target") or "",
-                ev_txt,
-                rec.get("suggestion") or "",
-            )
+            _add_action("P2", f"skill_{str(rec.get('action') or 'modify').lower()}", tgt, ev_txt, rec.get("suggestion") or "")
 
     briefing = resolve_briefing(agg, syn)
     aag_raw = briefing.get("at_a_glance") if isinstance(briefing.get("at_a_glance"), dict) else {}
@@ -236,22 +240,28 @@ def build_agent_brief(agg, syn=None):
     hh_comp = hh.get("compaction") if isinstance(hh.get("compaction"), dict) else {}
     comp_fail = hh_comp.get("failing_hooks") if isinstance(hh_comp.get("failing_hooks"), list) else []
     if hh_sum or hooks_rows:
+        def _is_resolved_row(h):
+            return bool(h.get("resolved_historical") or h.get("verdict") == "resolved_historical")
+
+        stopped_hooks = {
+            str(h.get("hook") or "").strip() for h in hooks_rows
+            if isinstance(h, dict) and (h.get("failing") is False or _is_resolved_row(h))
+        }
+        slow_rows = sorted(
+            (r for r in hooks_rows if isinstance(r, dict) and safe_int(r.get("timed_out"), 0) >= SLOW_MIN and not _is_resolved_row(r)),
+            key=lambda r: (-safe_int(r.get("timed_out"), 0), str(r.get("hook") or "")),
+        )
         hook_brief = {
             "summary": list(hh_sum),
-            "failing_now": [h["hook"] for h in hooks_rows if isinstance(h, dict) and h.get("failing")],
+            "failing_now": [h["hook"] for h in hooks_rows if isinstance(h, dict) and h.get("failing") and not _is_resolved_row(h)],
             "retry_loops": [
                 {"hook": h["hook"], "loops": safe_int(h.get("retry_loops"), 0), "blocks": safe_int(h.get("blocked"), 0)}
                 for h in hooks_rows if isinstance(h, dict) and safe_int(h.get("retry_loops"), 0) > 0
             ],
-            "top_slow": [
-                {"hook": h["hook"], "timed_out": safe_int(h.get("timed_out"), 0)}
-                for h in sorted(hooks_rows, key=lambda r: -safe_int(r.get("timed_out"), 0))[:3]
-                if isinstance(h, dict) and safe_int(h.get("timed_out"), 0) > 0
-            ],
+            "top_slow": [{"hook": h["hook"], "timed_out": safe_int(h.get("timed_out"), 0)} for h in slow_rows[:3]],
             "compaction_failing_hooks": [
-                str(x).strip()
-                for x in comp_fail
-                if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+                str(x).strip() for x in comp_fail
+                if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip() and str(x).strip() not in stopped_hooks
             ],
         }
 
@@ -261,7 +271,8 @@ def build_agent_brief(agg, syn=None):
             "prs_reviewed": safe_int(rev.get("prs_reviewed"), 0),
             "prs_with_real_escapes": safe_int(rev.get("prs_with_real_escapes"), 0),
             "escape_rate_pct": rev.get("escape_rate_pct"),
-            "real_p1": safe_int(rev.get("real_p0"), 0) + safe_int(rev.get("real_p1"), 0),
+            "real_p0": safe_int(rev.get("real_p0"), 0),
+            "real_p1": safe_int(rev.get("real_p1"), 0),
             "real_p2": safe_int(rev.get("real_p2"), 0),
             "timing_noise_p1": safe_int(rev.get("timing_noise_p1"), 0),
             "unanswered_pct": rev.get("unanswered_pct"),
@@ -269,7 +280,8 @@ def build_agent_brief(agg, syn=None):
             "top_classes": [
                 {
                     "category": c.get("category"),
-                    "p1": safe_int(c.get("p0"), 0) + safe_int(c.get("p1"), 0),
+                    "p0": safe_int(c.get("p0"), 0),
+                    "p1": safe_int(c.get("p1"), 0),
                     "p2": safe_int(c.get("p2"), 0),
                     "hint": c.get("hint") or "",
                 }
@@ -283,11 +295,21 @@ def build_agent_brief(agg, syn=None):
         by_sh = [r for r in (mr.get("by_shape_model") or []) if isinstance(r, dict)]
         tot_cf = sum(safe_int(r.get("check_failures"), 0) for r in by_sh)
         tot_cl = sum(safe_int(r.get("check_retry_loops"), 0) for r in by_sh)
+        unck_list = mr.get("unchecked_side_effects") if isinstance(mr.get("unchecked_side_effects"), list) else []
+        has_fast_ov = any(
+            isinstance(e, dict) and str(e.get("tier_source") or "").strip().lower() == "override"
+            for e in unck_list
+        ) or any(
+            str(r.get("action") or "").upper() == "ADD_CHECK"
+            and str(r.get("tier_source") or "").strip().lower() == "override"
+            for r in mr_recs
+        )
         routing_brief = {
             "sessions_analyzed": safe_int(mr.get("sessions_analyzed"), 0),
             "escalation_rate_pct": safe_float(esc.get("escalation_rate_pct"), 0.0),
             "overrouted_frontier_pct": safe_float(mr.get("overrouted_frontier_pct"), 0.0),
             "unchecked_side_effects_count": safe_int(mr.get("unchecked_side_effects_count"), 0),
+            "unchecked_fast_override": has_fast_ov,
             "check_failures": tot_cf,
             "check_retry_loops": tot_cl,
             "recommendations_count": len(mr_recs),
@@ -300,6 +322,7 @@ def build_agent_brief(agg, syn=None):
                 "silent_miss_rate_pct": safe_float(sh_aud.get("silent_miss_rate_pct"), 0.0),
             }
 
+    priority_actions.sort(key=lambda a: {"P0": 0, "P1": 1, "P2": 2}.get(a.get("priority"), 9))
     raw_harnesses = meta.get("harnesses") if isinstance(meta.get("harnesses"), list) and meta.get("harnesses") else sorted(by_h.keys())
     out = {
         "schema_version": 1,
@@ -390,18 +413,26 @@ def format_agent_brief_markdown(agg, syn=None):
 
     rev = b.get("review_escapes")
     if rev:
+        rp0 = safe_int(rev.get("real_p0"), 0)
+        sev_s = (
+            f"{rp0} real P0, {rev['real_p1']} real P1, {rev['real_p2']} real P2"
+            if rp0 > 0 else
+            f"{rev['real_p1']} real P1, {rev['real_p2']} real P2"
+        )
         lines.extend([
             "",
             "## Post-Push PR Review Escapes",
             (
                 f"- **Escape rate:** {rev.get('escape_rate_pct')}% ({rev['prs_with_real_escapes']}/{rev['prs_reviewed']} PRs) | "
-                f"{rev['real_p1']} real P1, {rev['real_p2']} real P2 | "
+                f"{sev_s} | "
                 f"{rev['timing_noise_p1']} CI-timing noise P1 | "
                 f"Unanswered threads: {rev.get('unanswered_pct')}% ({rev['threads_unresolved_on_merged']} open at merge)"
             ),
         ])
         for c in rev.get("top_classes") or []:
-            lines.append(f"- `{c['category']}` ({c['p1']} P1 / {c['p2']} P2): {c['hint']}")
+            cp0 = safe_int(c.get("p0"), 0)
+            c_sev = f"{cp0} P0 / {c['p1']} P1 / {c['p2']} P2" if cp0 > 0 else f"{c['p1']} P1 / {c['p2']} P2"
+            lines.append(f"- `{c['category']}` ({c_sev}): {c['hint']}")
 
     mr_b = b.get("model_routing")
     if mr_b:
@@ -410,6 +441,7 @@ def format_agent_brief_markdown(agg, syn=None):
             + (f" ({mr_b['check_retry_loops']} retry loops)" if mr_b.get("check_retry_loops", 0) > 0 else "")
             if mr_b.get("check_failures", 0) > 0 else ""
         )
+        unck_lbl = "unchecked fast-tier side effects" if mr_b.get("unchecked_fast_override") else "unchecked side effects"
         lines.extend([
             "",
             "## Model Routing",
@@ -417,7 +449,7 @@ def format_agent_brief_markdown(agg, syn=None):
                 f"- **Routing summary:** {mr_b['sessions_analyzed']:,} sessions | "
                 f"escalation rate {mr_b['escalation_rate_pct']:.1f}% | "
                 f"over-routed frontier {mr_b['overrouted_frontier_pct']:.1f}% | "
-                f"unchecked fast-tier side effects: {mr_b['unchecked_side_effects_count']}{cf_s}"
+                f"{unck_lbl}: {mr_b['unchecked_side_effects_count']}{cf_s}"
             ),
         ])
         sh_b = mr_b.get("shadow_audit")

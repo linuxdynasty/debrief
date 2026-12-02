@@ -6,7 +6,7 @@ from debrief_common import safe_float, safe_int
 from debrief_format import extract_cache_pct, html_escape as _e
 
 RADAR_AXES = (
-    ("quality", "Outcome Quality", "Live workspace goal achievement from session facets (higher = better)"),
+    ("quality", "Outcome Quality", "Live workspace goal achievement from reviewed sessions (higher = better)"),
     ("trigger", "Trigger Precision", "Load-weighted unnudged self-load rate from live hooks (higher = better)"),
     ("reliability", "Reliability", "1 / (1 + errors/session / 2.0) (higher = fewer errors)"),
     ("alignment", "Goal Alignment", "1 / (1 + goal-redirects/session) (higher = less steering)"),
@@ -57,7 +57,7 @@ def compute_radar_profile(agg):
         rate = ach / tot_out
         axes["quality"] = {
             "score": _clamp01(rate),
-            "raw": f"{rate * 100:.1f}% goal completion ({tot_out:,} reviewed)",
+            "raw": f"{rate * 100:.1f}% weighted outcome score ({tot_out:,} reviewed)",
             "source": "facets",
         }
     else:
@@ -431,7 +431,7 @@ def render_radar_card(agg):
         f'{eval_html}'
         '</div></div>'
         '<details class="note"><summary>How to read</summary><p>'
-        'Each score runs from 0 to 1 (higher is better) using live operational signals: goal completion from workspace facets, load-weighted self-load rate, low tool-error rate, low mid-task steering, load-weighted skill context cost, and prompt cache reuse. Axes without data are omitted (marked n/a) rather than plotted at 0%. Offline replay/trigger eval benchmarks are reported separately when available. Composite trajectory deltas use the order-invariant mean score over shared axes.'
+        'Each score runs from 0 to 1 (higher is better) using live operational signals: weighted outcome score from reviewed sessions, load-weighted self-load rate, low tool-error rate, low mid-task steering, load-weighted skill context cost, and prompt cache reuse. Axes without data are omitted (marked n/a) rather than plotted at 0%. Offline replay/trigger eval benchmarks are reported separately when available. Composite trajectory deltas use the order-invariant mean score over shared axes.'
         '</p></details></div>'
     )
 
@@ -445,6 +445,10 @@ def render_diff_accountability_card(agg):
     if diff.get("scope_warnings"):
         items = "".join(f"<li>{_e(w)}</li>" for w in diff["scope_warnings"])
         warn_html = f'<div class="notice notice-warn"><strong>Scope mismatch note:</strong><ul>{items}</ul></div>'
+    fresh_html = ""
+    if diff.get("short_interval"):
+        note = diff.get("freshness_note") or "Previous snapshot was recorded less than 24h ago; unchanged recommendations are marked too recent rather than carried over."
+        fresh_html = f'<div class="card-hint">{_e(note)}</div>'
 
     pills = []
     labels = {
@@ -490,6 +494,7 @@ def render_diff_accountability_card(agg):
         "implemented_ineffective": ("DONE + NO EFFECT", "status-bad"),
         "implemented_pending_data": ("DONE (PENDING DATA)", "status-neutral"),
         "not_done": ("NOT DONE", "status-warn"),
+        "too_recent": ("Too recent (<24h)", "status-neutral"),
         "resolved_externally": ("RESOLVED", "status-neutral"),
     }
     rows = []
@@ -517,5 +522,5 @@ def render_diff_accountability_card(agg):
     return (
         '<div class="chart-card" id="section-diff">'
         f'<div class="chart-title">Diff vs Previous Report ({_e(diff.get("prev_snapshot_id"))}) &amp; Recommendation Accountability</div>'
-        f'{warn_html}{pills_html}{table_html}</div>'
+        f'{warn_html}{fresh_html}{pills_html}{table_html}</div>'
     )

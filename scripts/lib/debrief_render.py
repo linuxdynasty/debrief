@@ -314,6 +314,30 @@ def render_html(agg, syn=None):
     ov_pct = safe_int(ov.get("pct_of_messages"), 0)
     agent_brief_json = _safe_js_json(build_agent_brief(agg, syn))
     routing_card_html = render_model_routing_card(agg)
+    coaching_html = render_coaching_playbook_card(agg)
+    rules_html = _render_rules(syn.get("agents_md_additions"))
+    features_html = _render_features(syn.get("features_to_try"))
+    coach_rules_section = (
+        '\n      <h2 id="section-coach-rules">Rules, Skills &amp; Hooks to Add or Tune</h2>\n'
+        f'      {rules_html}\n      {features_html}'
+        if (rules_html or features_html) else ""
+    )
+    patterns_html = _render_patterns(syn.get("usage_patterns"))
+    patterns_section = (
+        '\n      <h2 id="section-patterns">New Ways to Use Your Harnesses</h2>\n'
+        f'      {patterns_html}'
+        if patterns_html else ""
+    )
+    horizon_intro = str(syn.get("horizon_intro") or "").strip()
+    horizon_html = _render_horizon(syn.get("horizon_workflows"))
+    horizon_section = (
+        '\n      <h2 id="section-horizon">On the Horizon</h2>\n'
+        + (f'      <p class="section-intro">{_e(horizon_intro)}</p>\n' if horizon_intro else "")
+        + f'      {horizon_html}'
+        if (horizon_intro or horizon_html) else ""
+    )
+    fixes_href = "#section-coach-rules" if coach_rules_section else ("#section-coaching" if coaching_html else "#g-skills")
+    next_href = "#section-horizon" if horizon_section else ("#section-patterns" if patterns_section else "#g-skills")
     insight_banner = (
         '<div class="briefing-insight">'
         '<span class="briefing-label">Key insight</span>'
@@ -422,12 +446,12 @@ def render_html(agg, syn=None):
           <div class="briefing-item briefing-quick">
             <span class="briefing-label">Quick wins to try</span>
             <div class="briefing-copy">{_render_briefing_copy(glance.get("quick_wins"))}</div>
-            <a href="#section-coach-rules" class="see-more">See the fixes &rarr;</a>
+            <a href="{fixes_href}" class="see-more">See the fixes &rarr;</a>
           </div>
           <div class="briefing-item briefing-ambitious">
             <span class="briefing-label">Ambitious workflows</span>
             <div class="briefing-copy">{_render_briefing_copy(glance.get("ambitious"))}</div>
-            <a href="#section-horizon" class="see-more">See what's next &rarr;</a>
+            <a href="{next_href}" class="see-more">See what's next &rarr;</a>
           </div>
         </div>
         {render_agent_brief_panel(agg, syn)}
@@ -461,7 +485,7 @@ def render_html(agg, syn=None):
       <div class="project-areas">{areas_html}</div>
       {render_repo_activity_section(agg)}
       <div class="charts-row">
-        {_render_chart_card("What You Wanted", wanted_chart, "var(--evidence)", left_col="Goal", right_col="Sessions")}
+        {_render_chart_card("What You Wanted", wanted_chart, "var(--evidence)", left_col="Goal", right_col="Occurrences")}
         {_render_chart_card("Top Tools Used", tools_chart, "var(--evidence)", title_case=False, left_col="Tool", right_col="Calls")}
       </div>
       <div class="charts-row">
@@ -553,16 +577,12 @@ def render_html(agg, syn=None):
       <p class="section-intro">{_e(fric_intro)}</p>
       <div class="friction-categories">{fric_html}</div>
       <div class="charts-row">
-        {_render_chart_card("Primary Friction Types", friction_chart, "var(--adverse)", left_col="Friction type", right_col="Sessions")}
+        {_render_chart_card("Primary Friction Types", friction_chart, "var(--adverse)", left_col="Friction type", right_col="Occurrences")}
         {_render_chart_card("Inferred Satisfaction", satisfaction_chart, "var(--evidence)", left_col="Rating", right_col="Sessions")}
       </div>
 
       <h2 id="section-coaching">Coaching Playbook</h2>
-      {render_coaching_playbook_card(agg)}
-
-      <h2 id="section-coach-rules">Rules, Skills &amp; Hooks to Add or Tune</h2>
-      {_render_rules(syn.get("agents_md_additions"))}
-      {_render_features(syn.get("features_to_try"))}
+      {coaching_html}{coach_rules_section}
     </div>
   </details>
 
@@ -572,13 +592,7 @@ def render_html(agg, syn=None):
       <span class="group-title">Next</span>
       <span class="group-hint">Patterns to keep, workflows to try, and what this report cannot see.</span>
     </summary>
-    <div class="group-body">
-      <h2 id="section-patterns">New Ways to Use Your Harnesses</h2>
-      {_render_patterns(syn.get("usage_patterns"))}
-
-      <h2 id="section-horizon">On the Horizon</h2>
-      <p class="section-intro">{_e(syn.get("horizon_intro"))}</p>
-      {_render_horizon(syn.get("horizon_workflows"))}
+    <div class="group-body">{patterns_section}{horizon_section}
 
       <div class="caveats">
         <strong>Not tracked on purpose</strong>

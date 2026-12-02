@@ -7,13 +7,14 @@ import os
 import subprocess
 import sys
 
-from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int
+from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int, ts_to_epoch
 from debrief_format import extract_cache_pct
 from debrief_radar import compare_radar_profiles, compute_radar_profile
 
 SNAPSHOT_SCHEMA_VERSION = 1
 
 _MIN_VERIFY_SAMPLES = 5
+_MIN_CARRYOVER_HOURS = 24.0
 _METRIC_MIN_MARGINS = {
     "errors_per_session": 0.05,
     "forced_pct": 5.0,
@@ -326,7 +327,7 @@ def _kpi_delta(prev_v, curr_v, direction):
     return {"prev": prev_v, "curr": curr_v, "delta": delta, "pct_change": pct, "improved": improved}
 
 
-def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
+def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_dirs=None, short_interval=False):
     target = rec.get("target") or ""
     action = rec.get("action") or "modify"
     prev_sha = rec.get("target_sha")
@@ -428,6 +429,9 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
         if improved is True and (not needs_sample_floor or sample_n >= _MIN_VERIFY_SAMPLES):
             status = "resolved_externally"
             carry = 0
+        elif short_interval:
+            status = "too_recent"
+            carry = prev_carry
         else:
             status = "not_done"
             carry = prev_carry + 1
@@ -482,8 +486,22 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     phv_prev, phv_curr = prev_snap.get("pareto_portfolio_hv"), curr_snap.get("pareto_portfolio_hv")
     phv_delta = round(float(phv_curr) - float(phv_prev), 4) if (phv_prev is not None and phv_curr is not None) else None
 
+    prev_ep = ts_to_epoch(prev_snap.get("recorded_at"))
+    curr_ep = ts_to_epoch(curr_snap.get("recorded_at"))
+    raw_elapsed = (curr_ep - prev_ep) / 3600.0 if (prev_ep is not None and curr_ep is not None) else None
+    elapsed_hours = (round(raw_elapsed, 1) + 0.0) if raw_elapsed is not None else None
+    short_interval = bool(raw_elapsed is not None and raw_elapsed >= 0.0 and elapsed_hours < _MIN_CARRYOVER_HOURS)
+    freshness_note = (
+        f"Previous snapshot was recorded {elapsed_hours:.1f}h ago (<24h); unchanged recommendations "
+        "are marked too recent rather than carried over as not done."
+        if short_interval
+        else ""
+    )
+
     acct = [
-        _verify_recommendation(r, prev_snap, curr_snap, repo_paths=repo_paths, skills_dirs=skills_dirs)
+        _verify_recommendation(
+            r, prev_snap, curr_snap, repo_paths=repo_paths, skills_dirs=skills_dirs, short_interval=short_interval
+        )
         for r in (prev_snap.get("recommendations") or [])
     ]
     counts = {}
@@ -494,6 +512,9 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         "prev_snapshot_id": prev_snap.get("snapshot_id"),
         "prev_recorded_at": prev_snap.get("recorded_at"),
         "curr_snapshot_id": curr_snap.get("snapshot_id"),
+        "elapsed_hours": elapsed_hours,
+        "short_interval": short_interval,
+        "freshness_note": freshness_note,
         "scope_warnings": warnings,
         "kpi_deltas": kpi_deltas,
         "radar_diff": radar_diff,
