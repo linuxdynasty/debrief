@@ -316,6 +316,12 @@ def lang_from_path(path):
     return EXT_LANG.get(ext, "")
 
 
+_HOOK_BLOCK_CUE_RE = re.compile(
+    r"\b(?:blocked|denied|deny|rejected|policy|guard|forbidden|disallowed)\b",
+    re.IGNORECASE,
+)
+
+
 def categorize_error(tool_name, text=""):
     t = str(tool_name or "").lower()
     s = str(text or "").lower()
@@ -335,10 +341,7 @@ def categorize_error(tool_name, text=""):
         )
     ) or (
         ("pre-tool hook" in s or "post-tool hook" in s)
-        and any(
-            k in s
-            for k in ("blocked", "denied", "deny", "rejected", "policy", "guard", "forbidden", "disallowed")
-        )
+        and bool(_HOOK_BLOCK_CUE_RE.search(s))
     ):
         return "Hook Blocked"
     if any(k in s for k in ("rejected by user", "user rejected", "denied by user")):

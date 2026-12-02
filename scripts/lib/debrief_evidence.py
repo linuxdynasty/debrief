@@ -22,6 +22,7 @@ _SENSITIVE_WORD = r"(?:TOKEN|SECRET|KEY|PASS|PWD|AUTH|CRED|COOKIE|SESSION|API|PR
 _SENSITIVE_NAME_RE = re.compile(_SENSITIVE_WORD, re.IGNORECASE)
 _QUOTED_VAL = r"""(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:[^']*)(?:'|$)|[^\s;&|"'<>]+)"""
 _NONFLAG_VAL = r"""(?:"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:[^']*)(?:'|$)|(?![-\s;&|"'<>])[^\s;&|"'<>]+)"""
+_SEG_BODY = r"""(?:[^;|&"'\n]|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:[^']*)(?:'|$))*?"""
 _LEADING_ENV_RE = re.compile(rf"""([A-Za-z_][A-Za-z0-9_]*)={_QUOTED_VAL}(?:\s+|$)""")
 _INLINE_SECRET_KV_RE = re.compile(
     rf"""(^|[\s?&;,("'])(--?[A-Za-z0-9_-]*{_SENSITIVE_WORD}[A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_]*{_SENSITIVE_WORD}[A-Za-z0-9_]*|{_SENSITIVE_WORD}[A-Za-z0-9_]*)={_QUOTED_VAL}""", re.I
@@ -30,9 +31,14 @@ _INLINE_SECRET_FLAG_RE = re.compile(
     rf"""(^|[\s;&|("'])(--[A-Za-z0-9_-]*{_SENSITIVE_WORD}[A-Za-z0-9_-]*)\s+{_NONFLAG_VAL}""", re.I
 )
 _LONG_USER_RE = re.compile(rf"""(^|[\s;|&])(--user(?:\s+|=)){_NONFLAG_VAL}""", re.IGNORECASE)
-_CURL_SHORT_USER_RE = re.compile(
-    rf"""(\bcurl\b(?:[^;|&"'\n]|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:[^']*)(?:'|$))*?\s-u\s+){_NONFLAG_VAL}""", re.IGNORECASE
+_CURL_SHORT_USER_RE = re.compile(rf"""(\bcurl\b{_SEG_BODY}\s-u\s+){_NONFLAG_VAL}""", re.IGNORECASE)
+_PASS_LOWER_P_RE = re.compile(
+    rf"""(\b(?:docker[ \t]+login|podman[ \t]+login|nerdctl[ \t]+login|helm[ \t]+registry[ \t]+login|mysql|mariadb|mysqldump|mysqladmin|mongosh|mongo|7z)\b{_SEG_BODY}[ \t]-p(?:[ \t]+|=)?){_NONFLAG_VAL}"""
 )
+_PASS_UPPER_P_RE = re.compile(rf"""(\b(?:sqlcmd|unzip|zip)\b{_SEG_BODY}[ \t]-P(?:[ \t]+|=)?){_NONFLAG_VAL}""")
+_REDIS_AUTH_RE = re.compile(rf"""(\bredis-cli\b{_SEG_BODY}[ \t]-a[ \t]+){_NONFLAG_VAL}""")
+_SUDO_PIPE_PW_RE = re.compile(rf"""(\b(?:echo|printf)\b[ \t]+)(?![ \t]*\|){_SEG_BODY}([ \t]*\|[ \t]*sudo\b{_SEG_BODY}[ \t]-S\b)""")
+_SUDO_HERESTR_PW_RE = re.compile(rf"""(\bsudo\b{_SEG_BODY}[ \t]-S\b{_SEG_BODY}<<<[ \t]*){_QUOTED_VAL}""")
 _URL_USERINFO_RE = re.compile(r"""([A-Za-z][A-Za-z0-9+.-]*://)([^\s/@"'<>?#]+@)""")
 _SENSITIVE_HDR = (
     r"(?:Authorization\s*:\s*(?:(?:Bearer|Basic|Token|Api-?Key|Digest|OAuth|Bot)\s+)?"
@@ -93,14 +99,16 @@ def _redact_secrets_and_paths(text):
     """Mask secrets, tokens, URL credentials, sensitive key=val/flags/headers, and home paths."""
     s = _URL_USERINFO_RE.sub(r"\1<redacted>@", str(text or ""))
     s = _SENSITIVE_HDR_RE.sub(_redact_hdr, s)
-    s = _BEARER_TOK_RE.sub(r"\1<redacted>", s)
-    s = _LONG_USER_RE.sub(r"\1\2<redacted>", s)
-    s = _CURL_SHORT_USER_RE.sub(r"\1<redacted>", s)
-    s = _INLINE_SECRET_KV_RE.sub(r"\1\2=<redacted>", s)
-    s = _INLINE_SECRET_FLAG_RE.sub(r"\1\2 <redacted>", s)
-    s = _TOKEN_PREFIX_RE.sub("<redacted>", s)
-    s = _WIN_HOME_PATH_RE.sub("~", s)
-    return _HOME_PATH_RE.sub("~", s)
+    for rx, repl in (
+        (_BEARER_TOK_RE, r"\1<redacted>"), (_LONG_USER_RE, r"\1\2<redacted>"),
+        (_CURL_SHORT_USER_RE, r"\1<redacted>"), (_PASS_LOWER_P_RE, r"\1<redacted>"),
+        (_PASS_UPPER_P_RE, r"\1<redacted>"), (_REDIS_AUTH_RE, r"\1<redacted>"),
+        (_SUDO_PIPE_PW_RE, r"\1<redacted>\2"), (_SUDO_HERESTR_PW_RE, r"\1<redacted>"),
+        (_INLINE_SECRET_KV_RE, r"\1\2=<redacted>"), (_INLINE_SECRET_FLAG_RE, r"\1\2 <redacted>"),
+        (_TOKEN_PREFIX_RE, "<redacted>"), (_WIN_HOME_PATH_RE, "~"), (_HOME_PATH_RE, "~"),
+    ):
+        s = rx.sub(repl, s)
+    return s
 
 
 def sanitize_command(cmd, max_len=120):
@@ -142,7 +150,7 @@ def normalize_command_pattern(tool_name, cmd):
     raw = str(cmd or "").strip()
     if not raw:
         return tool_norm
-    segments = [seg.strip() for seg in _split_shell_segments(raw) if seg.strip()]
+    segments = [seg.strip() for seg in _split_shell_segments(_SUDO_PIPE_PW_RE.sub(r"\1<redacted>\2", raw)) if seg.strip()]
     if not segments:
         return tool_norm
     chosen = next((seg for seg in segments if not _CD_ONLY_RE.match(seg)), segments[0])

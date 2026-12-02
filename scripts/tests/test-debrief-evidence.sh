@@ -159,6 +159,69 @@ assert sanitize_error_reason("Reauthorization: ok") == "Reauthorization: ok"
 # Escaped quote inside curl header must not falsely close quote before -u
 c16 = sanitize_command('curl -H "X-Foo: a\\" -u notcred" https://host', max_len=160)
 assert c16 == 'curl -H "X-Foo: a\\" -u notcred" https://host', c16
+
+# Scoped short password flag & sudo -S stdin redaction (positive cases)
+pw_cases = [
+    ("docker login -u alice -p s3cr3t123", "docker login -u alice -p <redacted>", "s3cr3t123"),
+    ("docker login -u alice -p 123456", "docker login -u alice -p <redacted>", "123456"),
+    ("podman login -p s3cr3t123 ghcr.io", "podman login -p <redacted> ghcr.io", "s3cr3t123"),
+    ("helm registry login -u bot -p s3cr3t123 reg.io", "helm registry login -u bot -p <redacted> reg.io", "s3cr3t123"),
+    ("mysql -u root -p s3cr3t123", "mysql -u root -p <redacted>", "s3cr3t123"),
+    ("mysql -psecret123", "mysql -p<redacted>", "secret123"),
+    ("mysql -p123456", "mysql -p<redacted>", "123456"),
+    ("mysql -P 3306 -u root -p s3cr3t123", "mysql -P 3306 -u root -p <redacted>", "s3cr3t123"),
+    ("7z x archive.7z -psecret", "7z x archive.7z -p<redacted>", "secret"),
+    ("7z x archive.7z -p123456", "7z x archive.7z -p<redacted>", "123456"),
+    ('docker login -u alice -p "s3cr3t pass"', "docker login -u alice -p <redacted>", "s3cr3t"),
+    ("unzip -P s3cr3t a.zip", "unzip -P <redacted> a.zip", "s3cr3t"),
+    ("unzip -P 123456 a.zip", "unzip -P <redacted> a.zip", "123456"),
+    ("sqlcmd -S host -P 123456", "sqlcmd -S host -P <redacted>", "123456"),
+    ("redis-cli -a s3cr3t", "redis-cli -a <redacted>", "s3cr3t"),
+    ("redis-cli -h 127.0.0.1 -p 6379 -a s3cr3t ping", "redis-cli -h 127.0.0.1 -p 6379 -a <redacted> ping", "s3cr3t"),
+    ("echo s3cr3t | sudo -S apt update", "echo <redacted> | sudo -S apt update", "s3cr3t"),
+    (r"printf 's3cr3t\n' | sudo -S id", "printf <redacted> | sudo -S id", "s3cr3t"),
+    ("sudo -S id <<< s3cr3t", "sudo -S id <<< <redacted>", "s3cr3t"),
+    ('sudo -S id <<< "s3cr3t pass"', "sudo -S id <<< <redacted>", "s3cr3t"),
+]
+for raw_cmd, expected, secret in pw_cases:
+    got = sanitize_command(raw_cmd, max_len=160)
+    assert got == expected and secret not in got, (raw_cmd, got, expected)
+    assert sanitize_command(got, max_len=160) == got, ("not idempotent", got)
+
+# Pipe-fed sudo -S secret must not leak through normalize_command_pattern segment splitting
+assert normalize_command_pattern("Bash", "echo s3cr3t | sudo -S apt update") == "echo <redacted>"
+assert normalize_command_pattern("Bash", r"printf 's3cr3t\n' | sudo -S id") == "printf <redacted>"
+
+# Scoped short password flag & sudo -S preservation (negative cases must stay completely unredacted)
+for safe_cmd in (
+    "ssh -p 2222 host",
+    "ssh -p 2222 user@host",
+    "psql -p 5432 -d mydb",
+    "mysql -P 3306 -h localhost",
+    "mysql -P 3306 -u root",
+    "mysql -P3306 -u root",
+    "mysql -P $MYSQL_PORT -h localhost",
+    "mysql -u root -p < dump.sql",
+    "unzip -p archive.zip file.txt",
+    "sqlcmd -S host -p foo",
+    "mkdir -p src/sub",
+    "cp -p a.txt b.txt",
+    "git log -p",
+    "rg -S pattern",
+    "docker run -p 8080:80 nginx",
+    "sudo -s /bin/bash",
+    "sudo -S apt-get update",
+    "sudo -S id",
+    "sudo -S -u root id",
+    "sudo -S id && cat <<< hello",
+    "echo hi | sudo apt update",
+    "echo hi && sudo -S apt update",
+    "echo hi || sudo -S apt update",
+    "mysql -P 3306 -h localhost && mkdir -p src/sub",
+    "redis-cli ping && ls -a foo",
+    "sudo echo hi && rg -S pattern",
+):
+    assert sanitize_command(safe_cmd, max_len=160) == safe_cmd, (safe_cmd, sanitize_command(safe_cmd, max_len=160))
 PYEOF
 then
 	ok "secret/path redaction, error reason sanitization, and command pattern normalization"
@@ -191,9 +254,13 @@ for tool, msg in hook_msgs:
     cat = categorize_error(tool, msg)
     assert cat == "Hook Blocked", (tool, msg, cat)
 
-# Negative legs: unrelated test/crash output mentioning pre-tool/post-tool hook must NOT be Hook Blocked
+# Negative legs: unrelated test/crash/substring output mentioning pre-tool/post-tool hook must NOT be Hook Blocked
 assert categorize_error("Bash", "FAIL: pre-tool hook test failed") == "Command Failed"
 assert categorize_error("run_command", "post-tool hook crashed with exit status 1") == "Command Failed"
+assert categorize_error("Bash", "pre-tool hook unblocked the call after approval") != "Hook Blocked"
+assert categorize_error("custom_tool", "pre-tool hook unblocked the call after approval") == "Other"
+assert categorize_error("run_command", "post-tool hook guardrails updated, command failed exit 1") == "Command Failed"
+assert categorize_error("Bash", "pre-tool hook safeguard check passed, exit status 1") == "Command Failed"
 
 assert categorize_error("edit_file", "Target string not found in file") == "Edit Failed"
 assert categorize_error("run_command", "Command exited with code 1") == "Command Failed"
