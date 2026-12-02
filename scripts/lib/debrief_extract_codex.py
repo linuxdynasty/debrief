@@ -77,7 +77,7 @@ def _looks_like_codex(path, fn):
     return False
 
 
-def discover(roots, since_epoch):
+def discover(roots, since_epoch, sniff_cache=None):
     """Discover Codex rollout .jsonl (and .jsonl.zst when zstd is available) files."""
     has_zstd = bool(shutil.which("zstd"))
     by_id = {}
@@ -89,15 +89,24 @@ def discover(roots, since_epoch):
                 if not (fn.endswith(".jsonl") or (fn.endswith(".jsonl.zst") and has_zstd)):
                     continue
                 p = os.path.join(dp, fn)
-                if not _looks_like_codex(p, fn):
-                    continue
                 try:
-                    mt = os.path.getmtime(p)
+                    st = os.stat(p)
                 except OSError:
                     continue
+                mt = st.st_mtime
                 if since_epoch and mt < since_epoch:
                     continue
-                sid = session_id_from_path(p)
+                cached = sniff_cache.get("codex", p, mt, st.st_size) if sniff_cache is not None else None
+                if cached is not None:
+                    is_ok, sid = cached
+                    sid = sid or session_id_from_path(p)
+                else:
+                    is_ok = _looks_like_codex(p, fn)
+                    sid = session_id_from_path(p) if is_ok else ""
+                    if sniff_cache is not None:
+                        sniff_cache.put("codex", p, mt, st.st_size, sid, is_ok)
+                if not is_ok:
+                    continue
                 prev = by_id.get(sid)
                 if prev is None or mt > prev[1]:
                     by_id[sid] = (p, mt)

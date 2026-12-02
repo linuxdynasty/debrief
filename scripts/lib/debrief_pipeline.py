@@ -26,6 +26,15 @@ from debrief_diff import (  # noqa: E402
     diff_snapshots,
 )
 from debrief_github import cmd_sync_github, discover_cached_github_files  # noqa: E402
+from debrief_meta_index import (  # noqa: E402
+    SourceSniffCache,
+    compute_cache_config_hash,
+    delete_by_meta_path,
+    load_metas_for_window,
+    lookup_by_source,
+    open_meta_index,
+    upsert_meta,
+)
 from debrief_reviews import review_escape_stats  # noqa: E402
 from debrief_routing_audit import (  # noqa: E402
     VALID_SAMPLE_TIERS,
@@ -53,9 +62,78 @@ import debrief_extract_opencode as EX_OPENCODE  # noqa: E402
 import debrief_extract_pi as EX_PI  # noqa: E402
 
 
-def _load_or_extract(harness, path, mtime, cache_dir, agy_db_cache, opencode_db_cache=None):
+def _source_file_size(harness, path):
+    if harness == "opencode" and "#" in str(path):
+        return -1
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return -1
+
+
+def _cached_meta_is_valid(cm, mtime, file_size, config_hash):
+    if not isinstance(cm, dict):
+        return False
+    if cm.get("meta_version") != META_SCHEMA_VERSION:
+        return False
+    if cm.get("cache_config_hash") != config_hash:
+        return False
+    try:
+        cached_mt = float(cm.get("source_mtime") or 0)
+    except (TypeError, ValueError):
+        return False
+    if abs(cached_mt - float(mtime or 0)) >= 1e-3:
+        return False
+    if file_size >= 0:
+        cached_size = cm.get("source_size")
+        if cached_size is None:
+            return False
+        try:
+            if int(cached_size) != file_size:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def _cleanup_stale_alias(meta_dir, dig_dir, harness, cand_id, canon_id, index_conn=None, commit_index=True):
+    """Remove legacy duplicate alias meta/digest files when cand_id != meta['id']."""
+    if not cand_id or cand_id == canon_id:
+        return
+    alias_key = safe_key(harness, cand_id)
+    alias_mpath = os.path.join(meta_dir, alias_key + ".json")
+    alias_dpath = os.path.join(dig_dir, alias_key + ".json")
+    if os.path.isfile(alias_mpath):
+        existing = read_json(alias_mpath)
+        if existing is not None and existing.get("id") == cand_id:
+            return
+        try:
+            os.unlink(alias_mpath)
+        except OSError:
+            pass
+        if index_conn is not None:
+            delete_by_meta_path(index_conn, alias_mpath, commit=commit_index)
+        if os.path.isfile(alias_dpath):
+            try:
+                os.unlink(alias_dpath)
+            except OSError:
+                pass
+
+
+def _load_or_extract(
+    harness, path, mtime, cache_dir, agy_db_cache, opencode_db_cache=None,
+    index_conn=None, config_hash=None, commit_index=True,
+):
     meta_dir = os.path.join(cache_dir, "meta")
     dig_dir = os.path.join(cache_dir, "digests")
+    if config_hash is None:
+        config_hash = compute_cache_config_hash()
+    file_size = _source_file_size(harness, path)
+    owns_conn = False
+    if index_conn is None:
+        index_conn = open_meta_index(cache_dir)
+        owns_conn = index_conn is not None
+
     cand_id = None
     if harness == "agy":
         cand_id = EX_AGY.conversation_id(path)
@@ -72,43 +150,100 @@ def _load_or_extract(harness, path, mtime, cache_dir, agy_db_cache, opencode_db_
     elif harness == "cursor":
         cand_id = EX_CURSOR.session_id_from_path(path)
 
-    if cand_id:
-        key = safe_key(harness, cand_id)
-        cm = read_json(os.path.join(meta_dir, key + ".json"))
-        cd = read_json(os.path.join(dig_dir, key + ".json"))
-        if cm and cd:
-            cached_mt = float(cm.get("source_mtime") or 0)
-            if cm.get("meta_version") == META_SCHEMA_VERSION and (
-                abs(cached_mt - mtime) < 0.01 or cached_mt > mtime
-            ):
-                return cm, cd
+    try:
+        if index_conn is not None:
+            row = lookup_by_source(index_conn, harness, path)
+            if row:
+                idx_size_ok = (file_size < 0) or (row["source_size"] == file_size)
+                if (
+                    row["meta_version"] == META_SCHEMA_VERSION
+                    and row["config_hash"] == config_hash
+                    and abs(row["source_mtime"] - float(mtime or 0)) < 1e-3
+                    and idx_size_ok
+                ):
+                    cm = read_json(row["meta_path"])
+                    cd = read_json(os.path.join(dig_dir, safe_key(harness, row["session_id"]) + ".json"))
+                    if cm and cd and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
+                        _cleanup_stale_alias(
+                            meta_dir, dig_dir, harness, cand_id, cm["id"],
+                            index_conn=index_conn, commit_index=commit_index,
+                        )
+                        return cm, cd
 
-    if harness == "muse":
-        meta, dig = EX_MUSE.extract_session(path, mtime)
-    elif harness == "agy":
-        meta, dig = EX_AGY.extract_session(path, mtime, agy_db_cache)
-    elif harness == "codex":
-        meta, dig = EX_CODEX.extract_session(path, mtime)
-    elif harness == "opencode":
-        meta, dig = EX_OPENCODE.extract_session(path, mtime, opencode_db_cache)
-    elif harness == "pi":
-        meta, dig = EX_PI.extract_session(path, mtime)
-    elif harness == "cursor":
-        meta, dig = EX_CURSOR.extract_session(path, mtime)
-    else:
-        meta, dig = EX_CLAUDE.extract_session(path, mtime)
+        if cand_id:
+            key = safe_key(harness, cand_id)
+            mpath = os.path.join(meta_dir, key + ".json")
+            cm = read_json(mpath)
+            cd = read_json(os.path.join(dig_dir, key + ".json"))
+            if cm and cd and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
+                if cm.get("id") == cand_id:
+                    if index_conn is not None:
+                        upsert_meta(
+                            index_conn, cm, mpath,
+                            source_path=path, source_mtime=mtime, source_size=file_size,
+                            config_hash=config_hash, commit=commit_index,
+                        )
+                    return cm, cd
+                canon_key = safe_key(harness, cm["id"])
+                canon_mpath = os.path.join(meta_dir, canon_key + ".json")
+                canon_dpath = os.path.join(dig_dir, canon_key + ".json")
+                if os.path.isfile(canon_mpath) and os.path.isfile(canon_dpath):
+                    _cleanup_stale_alias(
+                        meta_dir, dig_dir, harness, cand_id, cm["id"],
+                        index_conn=index_conn, commit_index=commit_index,
+                    )
+                    if index_conn is not None:
+                        upsert_meta(
+                            index_conn, cm, canon_mpath,
+                            source_path=path, source_mtime=mtime, source_size=file_size,
+                            config_hash=config_hash, commit=commit_index,
+                        )
+                    return cm, cd
 
-    key = safe_key(harness, meta["id"])
-    atomic_write_json(os.path.join(meta_dir, key + ".json"), meta)
-    atomic_write_json(os.path.join(dig_dir, key + ".json"), dig)
-    if cand_id and cand_id != meta["id"]:
-        alias_key = safe_key(harness, cand_id)
-        atomic_write_json(os.path.join(meta_dir, alias_key + ".json"), meta)
-        atomic_write_json(os.path.join(dig_dir, alias_key + ".json"), dig)
-    return meta, dig
+        if harness == "muse":
+            meta, dig = EX_MUSE.extract_session(path, mtime)
+        elif harness == "agy":
+            meta, dig = EX_AGY.extract_session(path, mtime, agy_db_cache)
+        elif harness == "codex":
+            meta, dig = EX_CODEX.extract_session(path, mtime)
+        elif harness == "opencode":
+            meta, dig = EX_OPENCODE.extract_session(path, mtime, opencode_db_cache)
+        elif harness == "pi":
+            meta, dig = EX_PI.extract_session(path, mtime)
+        elif harness == "cursor":
+            meta, dig = EX_CURSOR.extract_session(path, mtime)
+        else:
+            meta, dig = EX_CLAUDE.extract_session(path, mtime)
+
+        meta["cache_config_hash"] = config_hash
+        if file_size >= 0:
+            meta["source_size"] = file_size
+
+        key = safe_key(harness, meta["id"])
+        mpath = os.path.join(meta_dir, key + ".json")
+        dpath = os.path.join(dig_dir, key + ".json")
+        atomic_write_json(mpath, meta)
+        atomic_write_json(dpath, dig)
+        _cleanup_stale_alias(
+            meta_dir, dig_dir, harness, cand_id, meta["id"],
+            index_conn=index_conn, commit_index=commit_index,
+        )
+        if index_conn is not None:
+            upsert_meta(
+                index_conn, meta, mpath,
+                source_path=path, source_mtime=mtime, source_size=file_size,
+                config_hash=config_hash, commit=commit_index,
+            )
+        return meta, dig
+    finally:
+        if owns_conn and index_conn is not None:
+            try:
+                index_conn.close()
+            except Exception:
+                pass
 
 
-def _discover_all(harnesses, since_epoch, roots_override=None):
+def _discover_all(harnesses, since_epoch, roots_override=None, sniff_cache=None):
     """Return list of (harness, path, mtime) across requested harnesses."""
     items = []
     valid_dirs = [r for r in (roots_override or []) if os.path.isdir(r)] if roots_override else None
@@ -127,7 +262,7 @@ def _discover_all(harnesses, since_epoch, roots_override=None):
             items.append(("claude", p, mt))
     if "codex" in harnesses:
         roots = valid_dirs if valid_dirs is not None else EX_CODEX.default_roots()
-        for p, mt in EX_CODEX.discover(roots, since_epoch):
+        for p, mt in EX_CODEX.discover(roots, since_epoch, sniff_cache=sniff_cache):
             items.append(("codex", p, mt))
     if "opencode" in harnesses:
         roots = valid_paths if valid_paths is not None else EX_OPENCODE.default_roots()
@@ -135,11 +270,11 @@ def _discover_all(harnesses, since_epoch, roots_override=None):
             items.append(("opencode", p, mt))
     if "pi" in harnesses:
         roots = valid_dirs if valid_dirs is not None else EX_PI.default_roots()
-        for p, mt in EX_PI.discover(roots, since_epoch):
+        for p, mt in EX_PI.discover(roots, since_epoch, sniff_cache=sniff_cache):
             items.append(("pi", p, mt))
     if "cursor" in harnesses:
         roots = valid_dirs if valid_dirs is not None else EX_CURSOR.default_roots()
-        for p, mt in EX_CURSOR.discover(roots, since_epoch):
+        for p, mt in EX_CURSOR.discover(roots, since_epoch, sniff_cache=sniff_cache):
             items.append(("cursor", p, mt))
     items.sort(key=lambda x: x[2], reverse=True)
     return items
@@ -183,36 +318,68 @@ def _sync_claude_facets(cache_dir, claude_facets_dir=None):
     count = 0
     for sid, facet in imported.items():
         fpath = os.path.join(facets_dir, safe_key("claude", sid) + ".json")
-        if not os.path.isfile(fpath):
+        existing = read_json(fpath)
+        if not existing or (
+            existing.get("imported_from") == "claude-native-facets"
+            and float(facet.get("source_mtime") or 0) > float(existing.get("source_mtime") or 0) + 1.0
+        ):
             atomic_write_json(fpath, facet)
             count += 1
     return count
 
 
-def _facet_is_fresh(cache_dir, harness, sid, source_mtime):
+def _facet_is_fresh(cache_dir, harness, sid, source_mtime, meta=None):
     fpath = os.path.join(cache_dir, "facets", safe_key(harness, sid) + ".json")
     cf = read_json(fpath)
     if not cf:
         return False
+    cached_mt = float(cf.get("source_mtime") or 0)
+    src_mt = float(source_mtime or 0)
     if cf.get("imported_from") == "claude-native-facets":
+        if cached_mt <= 0:
+            return False
+        if src_mt > cached_mt + 1.0:
+            return False
+        if isinstance(meta, dict):
+            if cf.get("last_epoch") is not None and float(meta.get("last_epoch") or 0) > float(cf["last_epoch"]) + 1.0:
+                return False
+            if cf.get("prompts") is not None and int(meta.get("prompts") or 0) > int(cf["prompts"]):
+                return False
         return True
-    return abs(float(cf.get("source_mtime") or 0) - float(source_mtime or 0)) < 1.0
+    return abs(cached_mt - src_mt) < 1.0
 
 
 def _extract_metas_and_digests(harnesses, since_ep, cache_dir, roots_override=None):
-    discovered = _discover_all(harnesses, since_ep, roots_override)
+    config_hash = compute_cache_config_hash()
+    index_conn = open_meta_index(cache_dir)
+    sniff_cache = SourceSniffCache(index_conn)
     agy_db_cache = {}
     opencode_db_cache = {}
     metas_by_key = {}
     digests_by_key = {}
     try:
+        discovered = _discover_all(harnesses, since_ep, roots_override, sniff_cache=sniff_cache)
+        sniff_cache.flush()
         for h, p, mt in discovered:
-            m, d = _load_or_extract(h, p, mt, cache_dir, agy_db_cache, opencode_db_cache)
+            m, d = _load_or_extract(
+                h, p, mt, cache_dir, agy_db_cache, opencode_db_cache,
+                index_conn=index_conn, config_hash=config_hash, commit_index=False,
+            )
             k = safe_key(h, m["id"])
             if k not in metas_by_key or mt > float(metas_by_key[k].get("source_mtime") or 0):
                 metas_by_key[k] = m
                 digests_by_key[k] = d
+        if index_conn is not None:
+            try:
+                index_conn.commit()
+            except Exception:
+                pass
     finally:
+        if index_conn is not None:
+            try:
+                index_conn.close()
+            except Exception:
+                pass
         for con in opencode_db_cache.values():
             try:
                 con.close()
@@ -320,7 +487,7 @@ def cmd_prepare(args):
         if not explicit_sessions and (m.get("prompts", 0) < 2) and (m.get("tool_calls", 0) < 3):
             skipped_trivial += 1
             continue
-        if _facet_is_fresh(cache_dir, m["harness"], m["id"], m.get("source_mtime")):
+        if _facet_is_fresh(cache_dir, m["harness"], m["id"], m.get("source_mtime"), meta=m):
             cached_ok += 1
             continue
         candidates.append((float(m.get("source_mtime") or 0), k, digests_by_key[k]))
@@ -440,23 +607,8 @@ def cmd_sample_routing(args):
     ] or None
 
     cache_dir = args.cache_dir or default_cache_dir()
-    meta_dir = os.path.join(cache_dir, "meta")
     facets_dir = os.path.join(cache_dir, "facets")
-    metas = {}
-    if os.path.isdir(meta_dir):
-        for fn in os.listdir(meta_dir):
-            if not fn.endswith(".json"):
-                continue
-            m = read_json(os.path.join(meta_dir, fn))
-            if not m or m.get("harness") not in harnesses:
-                continue
-            mt = float(m.get("source_mtime") or 0)
-            fe = m.get("last_epoch") or m.get("first_epoch") or mt
-            if since_ep and float(fe or 0) < since_ep and mt < since_ep:
-                continue
-            k = safe_key(m["harness"], m["id"])
-            if k not in metas or mt > float(metas[k].get("source_mtime") or 0):
-                metas[k] = m
+    metas = load_metas_for_window(cache_dir, harnesses, since_ep=since_ep)
     inherit_parent_projects(metas)
     if args.project:
         metas = {k: m for k, m in metas.items() if project_match(m, args.project)}

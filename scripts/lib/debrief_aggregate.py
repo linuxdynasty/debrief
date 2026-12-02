@@ -54,6 +54,7 @@ from debrief_scope import (  # noqa: E402
     session_detail_rows,
 )
 from debrief_github import discover_cached_github_files  # noqa: E402
+from debrief_meta_index import load_metas_for_window  # noqa: E402
 from debrief_reviews import review_escape_stats  # noqa: E402
 from debrief_routing import compute_routing_scorecard  # noqa: E402
 from debrief_routing_audit import load_routing_evals  # noqa: E402
@@ -176,24 +177,9 @@ def cmd_aggregate(args):
         days_explicit=days_explicit,
     )
     cache_dir = args.cache_dir or default_cache_dir()
-    meta_dir = os.path.join(cache_dir, "meta")
     facets_dir = os.path.join(cache_dir, "facets")
 
-    metas = {}
-    if os.path.isdir(meta_dir):
-        for fn in os.listdir(meta_dir):
-            if not fn.endswith(".json"):
-                continue
-            m = read_json(os.path.join(meta_dir, fn))
-            if not m or m.get("harness") not in harnesses:
-                continue
-            mt = float(m.get("source_mtime") or 0)
-            fe = m.get("last_epoch") or m.get("first_epoch") or mt
-            if since_ep and float(fe or 0) < since_ep and mt < since_ep:
-                continue
-            k = safe_key(m["harness"], m["id"])
-            if k not in metas or mt > float(metas[k].get("source_mtime") or 0):
-                metas[k] = m
+    metas = load_metas_for_window(cache_dir, harnesses, since_ep=since_ep)
 
     inherit_parent_projects(metas)
     if args.project:
