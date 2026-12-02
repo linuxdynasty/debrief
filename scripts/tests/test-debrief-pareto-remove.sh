@@ -23,10 +23,12 @@ python3 -B - "${KIT_DIR}/scripts/lib" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 
+import debrief_common as dc
 import debrief_diff as dd
 import debrief_hooks as dh
 import debrief_insights as di
 import debrief_pareto as dp
+import debrief_render_pareto as drp
 
 # --- 1a. Top-25 truncation REMOVE protection ---
 mined = {f"skill-{i:02d}": 40 - i for i in range(1, 31)}
@@ -63,6 +65,23 @@ recs_all = di.build_skill_recommendations(
 )
 assert [r["target"] for r in recs_all if r["action"] == "remove"] == ["truly-unused"]
 
+# Direct Python callers passing all 7 VALID_HARNESSES (as list, set, or CSV) are unfiltered; strict subsets are filtered.
+for unfiltered in (list(dc.VALID_HARNESSES), set(dc.VALID_HARNESSES), ",".join(dc.VALID_HARNESSES)):
+    recs_full = di.build_skill_recommendations(
+        skill_table, [], skill_sizes, {}, days_active=14, active_skills=active, harness_filter=unfiltered
+    )
+    assert [r["target"] for r in recs_full if r["action"] == "remove"] == ["truly-unused"], (
+        f"all VALID_HARNESSES ({unfiltered!r}) must be treated as unfiltered: {recs_full}"
+    )
+
+for subset in (["claude", "codex"], "claude,codex", list(dc.VALID_HARNESSES)[:-1]):
+    recs_sub = di.build_skill_recommendations(
+        skill_table, [], skill_sizes, {}, days_active=30, active_skills=active, harness_filter=subset
+    )
+    assert [r for r in recs_sub if r["action"] == "remove"] == [], (
+        f"strict harness subset ({subset!r}) must emit 0 REMOVE: {recs_sub}"
+    )
+
 # Even a low-win-rate eval skill emits zero REMOVE when days_active < 14 or harness_filter is active.
 bad_eval_table = [{
     "skill": "bad-eval", "mined_loads": 6, "hook_loads": 0, "forced_pct": None,
@@ -97,6 +116,77 @@ assert "Observational Cost vs. Friction Scatter" in obs_card
 assert "confounded by task complexity" in obs_card
 assert "Outperformed By" not in obs_card and "Outperformed by" not in obs_card
 assert "Strictly Pareto-dominated" not in obs_card
+
+# Direct XSS escaping & zero-loads safety in debrief_render_pareto.py (skill, harness, head_sha, dominated_by).
+xss_pareto = {
+    "portfolio_fronts": [{
+        "stratum": "eval_win_rate",
+        "quality_source": "eval_win_rate",
+        "skills_count": 2,
+        "knee_skill": '<script>alert(1)</script>"f',
+        "hypervolume": 0.5,
+        "frontier": [{
+            "skill": '<script>alert(1)</script>"f',
+            "loads": 0,
+            "effectiveness": 0.90,
+            "overhead_per_load": 1000.0,
+            "friction_per_load": 0.10,
+            "pareto_status": "frontier",
+            "is_knee": True,
+            "dominated_by": [],
+        }],
+        "dominated": [{
+            "skill": '<script>dom</script>"d',
+            "loads": 0,
+            "effectiveness": 0.50,
+            "overhead_per_load": 5000.0,
+            "friction_per_load": 0.50,
+            "pareto_status": "dominated",
+            "is_knee": False,
+            "dominated_by": ['<script>peer</script>"p'],
+        }],
+    }],
+    "version_fronts": [{
+        "skill": '<script>vf</script>"v',
+        "harness": '<script>vh</script>"h',
+        "head_regressed": True,
+        "hypervolume": 0.4,
+        "frontier": [{"sha": '<script>ok</script>"1', "is_knee": True}],
+        "dominated": [{"sha": '<script>bad</script>"2'}],
+    }],
+    "head_regressions": [{
+        "skill": '<script>reg</script>"r',
+        "harness": '<script>rh</script>"h',
+        "head_sha": '<script>sha</script>"s',
+        "dominated_by": ['<script>base</script>"b'],
+    }],
+    "observational_scatter": [{
+        "skill": '<script>obs</script>"o',
+        "loads": 0,
+        "overhead_per_load": 1000.0,
+        "friction_per_load": 0.25,
+        "error_rate_per_session": 0.10,
+        "redirect_rate_per_load": 0.10,
+        "forced_rate": 0.0,
+    }],
+}
+xss_html = drp.render_pareto_card({"pareto": xss_pareto})
+assert "<script>" not in xss_html, f"raw <script> leaked into pareto HTML: {xss_html}"
+for expected in (
+    "&lt;script&gt;alert(1)&lt;/script&gt;&quot;f",
+    "&lt;script&gt;dom&lt;/script&gt;&quot;d",
+    "&lt;script&gt;peer&lt;/script&gt;&quot;p",
+    "&lt;script&gt;vf&lt;/script&gt;&quot;v",
+    "&lt;script&gt;vh&lt;/script&gt;&quot;h",
+    "&lt;script&gt;ok&lt;/script&gt;&quot;1*",
+    "&lt;script&gt;bad&lt;/script&gt;&quot;2",
+    "&lt;script&gt;reg&lt;/script&gt;&quot;r",
+    "&lt;script&gt;rh&lt;/script&gt;&quot;h",
+    "&lt;script&gt;sha&lt;/script&gt;&quot;s",
+    "&lt;script&gt;base&lt;/script&gt;&quot;b",
+    "&lt;script&gt;obs&lt;/script&gt;&quot;o",
+):
+    assert expected in xss_html, f"expected escaped token {expected!r} in rendered pareto HTML"
 
 obs_recs = di.build_skill_recommendations(obs_rows, [], {}, {}, days_active=14, pareto=obs_res)
 for r in obs_recs:
@@ -263,20 +353,23 @@ PY
 AGG_14="${TMP}/agg14.json"
 AGG_10="${TMP}/agg10.json"
 AGG_FILT="${TMP}/agg-filt.json"
+AGG_MULTI="${TMP}/agg-multi.json"
 HTML_14="${TMP}/r14.html"
 
 bash "${DEBRIEF}" aggregate --cache-dir "${CACHE_14}" --log "${EMPTY_LOG}" --skills-dir "${SKILLS}" --out "${AGG_14}" >/dev/null
 bash "${DEBRIEF}" aggregate --cache-dir "${CACHE_10}" --log "${EMPTY_LOG}" --skills-dir "${SKILLS}" --out "${AGG_10}" >/dev/null
 bash "${DEBRIEF}" aggregate --cache-dir "${CACHE_14}" --log "${EMPTY_LOG}" --skills-dir "${SKILLS}" --harness claude --out "${AGG_FILT}" >/dev/null
+bash "${DEBRIEF}" aggregate --cache-dir "${CACHE_14}" --log "${EMPTY_LOG}" --skills-dir "${SKILLS}" --harness claude,codex --out "${AGG_MULTI}" >/dev/null
 bash "${DEBRIEF}" render --aggregate "${AGG_14}" --synthesis "${SYN}" --out "${HTML_14}" --no-snapshot >/dev/null
 
-python3 -B - "${AGG_14}" "${AGG_10}" "${AGG_FILT}" "${HTML_14}" <<'PY'
+python3 -B - "${AGG_14}" "${AGG_10}" "${AGG_FILT}" "${AGG_MULTI}" "${HTML_14}" <<'PY'
 import json, sys
 
 a14 = json.load(open(sys.argv[1]))
 a10 = json.load(open(sys.argv[2]))
 afilt = json.load(open(sys.argv[3]))
-html_doc = open(sys.argv[4], encoding="utf-8").read()
+amulti = json.load(open(sys.argv[4]))
+html_doc = open(sys.argv[5], encoding="utf-8").read()
 
 assert a14["meta"]["days_active"] == 14, a14["meta"]
 assert len(a14["skill_table"]) == 25
@@ -290,6 +383,9 @@ assert a10["meta"]["days_active"] == 10 and rem_10 == [], f"<14 active days must
 
 rem_filt = [r["target"] for r in afilt["skill_recommendations"] if r["action"] == "remove"]
 assert rem_filt == [], f"--harness claude must emit 0 REMOVE: {rem_filt}"
+
+rem_multi = [r["target"] for r in amulti["skill_recommendations"] if r["action"] == "remove"]
+assert rem_multi == [], f"--harness claude,codex must emit 0 REMOVE: {rem_multi}"
 
 # Observational-only live aggregate has zero portfolio_dominated and renders honest observational scatter.
 assert a14["pareto"]["portfolio_fronts"] == []

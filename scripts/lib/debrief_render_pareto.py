@@ -63,7 +63,7 @@ def _render_portfolio_svg(front):
     min_eff = max(0.0, min((p["effectiveness"] for p in pts), default=0.0) - 0.08)
     max_eff = min(1.0, max((p["effectiveness"] for p in pts), default=1.0) + 0.06)
     eff_span = max(max_eff - min_eff, 0.1)
-    max_loads = max((p["loads"] for p in pts), default=1)
+    max_loads = max((p["loads"] for p in pts), default=1) or 1
     sx = lambda ov: pad_l + x_inset + (ov / max_ov) * max(pw - x_inset, 1.0)
     sy = lambda ef: pad_t + (1.0 - (ef - min_eff) / eff_span) * ph
 
@@ -122,7 +122,7 @@ def _render_observational_svg(obs_pts):
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
     max_ov = max(max((p["overhead_per_load"] for p in obs_pts), default=1.0) * 1.12, 1000.0)
     max_fr = max(max((p["friction_per_load"] for p in obs_pts), default=0.5) * 1.15, 0.5)
-    max_loads = max((p["loads"] for p in obs_pts), default=1)
+    max_loads = max((p["loads"] for p in obs_pts), default=1) or 1
     sx = lambda ov: pad_l + x_inset + (ov / max_ov) * max(pw - x_inset, 1.0)
     sy = lambda fr: (h - pad_b - y_inset) - (fr / max_fr) * max(ph - y_inset, 1.0)
 

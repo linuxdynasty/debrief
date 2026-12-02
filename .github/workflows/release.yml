@@ -104,6 +104,7 @@ jobs:
             "scripts/debrief.sh"
             "scripts/lib/debrief_pipeline.py"
             "scripts/lib/debrief_render.py"
+            "scripts/lib/debrief_render_pareto.py"
             "scripts/lib/debrief_extract_cursor.py"
             "scripts/lib/debrief_extract_pi.py"
             "scripts/lib/debrief_topology.py"

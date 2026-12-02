@@ -1379,6 +1379,7 @@
         "skill": "trace-the-regression"
       }
     ],
+    "observational_scatter": [],
     "portfolio_dominated": [
       {
         "dominated_by": [
@@ -1396,7 +1397,7 @@
         "pareto_status": "dominated",
         "quality_source": "eval_win_rate",
         "skill": "trim-the-noise",
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       },
       {
         "dominated_by": [
@@ -1416,7 +1417,7 @@
         "pareto_status": "dominated",
         "quality_source": "eval_win_rate",
         "skill": "trace-the-regression",
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       },
       {
         "dominated_by": [
@@ -1432,7 +1433,7 @@
         "pareto_status": "dominated",
         "quality_source": "eval_win_rate",
         "skill": "ship-the-slice",
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       },
       {
         "dominated_by": [
@@ -1446,7 +1447,7 @@
         "pareto_status": "dominated",
         "quality_source": "eval_win_rate",
         "skill": "draft-the-note",
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       },
       {
         "dominated_by": [
@@ -1467,7 +1468,7 @@
         "pareto_status": "dominated",
         "quality_source": "eval_win_rate",
         "skill": "stage-the-env",
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       }
     ],
     "portfolio_fronts": [
@@ -1489,7 +1490,7 @@
             "pareto_status": "dominated",
             "quality_source": "eval_win_rate",
             "skill": "trim-the-noise",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [
@@ -1509,7 +1510,7 @@
             "pareto_status": "dominated",
             "quality_source": "eval_win_rate",
             "skill": "trace-the-regression",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [
@@ -1525,7 +1526,7 @@
             "pareto_status": "dominated",
             "quality_source": "eval_win_rate",
             "skill": "ship-the-slice",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [
@@ -1539,7 +1540,7 @@
             "pareto_status": "dominated",
             "quality_source": "eval_win_rate",
             "skill": "draft-the-note",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [
@@ -1560,7 +1561,7 @@
             "pareto_status": "dominated",
             "quality_source": "eval_win_rate",
             "skill": "stage-the-env",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           }
         ],
         "frontier": [
@@ -1575,7 +1576,7 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "map-the-surface",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [],
@@ -1588,7 +1589,7 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "split-the-work",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [],
@@ -1601,7 +1602,7 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "guard-the-contract",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [],
@@ -1614,7 +1615,7 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "prove-the-path",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [],
@@ -1627,7 +1628,7 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "seed-the-fixture",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           },
           {
             "dominated_by": [],
@@ -1640,20 +1641,21 @@
             "pareto_status": "frontier",
             "quality_source": "eval_win_rate",
             "skill": "lock-the-interface",
-            "stratum": "execution"
+            "stratum": "eval_win_rate"
           }
         ],
         "hypervolume": 0.7399,
         "knee_skill": "seed-the-fixture",
         "quality_source": "eval_win_rate",
         "skills_count": 11,
-        "stratum": "execution"
+        "stratum": "eval_win_rate"
       }
     ],
     "summary": {
       "head_regressions_count": 1,
       "mean_portfolio_hv": 0.7399,
-      "mean_version_hv": 0.5514,
+      "mean_version_hv": 0.5008,
+      "observational_skills_count": 0,
       "portfolio_dominated_count": 5,
       "portfolio_strata": 1,
       "version_series": 2
@@ -1668,6 +1670,7 @@
             ],
             "friction_delta": -0.4,
             "last_recorded_at": "2026-02-04T09:00:00+00:00",
+            "latency_delta_s": null,
             "noise_band": 0.1,
             "pareto_status": "dominated",
             "quality": 0.52,
@@ -1682,6 +1685,7 @@
             "friction_delta": -1.1,
             "is_knee": true,
             "last_recorded_at": "2026-02-11T09:00:00+00:00",
+            "latency_delta_s": null,
             "noise_band": 0.09,
             "pareto_status": "frontier",
             "quality": 0.71,
@@ -1692,7 +1696,7 @@
         "harness": "muse",
         "head_regressed": false,
         "head_sha": "d4e5f6a",
-        "hypervolume": 0.71,
+        "hypervolume": 0.6234,
         "knee_sha": "d4e5f6a",
         "skill": "split-the-work",
         "versions_count": 2
@@ -1706,6 +1710,7 @@
             ],
             "friction_delta": 1.4,
             "last_recorded_at": "2026-02-13T09:00:00+00:00",
+            "latency_delta_s": null,
             "noise_band": 0.14,
             "pareto_status": "dominated",
             "quality": 0.44,
@@ -1720,6 +1725,7 @@
             "friction_delta": 0.6,
             "is_knee": true,
             "last_recorded_at": "2026-02-06T09:00:00+00:00",
+            "latency_delta_s": null,
             "noise_band": 0.13,
             "pareto_status": "frontier",
             "quality": 0.55,
@@ -1730,7 +1736,7 @@
         "harness": "agy",
         "head_regressed": true,
         "head_sha": "3c2b1a0",
-        "hypervolume": 0.3929,
+        "hypervolume": 0.3781,
         "knee_sha": "9f8e7d6",
         "skill": "trace-the-regression",
         "versions_count": 2

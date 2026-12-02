@@ -5,7 +5,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
-from debrief_common import canon_skill, safe_float, safe_int
+from debrief_common import VALID_HARNESSES, canon_skill, safe_float, safe_int
 
 INTERJECTION_LABELS = {
     "redirect_goal": "Redirecting / Re-following Goal",
@@ -217,10 +217,12 @@ def _is_harness_filtered(harness_filter):
         return False
     if isinstance(harness_filter, str):
         tokens = [t.strip().lower() for t in harness_filter.split(",") if t.strip()]
-        return bool(tokens) and "all" not in tokens
-    if isinstance(harness_filter, (list, tuple, set, frozenset)):
+    elif isinstance(harness_filter, (list, tuple, set, frozenset)):
         tokens = [str(t).strip().lower() for t in harness_filter if str(t).strip()]
-        return bool(tokens) and "all" not in tokens
+    else:
+        return True
+    if not tokens or "all" in tokens or set(tokens) >= set(VALID_HARNESSES):
+        return False
     return True
 
 
