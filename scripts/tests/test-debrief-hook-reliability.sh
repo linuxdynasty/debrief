@@ -278,6 +278,46 @@ assert rows[0]["session"] == "session-fastpath-long-0001" and rows[0]["detail"][
 assert rows[1]["session"] == "session-fastpath-long-0002" and rows[1]["detail"]["skill"] == "my-tool-skill", rows[1]
 PY
 
+# hooks/stop-failure.sh logs parse errors to telemetry-errors.log while exiting 0 with empty stdout/stderr.
+SF_DATA="${TMP}/stop-failure-data"
+SF_TMP="${TMP}/stop-failure-tmp"
+mkdir -p "${SF_DATA}" "${SF_TMP}"
+python3 -B - "${HOOKS}/stop-failure.sh" "${SF_DATA}" "${SF_TMP}" <<'PY' && ok "hooks/stop-failure.sh logs parse errors silently to telemetry-errors.log and cleans up ERR_FILE" || no "hooks/stop-failure.sh logs parse errors silently to telemetry-errors.log and cleans up ERR_FILE"
+import json, os, subprocess, sys
+
+hook, data_dir, tmp_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+env = dict(os.environ, DEBRIEF_DATA_DIR=data_dir, DEBRIEF_HARNESS="claude", TMPDIR=tmp_dir)
+
+bad = subprocess.run(
+    ["bash", hook],
+    input="{not valid json",
+    env=env,
+    capture_output=True,
+    text=True,
+)
+assert bad.returncode == 0 and bad.stdout == "" and bad.stderr == "", bad
+err_log = os.path.join(data_dir, "telemetry-errors.log")
+assert os.path.isfile(err_log), "telemetry-errors.log not created on stop-failure.sh parse error"
+err_lines = open(err_log, encoding="utf-8").read().splitlines()
+assert len(err_lines) == 1 and "[stop-failure.sh]" in err_lines[0] and "json parse:" in err_lines[0], err_lines
+usage_log = os.path.join(data_dir, "skills-usage.jsonl")
+assert not os.path.exists(usage_log), "malformed JSON must not write skills-usage.jsonl"
+assert not os.listdir(tmp_dir), f"leftover temp files: {os.listdir(tmp_dir)}"
+
+good = subprocess.run(
+    ["bash", hook],
+    input=json.dumps({"session_id": "sess-stop-failure-ok-001", "failure_category": "rate_limit"}),
+    env=env,
+    capture_output=True,
+    text=True,
+)
+assert good.returncode == 0 and good.stdout == "" and good.stderr == "", good
+rows = [json.loads(l) for l in open(usage_log, encoding="utf-8") if l.strip()]
+assert len(rows) == 1 and rows[0]["type"] == "model-failure" and rows[0]["detail"]["category"] == "rate_limit", rows
+assert len(open(err_log, encoding="utf-8").read().splitlines()) == 1, "valid JSON must not log telemetry error"
+assert not os.listdir(tmp_dir), f"leftover temp files after valid run: {os.listdir(tmp_dir)}"
+PY
+
 # ---------------------------------------------------------------------------
 # 4. Pi telemetry extension: post-execution tool_result + sync turn_end flush
 # ---------------------------------------------------------------------------
