@@ -51,7 +51,7 @@ def build_hook_summary(rows):
             broken, " {n} {verb} still failing at the end of the window: {names}.",
             " None are still failing; the last failure was on {date}.")
         out.append(
-            f"{len(broken)} hook{_s(len(broken))} failed to run {BROKEN_MIN}+ times "
+            f"{len(broken)} broken hook{_s(len(broken))} exceeded the failure threshold "
             f"({sum(r['failed'] for r in broken):,} failures): {_names(broken)}.{note}"
         )
     looping = sorted((r for r in rows if r["retry_loops"]), key=lambda r: -r["retry_loops"])
@@ -64,10 +64,10 @@ def build_hook_summary(rows):
     slow = sorted((r for r in rows if r["timed_out"] >= SLOW_MIN and not _is_resolved(r)), key=lambda r: -r["timed_out"])
     if slow:
         out.append(
-            f"{len(slow)} hook{_s(len(slow))} timed out {SLOW_MIN}+ times "
+            f"{len(slow)} unresolved hook{_s(len(slow))} timed out {SLOW_MIN}+ times "
             f"({sum(r['timed_out'] for r in slow):,} timeouts): {_names(slow)}."
         )
-    guarding = [r for r in rows if r["verdict"] == "guarding"]
+    guarding = [r for r in rows if r.get("verdict") == "guarding" and safe_int(r.get("blocked"), 0) > 0]
     if guarding:
         out.append(
             f"{len(guarding)} hook{_s(len(guarding))} only blocked actions and agents complied "
@@ -84,9 +84,12 @@ def _span(rows):
 
 
 def build_hook_coaching_cards(hooks):
-    """Build coaching cards from the full (untruncated) list of per-hook rows."""
+    """Build active-only coaching cards from the full (untruncated) list of per-hook rows."""
     cards = []
-    broken = [r for r in hooks if r.get("verdict") == "broken" and not _is_resolved(r)]
+    broken = [
+        r for r in hooks
+        if r.get("verdict") == "broken" and not _is_resolved(r) and r.get("failing") is not False
+    ]
     if broken:
         names = ", ".join(
             f"{r['hook']} ({r['failed']:,}, {REASON_LABELS.get(r.get('top_reason'), 'failed')})" for r in broken[:3]
@@ -96,7 +99,10 @@ def build_hook_coaching_cards(hooks):
             "evidence": f"{sum(r['failed'] for r in broken):,} hook runs failed instead of running: {names}.{_span(broken)}",
             "action": "Restore the missing or crashing scripts, or remove their entries from the hook config. A hook that fails to run is not protecting anything, and every failure adds noise to the agent's context.",
         })
-    looping = sorted((r for r in hooks if r.get("retry_loops")), key=lambda r: -r["retry_loops"])
+    looping = sorted(
+        (r for r in hooks if r.get("retry_loops") and r.get("ongoing") is not False),
+        key=lambda r: -r["retry_loops"],
+    )
     if looping:
         names = ", ".join(f"{r['hook']} ({r['retry_loops']:,} of {r['blocked']:,} blocks)" for r in looping[:3])
         cards.append({
@@ -104,7 +110,10 @@ def build_hook_coaching_cards(hooks):
             "evidence": f"Retry loops (the same guard blocking {RETRY_LOOP_MIN}+ times in a row): {sum(r['retry_loops'] for r in looping):,} in total — {names}.",
             "action": "Make the block message state the exact next step, pre-load what the guard demands (for a skill guard, the skill) in role and subagent briefs, or narrow the hook's matcher if it fires on work it should allow.",
         })
-    slow = sorted((r for r in hooks if r.get("timed_out", 0) >= SLOW_MIN and not _is_resolved(r)), key=lambda r: -r["timed_out"])
+    slow = sorted(
+        (r for r in hooks if r.get("timed_out", 0) >= SLOW_MIN and not _is_resolved(r) and r.get("ongoing") is not False),
+        key=lambda r: -r["timed_out"],
+    )
     if slow:
         names = ", ".join(f"{r['hook']} ({r['timed_out']:,})" for r in slow[:3])
         cards.append({
@@ -274,6 +283,7 @@ _VERDICT_STYLE = {
     "flaky": ("FLAKY", "var(--direction)"),
     "resolved_historical": ("RESOLVED", "var(--muted)"),
     "guarding": ("GUARDING", "var(--evidence-ink)"),
+    "healthy": ("HEALTHY", "var(--evidence-ink)"),
 }
 
 
@@ -351,7 +361,7 @@ def render_hook_health_card(agg):
         f"<strong>Flaky</strong>: 1&ndash;{BROKEN_MIN - 1} failures/timeouts, or {BROKEN_MIN}+ failures below the {rate_pct} broken rate threshold. "
         f"<strong>Resolved</strong>: historical pre-fix failures followed by {RESOLVED_OK_MIN}+ clean runs. "
         f"<strong>Friction</strong>: the same guard blocked {RETRY_LOOP_MIN}+ times in a row (a retry loop). "
-        f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops."
+        f"<strong>Slow</strong>: timed out {SLOW_MIN}+ times. <strong>Guarding</strong>: blocks only, no loops. <strong>Healthy</strong>: clean runs only."
         "</div>"
         f"{summ_html}"
         '<div class="table-scroll"><table class="skill-table">'

@@ -387,6 +387,8 @@ agg2 = make_agg([
     {"skill": "real-fix", "mined_loads": 6, "hook_loads": 0, "forced_pct": None, "estimated_context_tax_tokens": 600, "error_rate_per_session": 2.40, "redirect_interjections": 0},
 ])
 snap2 = build_snapshot(agg2, skills_dirs=[skills_dir], snapshot_id="s2")
+snap1["recorded_at"] = "2026-11-20T10:00:00+00:00"
+snap2["recorded_at"] = "2026-11-22T10:00:00+00:00"
 diff = diff_snapshots(snap1, snap2, skills_dirs=[skills_dir])
 acct = {r["target"]: r for r in diff["accountability"]}
 assert acct["redir-skill"]["status"] == "not_done", acct["redir-skill"]
@@ -397,6 +399,7 @@ assert acct["real-fix"]["status"] == "implemented_verified", acct["real-fix"]
 
 # Legacy snapshot carrying raw redirect_interjections still upgrades to rate!
 snap_legacy = build_snapshot(agg1, skills_dirs=[skills_dir], snapshot_id="s-legacy")
+snap_legacy["recorded_at"] = "2026-11-20T10:00:00+00:00"
 for r in snap_legacy["recommendations"]:
     if r["target"] == "redir-skill":
         r["target_metric"] = {"name": "redirect_interjections", "baseline": 6, "direction": "min", "skill": "redir-skill"}
@@ -406,6 +409,7 @@ assert leg_acct["redir-skill"]["status"] == "not_done", leg_acct["redir-skill"]
 
 # Legacy redirect_interjections with baseline=None must stay None (never fabricated as 0.0).
 snap_leg_none = build_snapshot(agg1, skills_dirs=[skills_dir], snapshot_id="s-legacy-none")
+snap_leg_none["recorded_at"] = "2026-11-20T10:00:00+00:00"
 for r in snap_leg_none["recommendations"]:
     if r["target"] == "redir-skill":
         r["target_metric"] = {"name": "redirect_interjections", "baseline": None, "direction": "min", "skill": "redir-skill"}

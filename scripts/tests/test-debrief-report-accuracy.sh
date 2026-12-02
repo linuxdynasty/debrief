@@ -1,0 +1,942 @@
+#!/usr/bin/env bash
+# scripts/tests/test-debrief-report-accuracy.sh — Wave E2 regression suite:
+#   1. Active-only hook coaching cards (historical stopped hooks stay in table/summary, never active tasks)
+#   2. Deduplicated Agent Brief priority actions for explained guard hooks
+#   3. Distinct goal-completion labels (Radar weighted outcome score vs Summary unweighted fully/mostly)
+#   4. Explicit P0 severity reporting across briefing, summary, agent brief, and HTML review card
+#   5. Impact-ranked hindering bullets & honest Key Insight (no guessed "fast-tier" on heuristic tier)
+#   6. <24h rapid-rerun snapshot accountability guard (too_recent, unincremented carry_over_count)
+#   7. Complete test-suite HOME / XDG_DATA_HOME isolation proof
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LIB="${ROOT}/scripts/lib"
+DEBRIEF="${ROOT}/scripts/debrief.sh"
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+export DEBRIEF_DATA_DIR="${work}/data"
+export XDG_DATA_HOME="${work}/xdg-data"
+export XDG_CONFIG_HOME="${work}/xdg-config"
+mkdir -p "${DEBRIEF_DATA_DIR}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}"
+
+PASS=0
+FAIL=0
+ok() {
+	PASS=$((PASS + 1))
+	echo "ok - $1"
+}
+no() {
+	FAIL=$((FAIL + 1))
+	echo "FAIL - $1"
+}
+
+# 1. Active-only hook coaching cards & deduplicated Agent Brief guard actions.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief
+from debrief_coaching import build_coaching_playbook
+from debrief_hook_report import build_hook_coaching_cards, build_hook_summary, render_hook_health_card
+
+hist_hooks = [
+    {"hook": "hist-broken.sh", "verdict": "broken", "failed": 25, "timed_out": 0, "blocked": 0,
+     "retry_loops": 0, "sessions": 4, "first_seen": "2026-11-01", "last_seen": "2026-11-02",
+     "last_failed": "2026-11-02", "failing": False, "ongoing": False, "top_reason": "missing_script"},
+    {"hook": "hist-slow.sh", "verdict": "slow", "failed": 0, "timed_out": 8, "blocked": 0,
+     "retry_loops": 0, "sessions": 3, "first_seen": "2026-11-01", "last_seen": "2026-11-02",
+     "failing": None, "ongoing": False},
+    {"hook": "hist-loop.sh", "verdict": "friction", "failed": 0, "timed_out": 0, "blocked": 12,
+     "retry_loops": 3, "sessions": 2, "first_seen": "2026-11-01", "last_seen": "2026-11-02",
+     "failing": None, "ongoing": False},
+]
+assert build_hook_coaching_cards(hist_hooks) == [], build_hook_coaching_cards(hist_hooks)
+summ = " ".join(build_hook_summary(hist_hooks))
+assert "None are still failing; the last failure was on 2026-11-02." in summ, summ
+tbl = render_hook_health_card({"hook_health": {"hooks": hist_hooks, "summary": build_hook_summary(hist_hooks)}})
+assert "hist-broken.sh" in tbl and "hist-slow.sh" in tbl and "hist-loop.sh" in tbl, tbl
+
+active_hooks = [
+    {"hook": "live-broken.sh", "verdict": "broken", "failed": 5, "timed_out": 0, "blocked": 0,
+     "retry_loops": 0, "sessions": 2, "last_failed": "2026-11-29", "failing": True, "ongoing": True, "top_reason": "crashed"},
+    {"hook": "legacy-broken.sh", "verdict": "broken", "failed": 4, "timed_out": 0, "blocked": 0,
+     "retry_loops": 0, "sessions": 2, "failing": None, "ongoing": None, "top_reason": "crashed"},
+    {"hook": "live-slow.sh", "verdict": "slow", "failed": 0, "timed_out": 4, "blocked": 0,
+     "retry_loops": 0, "sessions": 2, "failing": None, "ongoing": True},
+    {"hook": "live-loop.sh", "verdict": "friction", "failed": 0, "timed_out": 0, "blocked": 15,
+     "retry_loops": 4, "sessions": 3, "failing": None, "ongoing": True},
+]
+active_cards = build_hook_coaching_cards(active_hooks)
+titles = {c["title"] for c in active_cards}
+assert titles == {
+    "Repair hooks that are failing to run",
+    "Break retry loops into guard hooks",
+    "Speed up hooks that time out",
+}, titles
+repair_card = next(c for c in active_cards if c["title"] == "Repair hooks that are failing to run")
+assert "live-broken.sh" in repair_card["evidence"] and "legacy-broken.sh" in repair_card["evidence"], repair_card
+
+# Agent brief: historical stopped hooks yield zero hook_repair or agent_coaching repair tasks,
+# and busy guard PreToolUse:Bash hook appears ONCE (no duplicate "Make PreToolUse:Bash hook fire less").
+agg_guard = {
+    "meta": {"total_sessions": 20, "top_level_sessions": 20, "facets_analyzed": 10, "days_active": 5},
+    "by_harness": {"claude": {"sessions": 20, "errors": 5, "prompts": 40, "tool_calls": 200}},
+    "charts": {"tool_error_categories": {}, "primary_friction_types": {}},
+    "hook_health": {
+        "hooks": hist_hooks,
+        "summary": build_hook_summary(hist_hooks),
+        "coaching_cards": build_hook_coaching_cards(hist_hooks),
+        "explanations": [
+            {
+                "hook": "PreToolUse:Bash hook",
+                "blocks": 42,
+                "because": "PreToolUse:Bash hook blocked 42 actions.",
+                "suggestions": ["Put skill in subagent briefs.", "Narrow matcher if unintended."],
+            }
+        ],
+    },
+}
+agg_guard["coaching_playbook"] = build_coaching_playbook(agg_guard, {})
+# Ensure coaching_playbook itself has the "Make PreToolUse:Bash hook fire less" card plus a distinct card.
+assert any(c["title"] == "Make PreToolUse:Bash hook fire less" for c in agg_guard["coaching_playbook"]["for_agents"])
+agg_guard["coaching_playbook"]["for_agents"].append(
+    {"title": "Keep distinct coaching card", "evidence": "e", "action": "do something distinct"}
+)
+brief = build_agent_brief(agg_guard)
+actions = brief["priority_actions"]
+assert not any(a["kind"] == "hook_repair" for a in actions), actions
+assert not any("Repair hooks" in a["target"] for a in actions), actions
+bash_actions = [a for a in actions if "PreToolUse:Bash hook" in a["target"]]
+assert len(bash_actions) == 1 and bash_actions[0]["kind"] == "guard_upstream_fix", bash_actions
+assert not any(a["kind"] == "agent_coaching" and a["target"] == "Make PreToolUse:Bash hook fire less" for a in actions), actions
+assert any(a["kind"] == "agent_coaching" and a["target"] == "Keep distinct coaching card" for a in actions), actions
+PY
+then
+	ok "active-only hook coaching cards gate stopped hooks and Agent Brief deduplicates explained guard actions"
+else
+	no "active-only hook coaching cards and Agent Brief dedup"
+fi
+
+# 2. Distinct goal-completion labels (Radar weighted outcome score vs Summary unweighted fully/mostly).
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_briefing import build_fallback_at_a_glance, build_fallback_key_insight
+from debrief_radar import compute_radar_profile, render_radar_card
+
+agg = {
+    "meta": {"total_sessions": 300, "top_level_sessions": 300, "facets_analyzed": 293, "days_active": 14},
+    "by_harness": {"claude": {"sessions": 300, "errors": 60, "prompts": 600, "tool_calls": 3000}},
+    "charts": {
+        "outcomes": {
+            "fully_achieved": 177,
+            "mostly_achieved": 100,
+            "partially_achieved": 10,
+            "not_achieved": 1,
+            "unclear": 5,
+        }
+    },
+}
+prof = compute_radar_profile(agg)
+q_raw = prof["axes"]["quality"]["raw"]
+assert q_raw == "85.3% weighted outcome score (293 reviewed)", q_raw
+assert "goal completion" not in q_raw.lower()
+radar_html = render_radar_card(agg)
+assert "85.3% weighted outcome score (293 reviewed)" in radar_html
+assert "goal completion" not in radar_html.lower()
+
+fb = build_fallback_at_a_glance(agg)
+w_txt = " ".join(fb["working"])
+assert "95% of 293 reviewed sessions (277) fully or mostly achieved their goal." in w_txt, w_txt
+assert "goal completion" not in w_txt.lower()
+ki = build_fallback_key_insight(agg, fallback_glance=fb)
+assert "95% fully or mostly achieved their goal." in ki, ki
+assert "goal completion" not in ki.lower()
+PY
+then
+	ok "Radar weighted outcome score (85.3%) and Summary unweighted fully/mostly (95%) use distinct non-colliding labels"
+else
+	no "distinct goal-completion labels"
+fi
+
+# 3. Explicit P0 severity reporting across briefing, summary, agent brief, and HTML review card.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
+from debrief_briefing import build_fallback_at_a_glance
+from debrief_render_reviews import render_review_escapes_card
+from debrief_summary import format_terminal_summary
+
+agg_p0 = {
+    "meta": {"from": "2026-11-01", "to": "2026-11-30", "total_sessions": 50, "top_level_sessions": 50, "days_active": 10},
+    "by_harness": {"claude": {"sessions": 50, "errors": 10, "prompts": 100, "tool_calls": 500}},
+    "charts": {},
+    "review_escapes": {
+        "prs_reviewed": 43,
+        "prs_with_real_escapes": 28,
+        "escape_rate_pct": 65.1,
+        "real_p0": 1,
+        "real_p1": 4,
+        "real_p2": 59,
+        "timing_noise_p1": 2,
+        "prs_multi_round": 10,
+        "prs_with_repeat_p1": 1,
+        "repeat_p1_rate_pct": 10.0,
+        "threads_total": 80,
+        "threads_unanswered": 12,
+        "unanswered_pct": 15.0,
+        "threads_unresolved_on_merged": 2,
+        "joined_prs": 12,
+        "by_reviewer_source": {"reviewd": 64},
+        "by_category": [
+            {"category": "security-auth", "p0": 1, "p1": 0, "p2": 1, "repeat": 0, "prs": [101, 102], "hint": "enforce authz tests"},
+            {"category": "edge-cases", "p0": 0, "p1": 4, "p2": 58, "repeat": 1, "prs": [103], "hint": "cover nil inputs"},
+        ],
+        "per_skill": {
+            "auth-guard": {"prs": 1, "real_p0": 1, "real_p1": 0, "real_p2": 0, "top_categories": {"security-auth": 1}},
+        },
+    },
+}
+
+# Positive P0 leg across all 4 consumers
+h_p0 = " ".join(build_fallback_at_a_glance(agg_p0)["hindering"])
+assert "1 P0, 4 P1, 59 P2 catches" in h_p0, h_p0
+
+term_p0 = format_terminal_summary(agg_p0)
+assert "1 real P0, 4 real P1, 59 real P2" in term_p0, term_p0
+assert "security-auth(1P0/0P1/1P2)" in term_p0, term_p0
+assert "edge-cases(4P1/58P2)" in term_p0, term_p0
+
+brief_p0 = build_agent_brief(agg_p0)
+rb = brief_p0["review_escapes"]
+assert rb["real_p0"] == 1 and rb["real_p1"] == 4 and rb["real_p2"] == 59, rb
+assert rb["top_classes"][0]["p0"] == 1 and rb["top_classes"][0]["p1"] == 0, rb["top_classes"]
+assert any("1 P0 / 0 P1 / 1 P2" in a["evidence"] for a in brief_p0["priority_actions"]), brief_p0["priority_actions"]
+md_p0 = format_agent_brief_markdown(agg_p0)
+assert "1 real P0, 4 real P1, 59 real P2" in md_p0, md_p0
+assert "`security-auth` (1 P0 / 0 P1 / 1 P2)" in md_p0, md_p0
+assert "`edge-cases` (4 P1 / 58 P2)" in md_p0, md_p0
+
+card_p0 = render_review_escapes_card(agg_p0)
+assert "1 P0 / 4 P1 / 59 P2" in card_p0, card_p0
+assert "Critical (P0)" in card_p0 and "Blocker (P1)" in card_p0, card_p0
+assert "Escaped P0" in card_p0 and "auth-guard" in card_p0, card_p0
+
+# Negative zero-P0 leg: stays concise with zero P0 clutter
+agg_no_p0 = {
+    **agg_p0,
+    "review_escapes": {
+        **agg_p0["review_escapes"],
+        "real_p0": 0,
+        "by_category": [{"category": "edge-cases", "p0": 0, "p1": 4, "p2": 59, "repeat": 1, "prs": [103], "hint": "cover nil inputs"}],
+        "per_skill": {"core-skill": {"prs": 2, "real_p0": 0, "real_p1": 4, "real_p2": 10, "top_categories": {"edge-cases": 4}}},
+    },
+}
+h_no = " ".join(build_fallback_at_a_glance(agg_no_p0)["hindering"])
+assert "4 P1, 59 P2 catches" in h_no and "P0" not in h_no, h_no
+term_no = format_terminal_summary(agg_no_p0)
+assert "4 real P1, 59 real P2" in term_no and "P0" not in term_no, term_no
+brief_no = build_agent_brief(agg_no_p0)
+assert brief_no["review_escapes"]["real_p0"] == 0 and brief_no["review_escapes"]["real_p1"] == 4
+md_no = format_agent_brief_markdown(agg_no_p0)
+assert "4 real P1, 59 real P2" in md_no and "P0" not in md_no, md_no
+card_no = render_review_escapes_card(agg_no_p0)
+assert "4 P1 / 59 P2" in card_no and "Critical (P0)" not in card_no and "Escaped P0" not in card_no, card_no
+PY
+then
+	ok "explicit P0 reporting works across briefing, summary, agent brief, and HTML review card (and stays clean when P0=0)"
+else
+	no "explicit P0 severity reporting"
+fi
+
+# 4. Impact-ranked hindering bullets & honest Key Insight (heuristic vs override tier).
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_briefing import build_fallback_at_a_glance, build_fallback_key_insight
+
+base_agg = {
+    "meta": {"total_sessions": 700, "top_level_sessions": 700, "facets_analyzed": 293, "days_active": 30},
+    "by_harness": {"claude": {"sessions": 700, "errors": 400}},
+    "charts": {
+        "outcomes": {"fully_achieved": 177, "mostly_achieved": 100, "partially_achieved": 10, "not_achieved": 1, "unclear": 5},
+        "primary_friction_types": {"tool_failure": 620},
+    },
+    "model_routing": {
+        "sessions_analyzed": 100,
+        "unchecked_side_effects_count": 1,
+        "recommendations": [
+            {"action": "ADD_CHECK", "target": "claude:haiku (irreversible_side_effect)", "tier_source": "heuristic", "suggestion": "Add check."},
+        ],
+    },
+    "review_escapes": {
+        "prs_reviewed": 43, "prs_with_real_escapes": 28, "real_p0": 1, "real_p1": 4, "real_p2": 59,
+    },
+}
+
+fb = build_fallback_at_a_glance(base_agg)
+hind = fb["hindering"]
+assert len(hind) == 3, hind
+assert hind[0].startswith("Post-push PR review caught real issues on 28 of 43 PRs (1 P0, 4 P1, 59 P2 catches)."), hind
+assert "620 occurrences" in hind[1], hind
+assert hind[2] == "1 session ran irreversible side effects without passing verification checks or a stronger-tier gate.", hind
+assert "fast-tier" not in " ".join(hind), hind
+
+ki = build_fallback_key_insight(base_agg, fallback_glance=fb)
+assert "28 of 43 PRs (1 P0, 4 P1, 59 P2 catches)" in ki and "fast-tier" not in ki, ki
+
+# Without PR escapes, 620-occurrence friction still beats 1 heuristic unchecked session.
+no_rev = {**base_agg, "review_escapes": {}}
+fb_nr = build_fallback_at_a_glance(no_rev)
+assert "620 occurrences" in fb_nr["hindering"][0], fb_nr["hindering"]
+assert "1 session ran irreversible side effects" in fb_nr["hindering"][1], fb_nr["hindering"]
+
+# Explicit tier_source="override" keeps "fast-tier" label and promotes to priority 2 (above PR escapes, below active hooks).
+ov_agg = {
+    **base_agg,
+    "model_routing": {
+        "sessions_analyzed": 100,
+        "unchecked_side_effects_count": 1,
+        "recommendations": [
+            {"action": "ADD_CHECK", "target": "claude:haiku (irreversible_side_effect)", "tier_source": "override", "suggestion": "Add check."},
+        ],
+    },
+}
+fb_ov = build_fallback_at_a_glance(ov_agg)
+assert fb_ov["hindering"][0].startswith("1 fast-tier session ran irreversible side effects"), fb_ov["hindering"]
+
+# Fallback to unchecked_side_effects when ADD_CHECK recommendations list is empty.
+ov_fb_agg = {
+    **base_agg,
+    "model_routing": {
+        "sessions_analyzed": 100,
+        "unchecked_side_effects_count": 1,
+        "unchecked_side_effects": [{"session_id": "s1", "tier_source": "override"}],
+        "recommendations": [],
+    },
+}
+fb_ov_fb = build_fallback_at_a_glance(ov_fb_agg)
+assert fb_ov_fb["hindering"][0].startswith("1 fast-tier session ran irreversible side effects"), fb_ov_fb["hindering"]
+
+# Active failing hook outranks even explicit override (priority 1).
+hk_agg = {
+    **ov_agg,
+    "hook_health": {
+        "hooks": [{"hook": "broken-now.sh", "verdict": "broken", "failed": 9, "failing": True, "ongoing": True}]
+    },
+}
+fb_hk = build_fallback_at_a_glance(hk_agg)
+assert fb_hk["hindering"][0].startswith("1 active hook issue: broken-now.sh"), fb_hk["hindering"]
+assert fb_hk["hindering"][1].startswith("1 fast-tier session ran irreversible side effects"), fb_hk["hindering"]
+PY
+then
+	ok "hindering bullets rank by impact and omit guessed fast-tier label unless explicitly overridden"
+else
+	no "impact-ranked hindering bullets & honest Key Insight"
+fi
+
+# 5. <24h rapid-rerun snapshot accountability guard vs >=24h carry-over.
+if python3 -B - "${LIB}" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from debrief_briefing import build_fallback_at_a_glance
+from debrief_diff import diff_snapshots
+from debrief_radar import render_diff_accountability_card
+from debrief_summary import format_terminal_summary
+
+def make_snap(sid, recorded_at, carry=0):
+    return {
+        "snapshot_id": sid,
+        "recorded_at": recorded_at,
+        "scope": {"mode": "rolling_days", "harnesses": ["claude"], "project": None},
+        "repo_heads": {},
+        "kpis": {"total_sessions": 10, "top_level_sessions": 10, "errors_per_session": 2.0},
+        "radar": {"axes": {}},
+        "skill_metrics": {"sk-a": {"mined_loads": 10, "errors_per_session": 2.0, "skill_sha": "aaa111"}},
+        "recommendations": [
+            {
+                "rec_id": "rec_1",
+                "kind": "skill_lifecycle",
+                "action": "modify",
+                "target": "sk-a",
+                "target_sha": "aaa111",
+                "target_metric": {"name": "errors_per_session", "baseline": 2.0, "direction": "min", "skill": "sk-a"},
+                "summary": "Reduce errors in sk-a.",
+                "first_seen_at": "2026-11-20T00:00:00+00:00",
+                "carry_over_count": carry,
+            }
+        ],
+    }
+
+# 2h apart -> short_interval=True, status=too_recent, carry_over_count preserved (not incremented), carry-over nag suppressed.
+s_prev = make_snap("snap-1", "2026-11-28T10:00:00+00:00", carry=1)
+s_2h = make_snap("snap-2h", "2026-11-28T12:00:00+00:00", carry=1)
+d_2h = diff_snapshots(s_prev, s_2h)
+assert d_2h["elapsed_hours"] == 2.0 and d_2h["short_interval"] is True, d_2h
+assert d_2h["scope_warnings"] == [], d_2h["scope_warnings"]
+assert "2.0h ago" in d_2h["freshness_note"], d_2h["freshness_note"]
+assert d_2h["accountability"][0]["status"] == "too_recent", d_2h["accountability"]
+assert d_2h["accountability"][0]["carry_over_count"] == 1, d_2h["accountability"]
+assert d_2h["accountability_counts"] == {"too_recent": 1}, d_2h["accountability_counts"]
+
+fb_2h = build_fallback_at_a_glance({"meta": {"total_sessions": 10}, "diff_from_prev": d_2h})
+assert not any("carried-over" in b for b in fb_2h["ambitious"]), fb_2h["ambitious"]
+
+card_2h = render_diff_accountability_card({"diff_from_prev": d_2h})
+assert "Too recent (&lt;24h)" in card_2h and "2.0h ago" in card_2h, card_2h
+
+sum_2h = format_terminal_summary({"meta": {"total_sessions": 10}, "diff_from_prev": d_2h})
+assert "1 too recent (<24h)" in sum_2h, sum_2h
+
+# 48h apart -> short_interval=False, status=not_done, carry_over_count incremented, carry-over nag shown.
+s_48h = make_snap("snap-48h", "2026-11-30T10:00:00+00:00", carry=1)
+d_48h = diff_snapshots(s_prev, s_48h)
+assert d_48h["elapsed_hours"] == 48.0 and d_48h["short_interval"] is False, d_48h
+assert d_48h["freshness_note"] == "", d_48h["freshness_note"]
+assert d_48h["accountability"][0]["status"] == "not_done", d_48h["accountability"]
+assert d_48h["accountability"][0]["carry_over_count"] == 2, d_48h["accountability"]
+assert d_48h["accountability_counts"] == {"not_done": 1}, d_48h["accountability_counts"]
+
+fb_48h = build_fallback_at_a_glance({"meta": {"total_sessions": 10}, "diff_from_prev": d_48h})
+assert any("Close out 1 carried-over prior recommendation" in b for b in fb_48h["ambitious"]), fb_48h["ambitious"]
+
+sum_48h = format_terminal_summary({"meta": {"total_sessions": 10}, "diff_from_prev": d_48h})
+assert "too recent" not in sum_48h, sum_48h
+
+# Negative clock skew (-2h): short_interval=False, freshness_note empty, status=not_done.
+s_neg2h = make_snap("snap-neg2h", "2026-11-28T08:00:00+00:00", carry=1)
+d_neg2h = diff_snapshots(s_prev, s_neg2h)
+assert d_neg2h["elapsed_hours"] == -2.0 and d_neg2h["short_interval"] is False, d_neg2h
+assert d_neg2h["freshness_note"] == "", d_neg2h["freshness_note"]
+assert d_neg2h["accountability"][0]["status"] == "not_done", d_neg2h["accountability"]
+
+# Sub-3-minute negative clock skew (-60s): normalized away from -0.0, short_interval=False, status=not_done.
+s_neg60s = make_snap("snap-neg60s", "2026-11-28T09:59:00+00:00", carry=1)
+d_neg60s = diff_snapshots(s_prev, s_neg60s)
+assert d_neg60s["elapsed_hours"] == 0.0 and d_neg60s["short_interval"] is False, d_neg60s
+assert d_neg60s["freshness_note"] == "", d_neg60s["freshness_note"]
+assert d_neg60s["accountability"][0]["status"] == "not_done", d_neg60s
+assert "-0.0" not in json.dumps(d_neg60s), json.dumps(d_neg60s)
+
+# Sub-second clock jitter (-0.5s): clamped to 0.0 -> short_interval=True, status=too_recent, carry_over_count preserved.
+s_jitter = make_snap("snap-jitter", "2026-11-28T09:59:59.500000+00:00", carry=1)
+d_jitter = diff_snapshots(s_prev, s_jitter)
+assert d_jitter["elapsed_hours"] == 0.0 and d_jitter["short_interval"] is True, d_jitter
+assert d_jitter["accountability"][0]["status"] == "too_recent" and d_jitter["accountability"][0]["carry_over_count"] == 1, d_jitter
+
+# 23.96h rounding-boundary safety: raw_elapsed < 24.0 stays too_recent even though round(23.96, 1) == 24.0.
+s_2396 = make_snap("snap-2396", "2026-11-29T09:57:36+00:00", carry=1)
+d_2396 = diff_snapshots(s_prev, s_2396)
+assert d_2396["short_interval"] is True and d_2396["accountability"][0]["status"] == "too_recent", d_2396
+assert d_2396["accountability"][0]["carry_over_count"] == 1, d_2396
+assert "23.9h ago (<24h)" in d_2396["freshness_note"], d_2396["freshness_note"]
+
+# Exact 24.0h boundary transitions cleanly to not_done.
+s_2400 = make_snap("snap-2400", "2026-11-29T10:00:00+00:00", carry=1)
+d_2400 = diff_snapshots(s_prev, s_2400)
+assert d_2400["short_interval"] is False and d_2400["accountability"][0]["status"] == "not_done", d_2400
+assert d_2400["accountability"][0]["carry_over_count"] == 2, d_2400
+
+# Missing timestamps (legacy snapshots) -> elapsed_hours=None, short_interval=False, still marks not_done.
+s_no_ts_1 = {**s_prev, "recorded_at": None}
+s_no_ts_2 = {**s_2h, "recorded_at": None}
+d_legacy = diff_snapshots(s_no_ts_1, s_no_ts_2)
+assert d_legacy["elapsed_hours"] is None and d_legacy["short_interval"] is False, d_legacy
+assert d_legacy["accountability"][0]["status"] == "not_done", d_legacy["accountability"]
+PY
+then
+	ok "<24h snapshot diff marks unchanged recs too_recent without incrementing carry_over_count while >=24h marks not_done"
+else
+	no "<24h snapshot accountability guard"
+fi
+
+# 6. Isolation proof: running test-debrief-token-accounting.sh and debrief render writes zero files to sentinel HOME/XDG.
+SENTINEL_HOME="${work}/sentinel-home"
+SENTINEL_XDG="${work}/sentinel-xdg"
+ISO_DATA="${work}/iso-data"
+mkdir -p "${SENTINEL_HOME}" "${SENTINEL_XDG}" "${ISO_DATA}"
+printf '{"meta":{"total_sessions":1},"by_harness":{"claude":{"sessions":1}}}\n' >"${work}/mini-agg.json"
+if env -u DEBRIEF_DATA_DIR HOME="${SENTINEL_HOME}" XDG_DATA_HOME="${SENTINEL_XDG}" \
+	bash "${ROOT}/scripts/tests/test-debrief-token-accounting.sh" >/dev/null &&
+	HOME="${SENTINEL_HOME}" XDG_DATA_HOME="${SENTINEL_XDG}" DEBRIEF_DATA_DIR="${ISO_DATA}" \
+		bash "${DEBRIEF}" render --aggregate "${work}/mini-agg.json" --out "${work}/mini.html" >/dev/null &&
+	python3 -B - "${SENTINEL_HOME}" "${SENTINEL_XDG}" "${ISO_DATA}" <<'PY'
+import os, sys
+s_home, s_xdg, iso_data = sys.argv[1], sys.argv[2], sys.argv[3]
+home_files = [os.path.join(r, f) for r, _, fs in os.walk(s_home) for f in fs]
+xdg_files = [os.path.join(r, f) for r, _, fs in os.walk(s_xdg) for f in fs]
+assert not home_files, f"leaked files into sentinel HOME: {home_files}"
+assert not xdg_files, f"leaked files into sentinel XDG_DATA_HOME: {xdg_files}"
+assert os.path.isfile(os.path.join(iso_data, "debrief-reports", "snapshots", "latest-snapshot.json")), "isolated DEBRIEF_DATA_DIR should receive snapshot"
+PY
+then
+	ok "test-debrief-token-accounting.sh and isolated debrief render write zero files into sentinel HOME/XDG_DATA_HOME"
+else
+	no "HOME / XDG_DATA_HOME isolation proof"
+fi
+
+# 7. Fact-check fixes #1, #2, #4, #6: occurrences unit, stopped compaction hooks, healthy vs guarding, top_slow consistency.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief
+from debrief_briefing import build_fallback_at_a_glance
+from debrief_hook_health import aggregate_hook_health
+from debrief_hook_report import render_hook_health_card
+from debrief_render_skills import render_friction_cards
+
+# Fix #1: primary_friction_types uses "occurrences", never "sessions", in both briefing and friction cards.
+agg_f1 = {
+    "meta": {"total_sessions": 293, "facets_analyzed": 293},
+    "charts": {"primary_friction_types": {"tool_failure": 620, "wrong_approach": 1}},
+}
+fb_f1 = build_fallback_at_a_glance(agg_f1)
+assert "620 occurrences" in " ".join(fb_f1["hindering"]), fb_f1["hindering"]
+assert "620 sessions" not in " ".join(fb_f1["hindering"]), fb_f1["hindering"]
+_, cards_html = render_friction_cards(agg_f1, {})
+assert "(620 occurrences)" in cards_html and "(620 sessions)" not in cards_html, cards_html
+
+agg_f1_one = {
+    "meta": {"total_sessions": 10, "facets_analyzed": 10},
+    "charts": {"primary_friction_types": {"tool_failure": 1}},
+}
+assert "(1 occurrence)" in " ".join(build_fallback_at_a_glance(agg_f1_one)["hindering"])
+
+# Fix #2, #4, #6: compaction failing_hooks excludes stopped/resolved, ok-only -> healthy (not guarding),
+# broken/slow wording is exact, and agent brief top_slow excludes resolved & <SLOW_MIN hooks.
+D01, D05, D15 = 1793491200.0, 1793836800.0, 1794700800.0
+hh = aggregate_hook_health([
+    {
+        "first_epoch": D01, "last_epoch": D01,
+        "hook_health": {
+            "failed": {"old-compact.sh": 4, "res-compact.sh": 4},
+            "timed_out": {"res-slow.sh": 12},
+            "compactions": 2,
+            "events": {"old-compact.sh": {"PreCompact": 4}, "res-compact.sh": {"PreCompact": 4}},
+        },
+    },
+    {
+        "first_epoch": D05, "last_epoch": D05,
+        "hook_health": {
+            "ok": {"res-compact.sh": 6, "res-slow.sh": 6, "ok-only.sh": 25},
+        },
+    },
+    {
+        "first_epoch": D15, "last_epoch": D15,
+        "hook_health": {
+            "failed": {"live-compact.sh": 4, "low-rate-flaky.sh": 4},
+            "ok": {"low-rate-flaky.sh": 196, "ok-only.sh": 10},
+            "timed_out": {"live-slow.sh": 5, "minor-slow.sh": 2},
+            "blocked": {"real-guard.sh": 14},
+            "compactions": 1,
+            "events": {"live-compact.sh": {"PreCompact": 4}},
+        },
+    },
+])
+rows = {r["hook"]: r for r in hh["hooks"]}
+
+# Fix #2: only live-compact.sh is in compaction.failing_hooks (old-compact.sh has failing=False, res-compact.sh is resolved).
+assert rows["old-compact.sh"]["failing"] is False, rows["old-compact.sh"]
+assert rows["res-compact.sh"]["verdict"] == "resolved_historical", rows["res-compact.sh"]
+assert rows["live-compact.sh"]["failing"] is True, rows["live-compact.sh"]
+assert hh["compaction"]["failing_hooks"] == ["live-compact.sh"], hh["compaction"]
+
+# Untimed compaction failure (failing is None, not resolved) still surfaces.
+hh_untimed = aggregate_hook_health([{"hook_health": {"failed": {"untimed-compact.sh": 2}, "compactions": 1, "events": {"untimed-compact.sh": {"PreCompact": 2}}}}])
+assert hh_untimed["compaction"]["failing_hooks"] == ["untimed-compact.sh"], hh_untimed["compaction"]
+
+# Fix #4: ok-only hook gets verdict="healthy" (NEVER "guarding") and is excluded from guarding summary/briefing.
+assert rows["ok-only.sh"]["verdict"] == "healthy" and rows["ok-only.sh"]["blocked"] == 0, rows["ok-only.sh"]
+assert rows["real-guard.sh"]["verdict"] == "guarding" and rows["real-guard.sh"]["blocked"] == 14, rows["real-guard.sh"]
+summ_txt = " ".join(hh["summary"])
+assert "1 hook only blocked actions and agents complied (14 blocks)" in summ_txt, summ_txt
+card_html = render_hook_health_card({"hook_health": hh})
+assert ">HEALTHY</span>" in card_html and ">GUARDING</span>" in card_html, card_html
+
+# Fix #6: broken wording avoids undercounting flaky 3+-failure hooks; slow wording says unresolved;
+# brief top_slow excludes res-slow.sh (12 resolved) and minor-slow.sh (2 < SLOW_MIN).
+assert rows["low-rate-flaky.sh"]["verdict"] == "flaky" and rows["low-rate-flaky.sh"]["failed"] == 4, rows["low-rate-flaky.sh"]
+assert "broken hooks exceeded the failure threshold" in summ_txt, summ_txt
+assert "1 unresolved hook timed out 3+ times (5 timeouts): live-slow.sh" in summ_txt, summ_txt
+
+agg_hk = {"meta": {"total_sessions": 3}, "by_harness": {"claude": {"sessions": 3}}, "hook_health": hh}
+brief = build_agent_brief(agg_hk, {})
+hb = brief["hook_health"]
+assert hb["compaction_failing_hooks"] == ["live-compact.sh"], hb
+assert hb["top_slow"] == [{"hook": "live-slow.sh", "timed_out": 5}], hb
+assert sum(x["timed_out"] for x in hb["top_slow"]) <= 5, hb
+
+fb_hk = build_fallback_at_a_glance(agg_hk)
+assert any("live-compact.sh" in b and "old-compact.sh" not in b and "res-compact.sh" not in b for b in fb_hk["ambitious"]), fb_hk["ambitious"]
+assert any("1 guard hook working as intended (14 blocks" in b for b in fb_hk["working"]), fb_hk["working"]
+PY
+then
+	ok "fact-check fixes #1/#2/#4/#6: occurrences unit, active compaction hooks, healthy vs guarding, and top_slow consistency"
+else
+	no "fact-check fixes #1/#2/#4/#6"
+fi
+
+# 8. Fact-check fixes #3, #5, #8: P0 review escapes, honest unattributed wording, and low-median outlier/edit suppression.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief
+from debrief_insights import build_skill_recommendations
+
+rev_p0 = {
+    "prs_reviewed": 10,
+    "prs_with_real_escapes": 3,
+    "real_p0": 1, "real_p1": 0, "real_p2": 1,
+    "by_category": [
+        {"category": "sql-safety", "p0": 1, "p1": 0, "p2": 1, "prs": [101, 102], "hint": "check parameterized queries"},
+        {"category": "types", "p0": 0, "p1": 1, "p2": 1, "prs": [103], "hint": "run typecheck"},
+        {"category": "docs", "p0": 0, "p1": 0, "p2": 2, "prs": [104], "hint": "lint docs"},
+    ],
+}
+recs = build_skill_recommendations(
+    skill_table=[
+        # Fix #8 suppressed cases (real-world postgres/concurrency/performance patterns: med < 1.0, affected < 35%)
+        {"skill": "postgres-rigor", "mined_loads": 231, "error_rate_per_session": 3.1,
+         "median_errors_per_session": 0.33, "affected_error_sessions": 59, "max_session_error_share_pct": 18.0},
+        {"skill": "concurrency-deadlock-rigor", "mined_loads": 167, "error_rate_per_session": 2.8,
+         "median_errors_per_session": 0.50, "affected_error_sessions": 40, "max_session_error_share_pct": 21.0},
+        {"skill": "performance-rigor", "mined_loads": 126, "error_rate_per_session": 2.4,
+         "median_errors_per_session": 0.23, "affected_error_sessions": 29, "max_session_error_share_pct": 15.0},
+        # Fix #8 positive widespread case A: high median + widespread -> MUST fire MODIFY
+        {"skill": "genuinely-buggy", "mined_loads": 10, "error_rate_per_session": 3.2,
+         "median_errors_per_session": 3.0, "affected_error_sessions": 7, "max_session_error_share_pct": 20.0},
+        # Fix #8 positive widespread case B: med 0.8 < 1.0, affected 4/10 = 40% >= 35%, max_share=25% -> MUST fire MODIFY,
+        # and because top 2 displayed evidence_failures are 100%-recovered Edit Failed, MUST NOT suggest read-before-edit!
+        {"skill": "low-med-widespread", "mined_loads": 10, "error_rate_per_session": 2.5,
+         "median_errors_per_session": 0.8, "affected_error_sessions": 4, "max_session_error_share_pct": 25.0},
+    ],
+    repos=[],
+    skill_sizes={},
+    unattributed_reasons={"redirect_goal": 14},
+    review_escapes=rev_p0,
+    failure_evidence={
+        "by_skill": {
+            "genuinely-buggy": [
+                {"tool": "bash", "category": "Timeout", "command": "go test ./...", "reason": "timed out", "count": 9, "recovered": 1},
+            ],
+            "low-med-widespread": [
+                {"tool": "edit_file", "category": "Edit Failed", "command": "edit_file", "reason": "no exact match", "count": 5, "recovered": 5},
+                {"tool": "edit_file", "category": "Edit Failed", "command": "edit_file", "reason": "stale snippet", "count": 3, "recovered": 3},
+                {"tool": "bash", "category": "Command Failed", "command": "make check", "reason": "exit 1", "count": 3, "recovered": 3},
+            ],
+        },
+        "by_skill_totals": {
+            "low-med-widespread": {"total": 11, "recovered_edit": 8},  # 72.7% < 80% so not suppressed by is_recovered_edit_only
+        },
+    },
+)
+by_tgt = {r["target"]: r for r in recs}
+
+# Fix #3: skill_recommendations explicitly includes P0 when p0 > 0, and agent brief assigns P0 priority!
+assert "pre-push guard (sql-safety)" in by_tgt, by_tgt
+assert "2 post-push review catch(es) in 'sql-safety' (1 P0, 0 P1, 1 P2; PRs #101, #102)." == by_tgt["pre-push guard (sql-safety)"]["reason"], by_tgt["pre-push guard (sql-safety)"]
+assert "(1 P1, 1 P2; PRs #103)" in by_tgt["pre-push guard (types)"]["reason"], by_tgt["pre-push guard (types)"]
+
+brief = build_agent_brief({"meta": {"total_sessions": 10}, "review_escapes": rev_p0}, {})
+rev_acts = {a["target"]: a for a in brief["priority_actions"] if a["kind"] == "review_escape_guard"}
+assert rev_acts["pre-push check (sql-safety)"]["priority"] == "P0", rev_acts
+assert rev_acts["pre-push check (types)"]["priority"] == "P1", rev_acts
+assert rev_acts["pre-push check (docs)"]["priority"] == "P2", rev_acts
+assert brief["priority_actions"][0]["priority"] == "P0", brief["priority_actions"]
+
+# Fix #5: unattributed redirects say "without an active skill (in skill-free sessions or before any skill loaded)".
+redir_rec = by_tgt["guardrail rule / skill for unattributed goal-redirects"]
+assert "occurred without an active skill (in skill-free sessions or before any skill loaded)" in redir_rec["reason"], redir_rec
+assert "zero skills loaded" not in redir_rec["reason"], redir_rec
+
+recs_dbg = build_skill_recommendations([], [], {}, {"debugging": 18})
+dbg_rec = next(r for r in recs_dbg if r["target"] == "debugging playbook for unattributed sessions")
+assert "occurred without an active skill (in skill-free sessions or before any skill loaded)" in dbg_rec["reason"], dbg_rec
+
+# Fix #8: suppressed low-median/low-share skills vs firing widespread skills + no read-before-edit on 100%-recovered low-median.
+for suppressed in ("postgres-rigor", "concurrency-deadlock-rigor", "performance-rigor"):
+    assert suppressed not in by_tgt, f"{suppressed} must be suppressed: {by_tgt[suppressed]}"
+assert "genuinely-buggy" in by_tgt and "asynchronously" in by_tgt["genuinely-buggy"]["suggestion"], by_tgt["genuinely-buggy"]
+assert "low-med-widespread" in by_tgt, by_tgt
+assert "read-before-edit" not in by_tgt["low-med-widespread"]["suggestion"].lower(), by_tgt["low-med-widespread"]
+PY
+then
+	ok "fact-check fixes #3/#5/#8: P0 priority/counts, unattributed redirect wording, and low-median outlier/edit guards"
+else
+	no "fact-check fixes #3/#5/#8"
+fi
+
+# 9. Fact-check fixes #7, #9, #10: Simpson's paradox in changepoints.hooks, ADD_CHECK isolation, zero facets jargon, dict error humanization.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_changepoints import compute_changepoint_impact
+from debrief_evidence import sanitize_error_reason
+from debrief_radar import RADAR_AXES, compute_radar_profile, render_radar_card
+from debrief_routing_scorecard import compute_routing_scorecard
+
+# Fix #7: Simpson's paradox in changepoints.hooks.
+T_ED = 1795000000.0
+T_PRE = T_ED - 86400
+T_POST = T_ED + 86400
+cp_in = {"skills": {}, "hooks": {"edited_epoch": T_ED, "edited_at": "2026-11-19T00:00:00Z", "edited_sha": "abc1234"}}
+
+# Case 7a: pre has muse+claude with hook failures (0 pre agy), post has 6 agy sessions (0 problems) -> insufficient_baseline!
+metas_7a = [
+    {"id": f"m{i}", "harness": "muse", "first_epoch": T_PRE, "hook_health": {"failed": {"h.sh": 4}}} for i in range(8)
+] + [
+    {"id": f"c{i}", "harness": "claude", "first_epoch": T_PRE, "hook_health": {"failed": {"h.sh": 2}}} for i in range(6)
+] + [
+    {"id": f"a{i}", "harness": "agy", "first_epoch": T_POST} for i in range(6)
+]
+res_7a = compute_changepoint_impact(metas_7a, [], {}, cp_in)
+assert res_7a["hooks"]["verdict"] == "insufficient_baseline", res_7a["hooks"]
+assert res_7a["hooks"]["pre"]["sessions"] == 0 and res_7a["hooks"]["post"]["sessions"] == 0 and res_7a["hooks"]["harnesses"] == [], res_7a["hooks"]
+
+# Case 7b: pre has muse failures + 6 clean agy (0.00), post has 6 clean agy (0.00) -> unchanged (NOT improved)!
+metas_7b = metas_7a + [{"id": f"ap{i}", "harness": "agy", "first_epoch": T_PRE} for i in range(6)]
+res_7b = compute_changepoint_impact(metas_7b, [], {}, cp_in)
+assert res_7b["hooks"]["verdict"] == "unchanged", res_7b["hooks"]
+assert res_7b["hooks"]["pre"]["sessions"] == 6 and res_7b["hooks"]["pre"]["hook_problems_per_session"] == 0.0, res_7b["hooks"]
+assert res_7b["hooks"]["post"]["hook_problems_per_session"] == 0.0, res_7b["hooks"]
+
+# Case 7c: genuine same-harness improvement (claude pre failing -> claude post clean) -> improved!
+metas_7c = [
+    {"id": f"cp{i}", "harness": "claude", "first_epoch": T_PRE, "hook_health": {"failed": {"h.sh": 3}}} for i in range(6)
+] + [
+    {"id": f"co{i}", "harness": "claude", "first_epoch": T_POST} for i in range(6)
+]
+res_7c = compute_changepoint_impact(metas_7c, [], {}, cp_in)
+assert res_7c["hooks"]["verdict"] == "improved", res_7c["hooks"]
+
+# Case 7d: mixed post (2 still-failing claude + 20 new-harness agy with no pre baseline) MUST NOT claim improved!
+metas_7d = [
+    {"id": f"cp{i}", "harness": "claude", "first_epoch": T_PRE, "hook_health": {"failed": {"h.sh": 3}}} for i in range(20)
+] + [
+    {"id": f"co{i}", "harness": "claude", "first_epoch": T_POST, "hook_health": {"failed": {"h.sh": 3}}} for i in range(2)
+] + [
+    {"id": f"ao{i}", "harness": "agy", "first_epoch": T_POST} for i in range(20)
+]
+res_7d = compute_changepoint_impact(metas_7d, [], {}, cp_in)
+assert res_7d["hooks"]["verdict"] == "awaiting_data", res_7d["hooks"]
+assert res_7d["hooks"]["harnesses"] == ["claude"] and res_7d["hooks"]["post"]["sessions"] == 2, res_7d["hooks"]
+
+# Fix #9: ADD_CHECK top_failures strictly uses flagged sessions' own failure_evidence, never leaking checked sessions.
+metas_9 = {
+    "agy__unck-clean": {
+        "id": "unck-clean", "harness": "agy", "primary_model": "gemini-3-flash", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "tokens_in": 1000, "tokens_out": 200, "tool_calls": 4,
+        "check_runs": {}, "check_failures": {}, "check_failures_total": 0,
+        "has_side_effects": True, "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
+        "checked_by_stronger_tier": False,
+        "failure_evidence": [
+            {"tool": "read_file", "category": "File Not Found", "command": "read_file", "reason": "ENOENT", "count": 3, "recovered": 3},
+        ],
+    },
+    "agy__checked-noisy": {
+        "id": "checked-noisy", "harness": "agy", "primary_model": "gemini-3-flash", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "tokens_in": 1000, "tokens_out": 200, "tool_calls": 6,
+        "check_runs": {"test": 1}, "check_failures": {}, "check_failures_total": 0,
+        "has_side_effects": True, "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
+        "checked_by_stronger_tier": True,
+        "failure_evidence": [
+            {"tool": "bash", "category": "Command Failed", "command": "cargo test", "reason": "panicked at other session", "count": 7, "recovered": 0},
+        ],
+    },
+}
+fe_9 = {
+    "by_shape_model": {
+        "agy|multi_file_impl|gemini-3-flash": [
+            {"tool": "bash", "category": "Command Failed", "command": "cargo test", "reason": "panicked at other session", "count": 7, "recovered": 0},
+        ]
+    }
+}
+sc_9 = compute_routing_scorecard(metas_9, failure_evidence=fe_9)
+ac_9 = next(r for r in sc_9["recommendations"] if r["action"] == "ADD_CHECK")
+assert ac_9["evidence_packet"]["top_failures"] == [], f"leaked other session failures into ADD_CHECK: {ac_9['evidence_packet']}"
+
+# Fix #10a: ZERO "facets" jargon in debrief_radar.py axes or rendered HTML.
+assert all("facet" not in desc.lower() for _, _, desc in RADAR_AXES), RADAR_AXES
+agg_rad = {
+    "meta": {"total_sessions": 10, "top_level_sessions": 10, "facets_analyzed": 10},
+    "by_harness": {"claude": {"sessions": 10, "errors": 5}},
+    "charts": {"outcomes": {"fully_achieved": 8, "mostly_achieved": 2}},
+}
+agg_rad["radar_profile"] = compute_radar_profile(agg_rad)
+rad_html = render_radar_card(agg_rad)
+assert "facet" not in rad_html.lower(), rad_html
+assert "reviewed sessions" in rad_html, rad_html
+
+# Fix #10b: sanitize_error_reason humanizes Python dict / JSON / nested / truncated error reprs while still redacting secrets.
+assert sanitize_error_reason("{'type': 'permission.rejected', 'message': 'Permission denied: shell'}") == "Permission denied: shell"
+assert sanitize_error_reason("{'type': 'edit', 'reason': 'no exact match found'}") == "no exact match found"
+assert sanitize_error_reason('{"type": "err", "ok": false, "message": "Permission denied: /Users/alice/secret"}') == "Permission denied: ~/secret"
+assert sanitize_error_reason("{'error': {'message': 'Rate limit exceeded for ghp_abcdefghijklmnop1234'}}") == "Rate limit exceeded for <redacted>"
+assert sanitize_error_reason("{'type': 'permission.rejected', 'message': 'Permission denied: shell', 'extra': 'trunc") == "Permission denied: shell"
+assert sanitize_error_reason("{{}}") == "{{}}"
+assert sanitize_error_reason("{[]}") == "{[]}"
+assert sanitize_error_reason("{{}: 1}") == "{{}: 1}"
+assert sanitize_error_reason("plain error line\nsecond line") == "plain error line"
+PY
+then
+	ok "fact-check fixes #7/#9/#10: Simpson's paradox guard, ADD_CHECK failure isolation, zero radar facets jargon, and dict error humanization"
+else
+	no "fact-check fixes #7/#9/#10"
+fi
+
+# 10. Verifier round-2 final polish: Primary Friction Types header, overall median label, and review_escape_guard dedup.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief
+from debrief_coaching import build_coaching_playbook
+from debrief_render import render_html
+
+agg = {
+    "meta": {
+        "total_sessions": 20,
+        "top_level_sessions": 20,
+        "facets_analyzed": 10,
+        "total_messages": 100,
+        "total_input_tokens": 1000,
+        "total_output_tokens": 500,
+        "total_cache_read_tokens": 0,
+        "total_cache_creation_tokens": 0,
+        "days": 30,
+        "date_range": "2026-11-01 to 2026-12-01",
+    },
+    "charts": {
+        "primary_friction_types": {"buggy_code": 25, "wrong_approach": 15},
+        "response_time_buckets": {"<1m": 30, "1-5m": 20, "5-15m": 10, ">15m": 40},
+        "median_response_gap_s": 186.4,
+    },
+    "review_escapes": {
+        "prs_reviewed": 10,
+        "by_category": [
+            {"category": "general", "p0": 0, "p1": 0, "p2": 5, "prs": [11, 12], "hint": "Add a pre-push check."}
+        ],
+    },
+    "skill_recommendations": [
+        {"action": "modify", "target": "pre-push guard (general)", "reason": "5 post-push review catches.", "suggestion": "Add check."},
+        {"action": "modify", "target": "real-skill", "reason": "Real skill error rate.", "suggestion": "Fix real-skill."},
+    ],
+    "repos": [],
+    "by_harness": {"claude": {"sessions": 20, "errors": 5}},
+}
+
+pb = build_coaching_playbook(agg, {})
+fy_text = " ".join(c.get("evidence", "") for c in pb["for_you"])
+assert "overall median: 186s" in fy_text and "active median" not in fy_text, fy_text
+
+fa_titles = [c.get("title", "") for c in pb["for_agents"]]
+assert any("Highest-leverage skill fix: real-skill" == t for t in fa_titles), fa_titles
+assert not any("pre-push guard (general)" in t for t in fa_titles), fa_titles
+
+# Even if coaching_playbook already carries a stale pre-push guard card, build_agent_brief deduplicates it
+# AND deduplicates skill_modify "pre-push guard (general)" against review_escape_guard "pre-push check (general)".
+agg["coaching_playbook"] = {
+    "for_you": pb["for_you"],
+    "for_agents": [
+        {"title": "Highest-leverage skill fix: pre-push guard (general)", "evidence": "dup", "action": "dup"},
+        *pb["for_agents"],
+    ],
+}
+brief = build_agent_brief(agg)
+general_actions = [a for a in brief["priority_actions"] if "(general)" in str(a.get("target", ""))]
+assert len(general_actions) == 1 and general_actions[0]["kind"] == "review_escape_guard", general_actions
+
+html = render_html(agg, {})
+idx = html.find("Primary Friction Types")
+assert idx != -1, "Primary Friction Types card missing"
+snippet = html[idx:idx + 400]
+assert "Occurrences" in snippet and ">Sessions<" not in snippet, snippet
+PY
+then
+	ok "verifier round-2 fixes: Primary Friction Types Occurrences header, overall median label, and review_escape_guard dedup"
+else
+	no "verifier round-2 fixes"
+fi
+
+# 11. Verifier round-3 fixes: main-only interjection attribution (conservation + repo top reason),
+#     tier_source-gated fast-tier labels, What You Wanted Occurrences, Skill-Attributed Tokens, and no empty narrative headings.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
+from debrief_insights import interjection_reason_stats, repo_stats
+from debrief_render import render_html
+from debrief_render_routing import render_model_routing_card
+from debrief_render_skills import _render_flywheel_summary
+
+# 11a. Child subagents MUST NOT inflate interjection_reason_stats or repo_stats interjection/redirect counts.
+main_s = {
+    "id": "m1", "project": "repo-a", "prompts": 4, "tool_calls": 10, "errors": {"cmd": 2},
+    "skill_loads": [], "interjection_reasons": {"clarification": 5, "redirect_goal": 1},
+}
+child_s = {
+    "id": "c1", "project": "repo-a", "prompts": 20, "tool_calls": 50, "errors": {"cmd": 8},
+    "skill_loads": [], "interjection_reasons": {"new_scope": 99, "redirect_goal": 40, "debugging": 30},
+}
+g_r, ps_r, un_r = interjection_reason_stats([main_s], [main_s, child_s])
+assert g_r.get("redirect_goal") == 1, g_r
+assert un_r.get("redirect_goal") == 1.0, un_r
+assert "new_scope" not in un_r and "debugging" not in un_r, un_r
+# Strict conservation: per_skill + unattributed == global_reasons.
+for rk, gval in g_r.items():
+    tot = sum(smap.get(rk, 0.0) for smap in ps_r.values()) + un_r.get(rk, 0.0)
+    assert abs(tot - gval) < 1e-6, (rk, tot, gval)
+
+rstats = repo_stats({"h__m1": main_s, "h__c1": child_s}, {"h__c1"})
+assert len(rstats) == 1, rstats
+ra = rstats[0]
+assert ra["top_interjection_reason"] == "clarification", ra
+assert ra["unattributed_redirects"] == 1 and ra["unattributed_debugging"] == 0, ra
+assert ra["unattributed_errors"] == 10 and ra["unattributed_sessions"] == 2, ra
+
+# 11b. Heuristic unchecked side effects omit "fast-tier"/"Fast-Tier" in routing card and agent brief markdown; override keeps it.
+mr_heur = {
+    "sessions_analyzed": 10,
+    "escalations": {"escalation_rate_pct": 0.0, "sessions_with_escalation": 0, "up_count": 0, "down_count": 0},
+    "overrouted_frontier_pct": 0.0,
+    "unchecked_side_effects_count": 1,
+    "unchecked_side_effects": [{"session_id": "s1", "harness": "opencode", "model": "qwen3.8-flash-next", "tier_source": "heuristic", "side_effects": [{"kind": "git_push", "command": "git push"}]}],
+    "recommendations": [],
+}
+card_h = render_model_routing_card({"model_routing": mr_heur})
+assert "Unchecked Side Effects" in card_h and "Fast-Tier" not in card_h and "fast-tier" not in card_h, card_h
+md_h = format_agent_brief_markdown({"meta": {"total_sessions": 10}, "model_routing": mr_heur})
+assert "unchecked side effects: 1" in md_h and "fast-tier" not in md_h, md_h
+
+mr_ov = {**mr_heur, "unchecked_side_effects": [{**mr_heur["unchecked_side_effects"][0], "tier_source": "override"}]}
+card_o = render_model_routing_card({"model_routing": mr_ov})
+assert "Unchecked Fast-Tier Side Effects" in card_o and "1 fast-tier session(s)" in card_o, card_o
+md_o = format_agent_brief_markdown({"meta": {"total_sessions": 10}, "model_routing": mr_ov})
+assert "unchecked fast-tier side effects: 1" in md_o, md_o
+
+# 11c. Skill Quality Flywheel labels skill-attributed tokens honestly.
+fw_html = _render_flywheel_summary({"skill_costs": {"per_skill": [{"skill": "a", "attributed_tokens_total": 1000}]}})
+assert "Skill-Attributed Tokens" in fw_html and "Tokens Tracked" not in fw_html, fw_html
+
+# 11d. What You Wanted header = Occurrences, and empty synthesis omits empty headings & re-targets links to live sections.
+html_no_syn = render_html({
+    "meta": {"total_sessions": 10, "top_level_sessions": 10, "facets_analyzed": 5, "days_active": 5},
+    "charts": {"what_you_wanted": {"code_review": 12}},
+    "by_harness": {"claude": {"sessions": 10, "errors": 1}},
+}, {})
+wyw_i = html_no_syn.find("What You Wanted")
+assert wyw_i != -1 and "Occurrences" in html_no_syn[wyw_i:wyw_i + 400] and ">Sessions<" not in html_no_syn[wyw_i:wyw_i + 400], html_no_syn[wyw_i:wyw_i + 400]
+assert 'id="section-coach-rules"' not in html_no_syn, "empty coach-rules heading leaked"
+assert 'id="section-patterns"' not in html_no_syn, "empty patterns heading leaked"
+assert 'id="section-horizon"' not in html_no_syn, "empty horizon heading leaked"
+assert 'href="#section-coach-rules"' not in html_no_syn and 'href="#section-horizon"' not in html_no_syn, "dangling empty-section anchor"
+PY
+then
+	ok "verifier round-3 fixes: main-only interjections, tier_source-gated fast-tier labels, honest token/goal labels, and no empty narrative headings"
+else
+	no "verifier round-3 fixes"
+fi
+
+echo ""
+echo "debrief-report-accuracy: ${PASS} passed, ${FAIL} failed"
+[ "${FAIL}" -eq 0 ]

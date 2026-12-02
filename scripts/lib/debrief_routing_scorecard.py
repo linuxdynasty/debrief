@@ -20,6 +20,7 @@ from debrief_routing import (  # noqa: E402
 from debrief_routing_audit import summarize_shadow_audit  # noqa: E402
 from debrief_routing_recs import (  # noqa: E402, F401
     MIN_ROUTING_FACETS,
+    _EXCLUDED_PROOF_CATEGORIES,
     _build_routing_recommendations,
     _merge_top_failures,
     _same_harness_model_hint,
@@ -479,6 +480,20 @@ def compute_routing_scorecard(
                         if se_has_tier
                         else [se for se in side_effects if isinstance(se, dict)]
                     )
+                    sess_fe = [
+                        {
+                            "tool": str(fe.get("tool") or "").strip(),
+                            "category": str(fe.get("category") or "Other").strip() or "Other",
+                            "command": str(fe.get("command") or fe.get("tool") or "").strip(),
+                            "reason": str(fe.get("reason") or "").strip(),
+                            "count": max(0, safe_int(fe.get("count"), 0)),
+                            "recovered": min(max(0, safe_int(fe.get("count"), 0)), max(0, safe_int(fe.get("recovered"), 0))),
+                        }
+                        for fe in (m.get("failure_evidence") or [])
+                        if isinstance(fe, dict)
+                        and (str(fe.get("category") or "Other").strip() or "Other") not in _EXCLUDED_PROOF_CATEGORIES
+                        and safe_int(fe.get("count"), 0) > 0
+                    ]
                     unchecked.append({
                         "session_id": sid,
                         "harness": harness,
@@ -490,6 +505,7 @@ def compute_routing_scorecard(
                         "check_failures": c_fails,
                         "review_escapes": sess_esc_prs,
                         "side_effects": flagged_se,
+                        "failure_evidence": sess_fe,
                     })
 
         facet = facets.get(k) if isinstance(facets.get(k), dict) else None

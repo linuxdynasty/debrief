@@ -205,9 +205,9 @@ bash "${DEBRIEF}" aggregate --session parent-mixed --harness claude \
 HTML_ALL="${WORK}/all.html"
 HTML_ONE="${WORK}/one.html"
 HTML_MIX="${WORK}/mix.html"
-bash "${DEBRIEF}" render --aggregate "${AGG_ALL}" --synthesis "${SYN_TOP}" --out "${HTML_ALL}" >/dev/null
-bash "${DEBRIEF}" render --aggregate "${AGG_ONE}" --synthesis "${SYN_TOP}" --out "${HTML_ONE}" >/dev/null
-bash "${DEBRIEF}" render --aggregate "${AGG_MIX}" --synthesis "${SYN_TOP}" --out "${HTML_MIX}" >/dev/null
+bash "${DEBRIEF}" render --aggregate "${AGG_ALL}" --synthesis "${SYN_TOP}" --out "${HTML_ALL}" --no-snapshot >/dev/null
+bash "${DEBRIEF}" render --aggregate "${AGG_ONE}" --synthesis "${SYN_TOP}" --out "${HTML_ONE}" --no-snapshot >/dev/null
+bash "${DEBRIEF}" render --aggregate "${AGG_MIX}" --synthesis "${SYN_TOP}" --out "${HTML_MIX}" --no-snapshot >/dev/null
 
 python3 -B - "${PREP_TOP}" "${SESS_TOP}" "${AGG_ALL}" "${AGG_ONE}" "${HTML_ALL}" "${HTML_ONE}" "${HTML_MIX}" <<'PY'
 import json, sys

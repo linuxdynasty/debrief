@@ -29,7 +29,7 @@ RESOLVED_OK_MIN = 5
 MAX_HOOK_ROWS = 15
 ONGOING_WINDOW_S = 2 * 86400
 UNNAMED_HOOK = "(unnamed hook)"
-VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "resolved_historical", "guarding")
+VERDICT_ORDER = ("broken", "friction", "slow", "flaky", "resolved_historical", "guarding", "healthy")
 
 _SCRIPT_RE = re.compile(r"([A-Za-z0-9_.-]+\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|rb|pl))\b")
 _HOOK_DIR_SCRIPT_RE = re.compile(
@@ -433,7 +433,9 @@ def _verdict(row):
         return "resolved_historical"
     if row["failed"] or row["timed_out"]:
         return "flaky"
-    return "guarding"
+    if row["blocked"] > 0:
+        return "guarding"
+    return "healthy"
 
 
 def aggregate_hook_health(metas):
@@ -445,7 +447,7 @@ def aggregate_hook_health(metas):
 
     Returns:
         ``{"totals": {...}, "hooks": [row, ...], "hooks_total": int}`` with rows
-        ordered worst first (broken, friction, slow, flaky, resolved_historical, guarding).
+        ordered worst first (broken, friction, slow, flaky, resolved_historical, guarding, healthy).
     """
     from debrief_hook_report import build_hook_coaching_cards, build_hook_summary, hook_explanations  # late import: report imports us
 
@@ -543,7 +545,7 @@ def aggregate_hook_health(metas):
         row["verdict"] = _verdict(row)
         row["top_reason"] = reasons[hook].most_common(1)[0][0] if reasons[hook] else None
         problem = t["failed"] + t["timed_out"] + t["retry_loops"]
-        days = problem or t["blocked"]
+        days = problem or t["blocked"] or t["ok"]
         row["first_seen"] = _day(min(days)) if days else None
         row["last_seen"] = _day(max(days)) if days else None
         row["last_failed"] = _day(max(t["failed"])) if t["failed"] else None
@@ -565,7 +567,14 @@ def aggregate_hook_health(metas):
     out.sort(key=lambda r: (VERDICT_ORDER.index(r["verdict"]), -(r["failed"] + r["timed_out"] + r["retry_loops"]), -r["blocked"], r["hook"]))
     compaction = {
         "compactions": compactions,
-        "failing_hooks": sorted(r["hook"] for r in out if r["failed"] and r["hook"] in compaction_hooks),
+        "failing_hooks": sorted(
+            r["hook"]
+            for r in out
+            if r["failed"]
+            and r["hook"] in compaction_hooks
+            and not (r.get("resolved_historical") or r.get("verdict") == "resolved_historical")
+            and r.get("failing") is not False
+        ),
     }
     return {
         "totals": {

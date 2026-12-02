@@ -13,7 +13,8 @@ trap 'rm -rf "${work}"' EXIT
 export XDG_DATA_HOME="${work}/xdg"
 export HOME="${work}/home"
 export TMPDIR="${work}/tmp"
-mkdir -p "${XDG_DATA_HOME}" "${HOME}" "${TMPDIR}"
+export DEBRIEF_DATA_DIR="${work}/data"
+mkdir -p "${XDG_DATA_HOME}" "${HOME}" "${TMPDIR}" "${DEBRIEF_DATA_DIR}"
 
 passed=0
 failed=0
@@ -151,9 +152,9 @@ fi
 cat >"${work}/syn.json" <<'EOF'
 {"at_a_glance":{"working":"Good","hindering":"None","quick_wins":"None","ambitious":"None"},"project_areas":[],"narrative_paragraphs":[],"key_insight":"Ok","wins_intro":"","big_wins":[],"friction_intro":"","friction_categories":[],"agents_md_additions":[],"features_to_try":[],"usage_patterns":[],"horizon_intro":"","horizon_workflows":[]}
 EOF
-bash "${DEBRIEF}" render --aggregate "${work}/agg-v1.json" --synthesis "${work}/syn.json" --out "${work}/r-v1.html" >/dev/null &&
-	bash "${DEBRIEF}" render --aggregate "${work}/agg-v2.json" --synthesis "${work}/syn.json" --out "${work}/r-v2.html" >/dev/null &&
-	bash "${DEBRIEF}" render --aggregate "${work}/agg-plain.json" --synthesis "${work}/syn.json" --out "${work}/r-plain.html" >/dev/null && rc=0 || rc=1
+bash "${DEBRIEF}" render --aggregate "${work}/agg-v1.json" --synthesis "${work}/syn.json" --out "${work}/r-v1.html" --no-snapshot >/dev/null &&
+	bash "${DEBRIEF}" render --aggregate "${work}/agg-v2.json" --synthesis "${work}/syn.json" --out "${work}/r-v2.html" --no-snapshot >/dev/null &&
+	bash "${DEBRIEF}" render --aggregate "${work}/agg-plain.json" --synthesis "${work}/syn.json" --out "${work}/r-plain.html" --no-snapshot >/dev/null && rc=0 || rc=1
 [ "${rc}" -eq 0 ] && python3 - "${work}/r-v1.html" "${work}/r-v2.html" "${work}/r-plain.html" <<'PYEOF' && ok "HTML renderer shows open/fixed papercuts and flywheel summary" || no "HTML renderer shows open/fixed papercuts and flywheel summary"
 import re, sys
 h1 = open(sys.argv[1], encoding="utf-8").read()

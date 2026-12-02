@@ -515,14 +515,29 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
         pre_m = [m for m in metas_list if _session_epoch(m) < hed]
         post_m = [m for m in metas_list if _session_epoch(m) >= hed]
         if pre_m and (hed >= min_ep and hed <= max_ep + 86400):
-            pre_vals = [float(session_hook_problems(m)) for m in pre_m]
-            post_vals = [float(session_hook_problems(m)) for m in post_m]
+            pre_harnesses = {str(m.get("harness") or "").strip() for m in pre_m if str(m.get("harness") or "").strip()}
+            post_harnesses = {str(m.get("harness") or "").strip() for m in post_m if str(m.get("harness") or "").strip()}
+            if pre_harnesses and post_harnesses:
+                shared_harnesses = pre_harnesses & post_harnesses
+                pre_matched = [m for m in pre_m if str(m.get("harness") or "").strip() in shared_harnesses]
+                post_matched = [m for m in post_m if str(m.get("harness") or "").strip() in shared_harnesses]
+                matched_harnesses = sorted(shared_harnesses)
+            else:
+                pre_matched = list(pre_m)
+                post_matched = list(post_m)
+                matched_harnesses = sorted(post_harnesses) if post_harnesses else None
+            pre_vals = [float(session_hook_problems(m)) for m in pre_matched]
+            post_vals = [float(session_hook_problems(m)) for m in post_matched]
             pre_hb = round(sum(pre_vals) / len(pre_vals), 3) if pre_vals else None
             post_hb = round(sum(post_vals) / len(post_vals), 3) if post_vals else None
             if len(post_m) < MIN_CHANGEPOINT_LOADS:
                 h_verdict = "awaiting_data"
-            elif len(pre_m) < MIN_CHANGEPOINT_LOADS:
+            elif len(pre_matched) < MIN_CHANGEPOINT_LOADS:
                 h_verdict = "insufficient_baseline"
+            elif len(post_matched) < MIN_CHANGEPOINT_LOADS:
+                h_verdict = "awaiting_data"
+            elif pre_hb == 0.0 and post_hb == 0.0:
+                h_verdict = "unchanged"
             else:
                 hsig = _welch_significant(pre_vals, post_vals, 0.1)
                 h_verdict = "improved" if hsig > 0 else ("regressed" if hsig < 0 else "unchanged")
@@ -530,8 +545,9 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
                 "edited_epoch": hed,
                 "edited_at": hcp.get("edited_at"),
                 "edited_sha": hcp.get("edited_sha"),
-                "pre": {"sessions": len(pre_m), "hook_problems_per_session": pre_hb},
-                "post": {"sessions": len(post_m), "hook_problems_per_session": post_hb},
+                "harnesses": matched_harnesses,
+                "pre": {"sessions": len(pre_matched), "hook_problems_per_session": pre_hb},
+                "post": {"sessions": len(post_matched), "hook_problems_per_session": post_hb},
                 "verdict": h_verdict,
             }
 

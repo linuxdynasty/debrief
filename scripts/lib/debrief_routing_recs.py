@@ -4,6 +4,7 @@ import math
 from collections import Counter, defaultdict
 
 from debrief_common import safe_int
+from debrief_evidence import _humanize_dict_error
 from debrief_routing import _SIMPLE_SHAPES
 
 MIN_ROUTING_FACETS = 5
@@ -70,6 +71,34 @@ def _merge_top_failures(failure_evidence, harness, shapes, model, limit=3):
     return rows[:limit]
 
 
+def _top_failures_from_items(items, limit=3):
+    """Aggregate non-File-Not-Found failure signatures strictly from flagged items' own failure_evidence."""
+    acc = {}
+    for it in items:
+        for row in (it.get("failure_evidence") or ()):
+            if not isinstance(row, dict):
+                continue
+            cat = str(row.get("category") or "Other").strip() or "Other"
+            if cat in _EXCLUDED_PROOF_CATEGORIES:
+                continue
+            cnt = max(0, safe_int(row.get("count"), 0))
+            if cnt <= 0:
+                continue
+            rec = min(cnt, max(0, safe_int(row.get("recovered"), 0)))
+            tool = str(row.get("tool") or "").strip()
+            cmd = str(row.get("command") or tool).strip()
+            rsn = _humanize_dict_error(str(row.get("reason") or "").strip())
+            sig = (tool, cat, cmd, rsn)
+            cur = acc.get(sig)
+            if cur is None:
+                acc[sig] = {"tool": tool, "category": cat, "command": cmd, "reason": rsn, "count": cnt, "recovered": rec}
+            else:
+                cur["count"] += cnt
+                cur["recovered"] = min(cur["count"], cur["recovered"] + rec)
+    rows = sorted(acc.values(), key=lambda r: (-r["count"], r["category"], r["command"], r["reason"], r["tool"]))
+    return rows[:limit]
+
+
 def _same_harness_model_hint(models_by_harness_tier, harness, tier):
     ctr = models_by_harness_tier.get((harness, tier))
     if not ctr:
@@ -123,13 +152,7 @@ def _build_routing_recommendations(
         grp_c_runs = sum(safe_int(it.get("check_runs"), 0) for it in items)
         grp_c_fails = sum(safe_int(it.get("check_failures"), 0) for it in items)
         grp_esc = sum(safe_int(it.get("review_escapes"), 0) for it in items)
-        top_fails = _merge_top_failures(
-            failure_evidence,
-            harness,
-            [it.get("task_shape") or "irreversible_side_effect" for it in items] + ["irreversible_side_effect"],
-            model,
-            limit=3,
-        )
+        top_fails = _top_failures_from_items(items, limit=3)
         alt = (
             _same_harness_model_hint(models_by_harness_tier, harness, "frontier")
             or _same_harness_model_hint(models_by_harness_tier, harness, "standard")

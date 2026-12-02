@@ -95,6 +95,23 @@ metas_unverified = {
         "has_side_effects": True,
         "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
         "checked_by_stronger_tier": False,
+        "failure_evidence": [
+            {"tool": "run_command", "category": "File Not Found", "command": "cat missing.txt", "reason": "No such file", "count": 5, "recovered": 5},
+            {"tool": "run_command", "category": "Command Failed", "command": "pytest -q", "reason": "AssertionError: 1 != 2", "count": 2, "recovered": 1},
+        ],
+    },
+    "agy__checked-other": {
+        "id": "checked-other", "harness": "agy",
+        "primary_model": "gemini-3-flash", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "tokens_in": 2000, "tokens_out": 400,
+        "tool_calls": 6, "tools": {"run_command": 6}, "errors": {"run_command": 3},
+        "check_runs": {"test": 2}, "check_failures": {}, "check_failures_total": 0,
+        "has_side_effects": True,
+        "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast"}],
+        "checked_by_stronger_tier": True,
+        "failure_evidence": [
+            {"tool": "run_command", "category": "Command Failed", "command": "other-checked-cmd", "reason": "must not leak into ADD_CHECK", "count": 9, "recovered": 0},
+        ],
     },
     "agy__pro-obs": {
         "id": "pro-obs", "harness": "agy",
@@ -107,6 +124,7 @@ fe_unv = {
     "by_shape_model": {
         "agy|multi_file_impl|gemini-3-flash": [
             {"tool": "run_command", "category": "File Not Found", "command": "cat missing.txt", "reason": "No such file", "count": 5, "recovered": 5},
+            {"tool": "run_command", "category": "Command Failed", "command": "other-checked-cmd", "reason": "must not leak into ADD_CHECK", "count": 9, "recovered": 0},
             {"tool": "run_command", "category": "Command Failed", "command": "pytest -q", "reason": "AssertionError: 1 != 2", "count": 2, "recovered": 1},
         ]
     }

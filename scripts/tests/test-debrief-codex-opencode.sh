@@ -10,7 +10,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 export XDG_DATA_HOME="${work}/xdg"
 export HOME="${work}/home"
-mkdir -p "${XDG_DATA_HOME}" "${HOME}"
+export DEBRIEF_DATA_DIR="${work}/data"
+mkdir -p "${XDG_DATA_HOME}" "${HOME}" "${DEBRIEF_DATA_DIR}"
 cat >"${work}/aliases.tsv" <<'EOF'
 eshu-code-review	code-review
 eshu-performance-rigor	performance-rigor
@@ -231,7 +232,7 @@ fi
 printf '{"at_a_glance":{"working":"5-harness debrief works"}}\n' >"${work}/syn.json"
 if bash "${DEBRIEF}" aggregate --since 2026-11-01 --harness codex,opencode,muse \
 	--cache-dir "${cache}" --log "${work}/no-log.jsonl" --out "${agg_json}" >/dev/null &&
-	bash "${DEBRIEF}" render --aggregate "${agg_json}" --synthesis "${work}/syn.json" --out "${html_out}" >/dev/null &&
+	bash "${DEBRIEF}" render --aggregate "${agg_json}" --synthesis "${work}/syn.json" --out "${html_out}" --no-snapshot >/dev/null &&
 	python3 - "${agg_json}" "${html_out}" <<'PYEOF'; then
 import json, sys
 agg = json.load(open(sys.argv[1]))

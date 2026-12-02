@@ -112,12 +112,22 @@ def render_model_routing_card(agg):
     over_pct = safe_float(mr.get("overrouted_frontier_pct"), 0.0)
     unck_list = mr.get("unchecked_side_effects") or []
     unck_cnt = safe_int(mr.get("unchecked_side_effects_count"), len(unck_list))
+    recs = mr.get("recommendations") or []
+    has_fast_override = any(
+        isinstance(e, dict) and str(e.get("tier_source") or "").strip().lower() == "override"
+        for e in unck_list
+    ) or any(
+        isinstance(r, dict)
+        and str(r.get("action") or "").upper() == "ADD_CHECK"
+        and str(r.get("tier_source") or "").strip().lower() == "override"
+        for r in recs
+    )
 
     tiles = [
         (f"{sessions_n:,}", "Sessions Routed"),
         (f"{esc_rate:.1f}%", f"Mid-Session Escalations ({esc_sess} sess; {esc_up} up / {esc_down} down)"),
         (f"{over_pct:.1f}%", "Simple Tasks on Frontier Tier"),
-        (f"{unck_cnt:,}", "Unchecked Fast-Tier Side Effects"),
+        (f"{unck_cnt:,}", "Unchecked Fast-Tier Side Effects" if has_fast_override else "Unchecked Side Effects"),
     ]
     tiles_html = "".join(
         f'<div class="stat"><div class="stat-value">{_e(v)}</div>'
@@ -139,14 +149,14 @@ def render_model_routing_card(agg):
                 f'(session <code>{_e(str(entry.get("session_id") or "")[:16])}</code>): {_e(cmds or "irreversible action")}</li>'
             )
         extra = f"<li>+{unck_cnt - len(sample_items)} more session(s)</li>" if unck_cnt > len(sample_items) else ""
+        tier_lbl = "fast-tier " if has_fast_override else ""
         alert_html = (
             '<div class="notice notice-bad" style="margin-bottom:12px">'
-            f'<strong>Safety check:</strong> {unck_cnt} fast-tier session(s) ran irreversible side effects without passing verification checks or a stronger-tier gate.'
+            f'<strong>Safety check:</strong> {unck_cnt} {tier_lbl}session(s) ran irreversible side effects without passing verification checks or a stronger-tier gate.'
             + (f'<ul>{"".join(sample_items)}{extra}</ul>' if sample_items else "")
             + "</div>"
         )
 
-    recs = mr.get("recommendations") or []
     recs_html = ""
     if recs:
         rec_rows = []

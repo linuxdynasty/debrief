@@ -4,6 +4,7 @@
 Pure Python 3 stdlib (zero external deps): secret/path redaction, per-session
 failure/recovery tracking, cross-session rollup, and SKILL.md inventory.
 """
+import ast
 import os
 import re
 from collections import Counter, defaultdict
@@ -59,6 +60,7 @@ _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _LONG_HEX_RE = re.compile(r"\b[0-9a-f]{16,}\b", re.I)
 _TIMESTAMP_LINE_RE = re.compile(r"^\s*(?:created|completed)\s+at\s*:", re.I)
 _CD_ONLY_RE = re.compile(r"^\s*cd(?:\s+.*)?$", re.I)
+_DICT_MSG_RE = re.compile(r"""['"](?:message|reason|error|detail)['"]\s*:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")""", re.I)
 
 _FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 _FM_BLOCK_RE = re.compile(r"^([>|])[+-]?[0-9]*(?:\s+#.*)?$")
@@ -119,42 +121,50 @@ def sanitize_command(cmd, max_len=120):
     return truncate_text(_redact_secrets_and_paths(_strip_leading_sensitive_env(s)), max_len)
 
 
+def _humanize_dict_error(text):
+    """Extract readable message/reason from a raw Python dict or JSON error repr."""
+    s = text.strip()
+    if not s.startswith("{"):
+        return text
+    if s.endswith("}"):
+        try:
+            obj = ast.literal_eval(s)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            obj = None
+        if isinstance(obj, dict):
+            for k in ("message", "reason", "error", "detail"):
+                v = obj.get(k)
+                if isinstance(v, dict):
+                    v = next((v.get(nk) for nk in ("message", "reason", "detail") if isinstance(v.get(nk), str) and v.get(nk).strip()), None)
+                if isinstance(v, str) and v.strip():
+                    return v.strip().splitlines()[0].strip()
+    for m in _DICT_MSG_RE.finditer(s):
+        val = (m.group(1) if m.group(1) is not None else m.group(2) or "").strip()
+        if val:
+            return val.replace("\\'", "'").replace('\\"', '"').replace("\\n", " ").strip()
+    return text
+
+
 def sanitize_error_reason(text, max_len=120):
-    """Extract first meaningful error line, redact secrets/paths, normalize hashes, truncate."""
+    """Extract first meaningful error line, humanize dict reprs, redact secrets/paths, truncate."""
     raw = str(text or "")
     if not raw.strip():
         return ""
-    chosen = fallback = ""
-    for line in raw.replace("\r\n", "\n").split("\n"):
-        s = line.strip()
-        if not s:
-            continue
-        if not fallback:
-            fallback = s
-        if not _TIMESTAMP_LINE_RE.match(s):
-            chosen = s
-            break
-    line = chosen or fallback
-    if not line:
-        return ""
-    line = _redact_secrets_and_paths(line)
-    line = _LONG_HEX_RE.sub("<hex>", _UUID_RE.sub("<uuid>", line))
-    return truncate_text(line, max_len)
+    raw = _humanize_dict_error(raw) if raw.lstrip().startswith("{") else raw
+    lines = [s for s in (ln.strip() for ln in raw.replace("\r\n", "\n").split("\n")) if s]
+    line = next((s for s in lines if not _TIMESTAMP_LINE_RE.match(s)), lines[0] if lines else "")
+    line = _redact_secrets_and_paths(_humanize_dict_error(line)) if line else ""
+    return truncate_text(_LONG_HEX_RE.sub("<hex>", _UUID_RE.sub("<uuid>", line)), max_len) if line else ""
 
 
 def normalize_command_pattern(tool_name, cmd):
     """Return a concise redacted command signature for shell tools, or tool name otherwise."""
     tool_norm = str(tool_name or "unknown").strip().lower() or "unknown"
-    if tool_norm not in SHELL_TOOLS:
-        return tool_norm
-    raw = str(cmd or "").strip()
+    raw = str(cmd or "").strip() if tool_norm in SHELL_TOOLS else ""
     if not raw:
         return tool_norm
-    segments = [seg.strip() for seg in _split_shell_segments(_SUDO_PIPE_PW_RE.sub(r"\1<redacted>\2", raw)) if seg.strip()]
-    if not segments:
-        return tool_norm
-    chosen = next((seg for seg in segments if not _CD_ONLY_RE.match(seg)), segments[0])
-    return sanitize_command(chosen, max_len=80) or tool_norm
+    segs = [seg.strip() for seg in _split_shell_segments(_SUDO_PIPE_PW_RE.sub(r"\1<redacted>\2", raw)) if seg.strip()]
+    return sanitize_command(next((seg for seg in segs if not _CD_ONLY_RE.match(seg)), segs[0]), max_len=80) or tool_norm if segs else tool_norm
 
 
 class FailureEvidenceTracker:
@@ -195,22 +205,17 @@ class FailureEvidenceTracker:
     def to_meta(self, max_items=8):
         rows = [
             {
-                "tool": tool_norm, "category": cat, "command": cmd_pattern, "reason": reason_sig,
-                "count": entry["count"],
-                "recovered": min(entry["count"], entry["recovered_count"]),
-                "models": dict(sorted(entry["models"].items())),
+                "tool": t, "category": cat, "command": cmd, "reason": rsn, "count": e["count"],
+                "recovered": min(e["count"], e["recovered_count"]), "models": dict(sorted(e["models"].items())),
             }
-            for (tool_norm, cat, cmd_pattern, reason_sig), entry in self._entries.items()
+            for (t, cat, cmd, rsn), e in self._entries.items()
         ]
         rows.sort(key=lambda r: (-r["count"], r["category"], r["command"], r["reason"], r["tool"]))
         return rows[:max_items]
 
 
 def _add_rollup(store, sig, count, recovered, sid, harness, models):
-    acc = store.get(sig)
-    if acc is None:
-        acc = {"count": 0, "recovered": 0, "sessions": set(), "harnesses": Counter(), "models": Counter()}
-        store[sig] = acc
+    acc = store.setdefault(sig, {"count": 0, "recovered": 0, "sessions": set(), "harnesses": Counter(), "models": Counter()})
     acc["count"] += count
     acc["recovered"] += min(count, recovered)
     if sid:
@@ -226,12 +231,9 @@ def _finalize_rollup_list(store, limit):
     rows = [
         {
             "tool": tool, "category": cat, "command": cmd, "reason": reason,
-            "count": acc["count"],
-            "recovered": min(acc["count"], acc["recovered"]),
-            "sessions": len(acc["sessions"]),
-            "sample_sessions": [s[:12] for s in sorted(acc["sessions"])[:3]],
-            "harnesses": dict(sorted(acc["harnesses"].items())),
-            "models": dict(sorted(acc["models"].items())),
+            "count": acc["count"], "recovered": min(acc["count"], acc["recovered"]),
+            "sessions": len(acc["sessions"]), "sample_sessions": [s[:12] for s in sorted(acc["sessions"])[:3]],
+            "harnesses": dict(sorted(acc["harnesses"].items())), "models": dict(sorted(acc["models"].items())),
         }
         for (tool, cat, cmd, reason), acc in store.items()
     ]
@@ -279,7 +281,7 @@ def rollup_failure_evidence(metas, top_global=12, top_per_group=5):
             rec = min(cnt, max(0, safe_int(ev.get("recovered"), 0)))
             tool = str(ev.get("tool") or "unknown").strip().lower() or "unknown"
             cmd = str(ev.get("command") or tool).strip() or tool
-            sig = (tool, cat, cmd, str(ev.get("reason") or "").strip())
+            sig = (tool, cat, cmd, _humanize_dict_error(str(ev.get("reason") or "").strip()))
 
             clean_models = Counter()
             for m, v in (ev.get("models") if isinstance(ev.get("models"), dict) else {}).items():
@@ -464,22 +466,23 @@ def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_
         guards = skill_guards.get(sk) or {}
         guard_hooks = sorted(h for h in guards if h)
         inv[sk] = {
-            "bytes": sz, "has_frontmatter": fm["has_frontmatter"],
-            "description": fm["description"], "description_words": fm["description_words"],
-            "has_trigger_cues": fm["has_trigger_cues"], "frontmatter_quality": fm["frontmatter_quality"],
-            "has_guard_hook": bool(guard_hooks), "guard_hooks": guard_hooks,
-            "hook_demand_blocks": sum(guards.values()),
+            "bytes": sz, "has_frontmatter": fm["has_frontmatter"], "description": fm["description"],
+            "description_words": fm["description_words"], "has_trigger_cues": fm["has_trigger_cues"],
+            "frontmatter_quality": fm["frontmatter_quality"], "has_guard_hook": bool(guard_hooks),
+            "guard_hooks": guard_hooks, "hook_demand_blocks": sum(guards.values()),
         }
+
+    def _listdir(path):
+        try:
+            return sorted(os.listdir(path))
+        except OSError:
+            return ()
 
     for sroot in roots:
         if not os.path.isdir(sroot):
             continue
-        try:
-            entries = sorted(os.listdir(sroot))
-        except OSError:
-            continue
         nested_dirs = []
-        for entry in entries:
+        for entry in _listdir(sroot):
             edir = os.path.join(sroot, entry)
             if not os.path.isdir(edir):
                 continue
@@ -489,11 +492,7 @@ def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_
             else:
                 nested_dirs.append(edir)
         for edir in nested_dirs:
-            try:
-                sub_entries = sorted(os.listdir(edir))
-            except OSError:
-                continue
-            for sname in sub_entries:
+            for sname in _listdir(edir):
                 md = os.path.join(edir, sname, "SKILL.md")
                 if os.path.isfile(md):
                     _record(canon_skill(sname), md)

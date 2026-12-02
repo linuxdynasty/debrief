@@ -170,7 +170,7 @@ PYEOF
 
 # 5. HTML render includes all 3 new cards cleanly escaped.
 printf '{"at_a_glance":{"working":"ok"}}' >"${work}/syn.json"
-bash "${DEBRIEF}" render --aggregate "${work}/agg.json" --synthesis "${work}/syn.json" --out "${work}/out.html" >/dev/null &&
+bash "${DEBRIEF}" render --aggregate "${work}/agg.json" --synthesis "${work}/syn.json" --out "${work}/out.html" --no-snapshot >/dev/null &&
 	python3 - "${work}/out.html" <<'PYEOF' && ok "render emits Activity by Repository, Why You Interjected, and Recommended Skill Actions cards" || no "render emits Activity by Repository, Why You Interjected, and Recommended Skill Actions cards"
 import sys
 h = open(sys.argv[1], encoding="utf-8").read()

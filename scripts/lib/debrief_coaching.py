@@ -156,7 +156,7 @@ def build_coaching_playbook(agg, health):
         med_txt = f"{med_s:.0f}s" if isinstance(med_s, (int, float)) else "—"
         for_you.append({
             "title": "Keep active threads warm; hand long waits to /goal",
-            "evidence": f"{slow_gaps:,} replies ({round(100.0 * slow_gaps / tot_gaps)}%) came 15+ minutes later (active median: {med_txt}).",
+            "evidence": f"{slow_gaps:,} replies ({round(100.0 * slow_gaps / tot_gaps)}%) came 15+ minutes later (overall median: {med_txt}).",
             "action": "Pauses over ~5-15m expire prompt caches so the next turn re-writes the full context. Batch quick back-and-forth replies together, and use /goal when stepping away.",
         })
 
@@ -195,7 +195,15 @@ def build_coaching_playbook(agg, health):
             "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and file papercuts (scripts/file-papercut.sh) for brittle scripts.",
         })
 
-    top_rec = next((r for r in recs if r.get("action") in ("modify", "create")), None)
+    top_rec = next(
+        (
+            r for r in recs
+            if r.get("action") in ("modify", "create")
+            and not str(r.get("target") or "").startswith("pre-push ")
+            and str(r.get("target") or "") != "PR reviewer / CI timing"
+        ),
+        None,
+    )
     if top_rec:
         for_agents.append({
             "title": f"Highest-leverage skill fix: {top_rec['target']}",

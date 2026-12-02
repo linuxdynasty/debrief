@@ -103,7 +103,7 @@ def _render_flywheel_summary(agg):
         top_tax_val = "—"
 
     tiles = [
-        (_fmt_tokens(total_attr), "Tokens Tracked"),
+        (_fmt_tokens(total_attr), "Skill-Attributed Tokens"),
         (top_tax_val, "Biggest Skill Overhead"),
     ]
     pc = agg.get("papercuts")
@@ -353,7 +353,7 @@ def render_friction_cards(agg, syn):
         pft = charts.get("primary_friction_types") or {}
         tec = charts.get("tool_error_categories") or {}
         src = pft if any(safe_int(v, 0) > 0 for v in pft.values()) else tec
-        unit = "sessions" if src is pft else "occurrences"
+        unit = "occurrences"
         top = sorted(((k, safe_int(v, 0)) for k, v in src.items() if safe_int(v, 0) > 0), key=lambda kv: (-kv[1], kv[0]))[:4]
         items = []
         for key, cnt in top:

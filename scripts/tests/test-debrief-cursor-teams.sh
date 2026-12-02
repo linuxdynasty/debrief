@@ -429,7 +429,7 @@ cat >"${work}/cursor-syn.json" <<'EOF'
 EOF
 
 render_out="$(HOME="${FAKE_HOME}" DEBRIEF_DATA_DIR="${CLI_DATA}" \
-	bash "${DEBRIEF}" render --aggregate "${work}/cursor-agg.json" --synthesis "${work}/cursor-syn.json" --out "${CLI_REPORTS}/cursor.html" --json)"
+	bash "${DEBRIEF}" render --aggregate "${work}/cursor-agg.json" --synthesis "${work}/cursor-syn.json" --out "${CLI_REPORTS}/cursor.html" --no-snapshot --json)"
 
 python3 -B - "${sess_json}" "${work}/cursor-agg.json" "${CLI_REPORTS}/cursor.html" "${render_out}" <<'PY' && ok "Full CLI prepare -> sessions -> aggregate -> render works end-to-end for Cursor" || no "Cursor CLI pipeline"
 import json, os, sys

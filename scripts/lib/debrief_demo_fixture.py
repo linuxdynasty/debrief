@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from debrief_common import safe_int, safe_key  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
+from debrief_hook_report import build_hook_summary  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compare_radar_profiles, compute_radar_profile  # noqa: E402
 from debrief_routing_scorecard import compute_routing_scorecard  # noqa: E402
@@ -806,12 +807,7 @@ def build_demo_aggregate():
             ],
             "hooks_total": 4,
             "compaction": {"compactions": 9, "failing_hooks": []},
-            "summary": [
-                "1 hook failed to run 3+ times (6 failures): doc-staleness.sh. None are still failing; the last failure was on 2026-02-06.",
-                "1 hook caused 2 retry loops (the same guard blocking 3+ times in a row): skill-nudge.sh.",
-                "1 hook timed out 3+ times (4 timeouts): context-guard.mjs.",
-                "1 hook only blocked actions and agents complied (18 blocks): working as intended.",
-            ],
+            "summary": [],
         },
         "not_tracked": [
             "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
@@ -821,13 +817,14 @@ def build_demo_aggregate():
     }
     # Derived documents are computed by the same functions the pipeline uses, so
     # the fixture cannot drift from the aggregator's shapes.
+    agg["hook_health"]["summary"] = build_hook_summary(agg["hook_health"]["hooks"])
     agg["session_health"] = session_health_stats(DEMO_METAS, agg["skill_costs"])
     agg["model_routing"] = _build_demo_model_routing()
     agg["coaching_playbook"] = build_coaching_playbook(agg, agg["session_health"])
     agg["radar_profile"] = compute_radar_profile(agg)
     prev_radar = {
         "axes": {
-            "quality": {"score": 0.70, "raw": "70.0% goal completion (46 reviewed)", "source": "facets"},
+            "quality": {"score": 0.70, "raw": "70.0% weighted outcome score (46 reviewed)", "source": "facets"},
             "trigger": {"score": 0.79, "raw": "79.0% unnudged (78 loads across 18 skills)", "source": "hook_forced"},
             "reliability": {"score": 0.42, "raw": "2.76 errors/session (160 / 58)", "source": "transcripts"},
             "alignment": {"score": 0.76, "raw": "0.31 redirects/session (18 / 58)", "source": "interjections"},

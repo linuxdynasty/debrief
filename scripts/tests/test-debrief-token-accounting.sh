@@ -11,6 +11,8 @@ DEBRIEF="${ROOT}/scripts/debrief.sh"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+export DEBRIEF_DATA_DIR="${work}/data"
+mkdir -p "${DEBRIEF_DATA_DIR}"
 
 PASS=0
 FAIL=0
@@ -493,7 +495,7 @@ PY
 printf '{"headline":"Token accounting check","at_a_glance":{"whats_working":"All tokens visible."}}\n' >"${work}/syn.json"
 bash "${DEBRIEF}" aggregate --all-time --harness codex,claude \
 	--cache-dir "${AGG_CACHE}" --log "${work}/no-log.jsonl" --out "${work}/agg.json" >/dev/null
-bash "${DEBRIEF}" render --aggregate "${work}/agg.json" --synthesis "${work}/syn.json" --out "${work}/report.html" >/dev/null
+bash "${DEBRIEF}" render --aggregate "${work}/agg.json" --synthesis "${work}/syn.json" --out "${work}/report.html" --no-snapshot >/dev/null
 
 if python3 -B - "${work}/agg.json" "${work}/report.html" <<'PY'
 import json, re, sys
