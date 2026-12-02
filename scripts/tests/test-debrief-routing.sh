@@ -30,7 +30,7 @@ else
 	no "fresh-interpreter import debrief_side_effects and debrief_routing_scorecard has no circular import"
 fi
 
-# 1. Task shapes (all 7 shapes + precedence), ModelTurnTracker, tier overrides, and side-effect detection.
+# 1. Task shapes (all 8 shapes + precedence), ModelTurnTracker, tier overrides, and side-effect detection.
 if python3 -B - "${LIB}" "${WORK}" <<'PYEOF'
 import json
 import os
@@ -757,7 +757,8 @@ metas["muse__demo-route-002"] = {
 metas["muse__m-parent"] = {
     "id": "m-parent", "harness": "muse",
     "primary_model": "claude-opus-4-6", "model_tier": "frontier",
-    "task_shape": "planning_or_review", "tokens_in": 3000, "tokens_out": 400,
+    "task_shape": "planning_or_review", "first_epoch": 1000, "last_epoch": 1300,
+    "tokens_in": 3000, "tokens_out": 400,
     "tool_calls": 2, "tools": {"read_file": 2}, "errors": {},
     "child_sessions": ["m-child"], "subagent_roles": {"deployer": 1},
     "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
@@ -766,7 +767,8 @@ metas["muse__m-child"] = {
     "id": "m-child", "harness": "muse",
     "parent_session": "m-parent",
     "primary_model": "claude-haiku-4-5", "model_tier": "fast",
-    "task_shape": "irreversible_side_effect", "tokens_in": 600, "tokens_out": 80,
+    "task_shape": "irreversible_side_effect", "first_epoch": 1100, "last_epoch": 1200,
+    "tokens_in": 600, "tokens_out": 80,
     "tool_calls": 1, "tools": {"bash": 1}, "errors": {},
     "model_transitions": [], "side_effects": [{"kind": "helm_deploy", "command": "helm upgrade"}],
     "checked_by_stronger_tier": False,

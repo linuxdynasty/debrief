@@ -509,7 +509,8 @@ _REDIRECT_NEG_PREFIX_RE = re.compile(
     r"(?:don['\u2019]t|do\s+not|never|not|no\s+need\s+to|shouldn['\u2019]t|needn['\u2019]t|avoid|non-?)\s*$",
     re.IGNORECASE,
 )
-# Backward-compatible alias for any external callers referencing _REDIRECT_RE.
+# Backward-compatible symbol alias for DIRECT-pattern callers only;
+# ACTION-class matches (with negation checks) require _is_redirect_prompt (used by classify_interjection).
 _REDIRECT_RE = _REDIRECT_DIRECT_RE
 _DEBUG_RE = re.compile(
     r"\b(error|errors|fail|failed|failing|failure|broken|bug|crash|traceback|exception|panic|exit code|doesn'?t work|didn'?t work|not working|still failing|stuck|hang|hanging|timeout|timed out|fix this|fix it|why is it failing|why did it fail|stack trace|503|500|404|403|segfault)\b",

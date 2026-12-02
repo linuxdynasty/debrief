@@ -635,6 +635,87 @@ assert _tree_stronger_tier_verified(
 ) is False, "read-only team ancestor with missing/0 timestamps must NOT verify"
 sc_team_notime = compute_routing_scorecard(metas_team_notime)
 assert sc_team_notime["unchecked_side_effects_count"] == 1, sc_team_notime["unchecked_side_effects"]
+
+# Case 7: Non-read-only ancestor AND non-read-only descendant with missing/0 timestamps -> fail-closed (UNCHECKED!)
+metas_fail_closed = {
+    "claude__anc-notime": {
+        "id": "anc-notime", "harness": "claude",
+        "primary_model": "claude-opus-4-6", "model_tier": "frontier",
+        "task_shape": "planning_or_review", "first_epoch": 0, "last_epoch": 0,
+        "subagents": 1, "child_sessions": ["fast-mid"],
+        "tokens_in": 600, "tokens_out": 120, "tool_calls": 3, "tools": {"Read": 2, "Agent": 1}, "errors": {},
+        "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
+    },
+    "claude__fast-mid": {
+        "id": "fast-mid", "harness": "claude",
+        "parent_session": "anc-notime", "child_sessions": ["desc-notime"],
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast",
+        "task_shape": "multi_file_impl", "first_epoch": 1000, "last_epoch": 1200,
+        "tokens_in": 800, "tokens_out": 150, "tool_calls": 5, "tools": {"Edit": 4, "Bash": 1}, "errors": {},
+        "model_transitions": [],
+        "has_side_effects": True,
+        "side_effects": [{"kind": "git_push", "command": "git push", "tier": "fast", "turn": 3}],
+        "checked_by_stronger_tier": False,
+    },
+    "claude__desc-notime": {
+        "id": "desc-notime", "harness": "claude",
+        "parent_session": "fast-mid",
+        "primary_model": "claude-opus-4-6", "model_tier": "frontier",
+        "task_shape": "planning_or_review",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 3, "tools": {"Bash": 3}, "errors": {},
+        "model_transitions": [], "side_effects": [], "checked_by_stronger_tier": False,
+    },
+}
+sinfo_fc = {
+    "claude__anc-notime": ("claude", "claude-opus-4-6", "frontier"),
+    "claude__fast-mid": ("claude", "claude-haiku-4-5", "fast"),
+    "claude__desc-notime": ("claude", "claude-opus-4-6", "frontier"),
+}
+assert _tree_stronger_tier_verified(
+    "claude__fast-mid",
+    metas_fail_closed["claude__fast-mid"],
+    metas_fail_closed["claude__fast-mid"]["side_effects"],
+    True,
+    {"claude__fast-mid": "claude__anc-notime"},
+    {"claude__fast-mid": ["claude__desc-notime"]},
+    sinfo_fc,
+    metas_fail_closed,
+) is False, "non-read-only ancestor and descendant with missing/0 timestamps must NOT verify"
+# Also fail-closed when side_effect carries an explicit epoch, and when fast session itself lacks timestamps
+se_with_ep = [{"kind": "git_push", "command": "git push", "tier": "fast", "turn": 3, "epoch": 1150.0}]
+assert _tree_stronger_tier_verified(
+    "claude__fast-mid",
+    metas_fail_closed["claude__fast-mid"],
+    se_with_ep,
+    True,
+    {"claude__fast-mid": "claude__anc-notime"},
+    {"claude__fast-mid": ["claude__desc-notime"]},
+    sinfo_fc,
+    metas_fail_closed,
+) is False, "missing ancestor/descendant timestamps must stay fail-closed even with side-effect epoch"
+metas_k_notime = {
+    "claude__anc-timed": dict(metas_fail_closed["claude__anc-notime"], id="anc-timed", first_epoch=900, last_epoch=1300, child_sessions=["fast-notime"]),
+    "claude__fast-notime": dict(metas_fail_closed["claude__fast-mid"], id="fast-notime", parent_session="anc-timed", child_sessions=["desc-timed"], first_epoch=0, last_epoch=0),
+    "claude__desc-timed": dict(metas_fail_closed["claude__desc-notime"], id="desc-timed", parent_session="fast-notime", first_epoch=1150, last_epoch=1250),
+}
+sinfo_knt = {
+    "claude__anc-timed": ("claude", "claude-opus-4-6", "frontier"),
+    "claude__fast-notime": ("claude", "claude-haiku-4-5", "fast"),
+    "claude__desc-timed": ("claude", "claude-opus-4-6", "frontier"),
+}
+assert _tree_stronger_tier_verified(
+    "claude__fast-notime",
+    metas_k_notime["claude__fast-notime"],
+    metas_k_notime["claude__fast-notime"]["side_effects"],
+    True,
+    {"claude__fast-notime": "claude__anc-timed"},
+    {"claude__fast-notime": ["claude__desc-timed"]},
+    sinfo_knt,
+    metas_k_notime,
+) is False, "fast session with missing/0 timestamps must stay fail-closed"
+sc_fc = compute_routing_scorecard(metas_fail_closed)
+assert sc_fc["unchecked_side_effects_count"] == 1, sc_fc["unchecked_side_effects"]
+assert sc_fc["unchecked_side_effects"][0]["session_id"] == "fast-mid", sc_fc["unchecked_side_effects"]
 PYEOF
 then
 	ok "causal stronger-tier side-effect verification rejects earlier read subagents and read-only team ancestors"

@@ -67,6 +67,7 @@ def _tree_stronger_tier_verified(
     ]
     se_ep = max(fast_eps) if fast_eps else None
     k_first, k_last = _meta_epochs(meta)
+    se_ref = se_ep if se_ep is not None else k_last
 
     cur = parent_of.get(key)
     seen_anc = set()
@@ -80,10 +81,15 @@ def _tree_stronger_tier_verified(
             if not dispatched and p_shape in ("lookup_read_only", "conversation_only"):
                 cur = parent_of.get(cur)
                 continue
-            se_ref = se_ep if se_ep is not None else k_last
-            if p_last is None or se_ref is None or p_last >= se_ref:
+            if p_last is not None and se_ref is not None and p_last >= se_ref:
                 return True
-            if dispatched and p_shape != "lookup_read_only" and (p_first is None or k_first is None or p_first <= k_first):
+            if (
+                dispatched
+                and p_shape != "lookup_read_only"
+                and p_first is not None
+                and k_first is not None
+                and p_first <= k_first
+            ):
                 return True
         cur = parent_of.get(cur)
 
@@ -93,19 +99,18 @@ def _tree_stronger_tier_verified(
         dm = metas_dict.get(dk) or {}
         d_first, d_last = _meta_epochs(dm)
         d_shape = str(dm.get("task_shape") or "")
+        if d_first is None or se_ref is None:
+            continue
         if se_ep is not None:
-            if d_first is not None and d_first >= se_ep:
+            if d_first >= se_ep:
                 return True
             if d_last is not None and d_last >= se_ep and d_shape not in ("lookup_read_only", "conversation_only"):
                 return True
         else:
             if d_shape in ("lookup_read_only", "conversation_only"):
                 continue
-            if d_last is not None and k_first is not None and d_last < k_first:
-                continue
-            if d_last is not None and k_last is not None and d_last < k_last:
-                continue
-            return True
+            if d_first >= se_ref or (d_last is not None and d_last >= se_ref):
+                return True
     return False
 
 
