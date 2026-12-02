@@ -1219,11 +1219,18 @@
     "recommendations": [
       {
         "action": "ADD_CHECK",
+        "action_counts": {
+          "git push": 2
+        },
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
         "priority": "P1",
-        "reason": "2 fast-tier atlas-mini session(s) in muse ran irreversible side effects (git push) without stronger-tier verification.",
+        "reason": "2 fast-tier atlas-mini session(s) in muse ran remote/non-temp irreversible side effects (git push \u00d72; sessions: demo-route-001, demo-route-002) without stronger-tier verification.",
+        "sample_sessions": [
+          "demo-route-001",
+          "demo-route-002"
+        ],
         "sessions": 2,
         "suggested_tier": "standard_or_frontier_check",
         "suggestion": "Add a stronger-tier check (e.g. atlas-pro) or pre-action gate within muse before atlas-mini executes git push.",
