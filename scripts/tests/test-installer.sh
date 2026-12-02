@@ -288,6 +288,7 @@ DEBRIEF_DATA_DIR="${other_data}" node "${CLI}" doctor | grep -q "data dir     : 
 custom_rt="${work}/custom-runtime"
 DEBRIEF_DATA_DIR="${other_data}" DEBRIEF_RUNTIME_DIR="${custom_rt}" node "${CLI}" install --harness claude --copy >/dev/null
 test -f "${custom_rt}/bin/debrief.mjs"
+DEBRIEF_DATA_DIR="${other_data}" DEBRIEF_RUNTIME_DIR="${custom_rt}" node "${CLI}" uninstall --all >/dev/null
 DEBRIEF_DATA_DIR="${other_data}" node "${CLI}" uninstall --all >/dev/null
 echo "ok - staged runtime stays under XDG_DATA_HOME/debrief/runtime even when DEBRIEF_DATA_DIR is overridden"
 
@@ -300,15 +301,36 @@ import json, sys
 
 def extract_pack(payload):
     if isinstance(payload, list):
-        assert payload, "empty npm pack --json list"
+        assert payload and isinstance(payload[0], dict) and "files" in payload[0], (
+            f"unexpected npm pack --json list payload: {payload!r}"
+        )
         return payload[0]
     if isinstance(payload, dict):
-        return payload
+        if "files" in payload:
+            return payload
+        nested = [
+            val
+            for val in payload.values()
+            if isinstance(val, dict) and "files" in val
+        ]
+        if len(nested) == 1:
+            return nested[0]
+        raise AssertionError(
+            f"unexpected npm pack --json dict payload keys: {sorted(payload.keys())}"
+        )
     raise AssertionError(f"unexpected npm pack --json payload: {type(payload).__name__}")
 
-# Verify both npm <=11 list-shaped and npm 12+ dict-shaped payloads are supported.
+# Verify npm <=11 list-shaped, flat dict-shaped, and npm 12+ name-keyed dict payloads.
 assert extract_pack([{"files": [{"path": "a"}]}])["files"] == [{"path": "a"}]
 assert extract_pack({"files": [{"path": "b"}]})["files"] == [{"path": "b"}]
+assert extract_pack({"@linuxdynasty/debrief": {"files": [{"path": "c"}]}})["files"] == [{"path": "c"}]
+for bad in ([], [{}], {}, {"@linuxdynasty/debrief": {}}, {"a": {"files": []}, "b": {"files": []}}):
+    try:
+        extract_pack(bad)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"expected extract_pack to reject {bad!r}")
 
 pack = extract_pack(json.load(open(sys.argv[1])))
 files = {entry["path"] for entry in pack["files"]}
@@ -1085,4 +1107,59 @@ test -d "${dev_wt}"
 test -f "${dev_wt}/bin/debrief.mjs"
 echo "ok - --uninstall removes managed/dangling CLI symlinks & staged runtime while preserving user data, unrelated binaries, and git checkouts"
 
-echo "PASS test-installer: 14 checks green"
+# 14. Install ownership guard on ~/.local/bin/debrief: never overwrites unrelated regular files or foreign symlinks,
+#     while still updating managed debrief symlinks cleanly.
+bin_guard_work="${work}/bin-guard"
+bin_guard_home="${bin_guard_work}/home"
+bin_guard_data="${bin_guard_work}/xdg-data"
+bin_guard_cfg="${bin_guard_work}/xdg-config"
+mkdir -p "${bin_guard_home}/.claude" "${bin_guard_home}/.local/bin" "${bin_guard_work}/other-tool"
+
+# 14a. Unrelated regular file at ~/.local/bin/debrief is preserved on both --dry-run and real install.
+printf '#!/bin/sh\necho user-owned-binary\n' >"${bin_guard_home}/.local/bin/debrief"
+chmod +x "${bin_guard_home}/.local/bin/debrief"
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude --copy --dry-run >"${bin_guard_work}/dry-file.out" 2>"${bin_guard_work}/dry-file.err"
+grep -q "skipped CLI link: ${bin_guard_home}/.local/bin/debrief exists and is not managed by debrief" "${bin_guard_work}/dry-file.err"
+
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude --copy >"${bin_guard_work}/file.out" 2>"${bin_guard_work}/file.err"
+grep -q "skipped CLI link: ${bin_guard_home}/.local/bin/debrief exists and is not managed by debrief" "${bin_guard_work}/file.err"
+test -f "${bin_guard_home}/.local/bin/debrief"
+test ! -L "${bin_guard_home}/.local/bin/debrief"
+grep -q "user-owned-binary" "${bin_guard_home}/.local/bin/debrief"
+test -f "${bin_guard_home}/.claude/skills/debrief/SKILL.md"
+
+# 14b. Foreign symlink (live and dangling) at ~/.local/bin/debrief is preserved with warning.
+printf '#!/bin/sh\necho foreign-tool\n' >"${bin_guard_work}/other-tool/debrief"
+chmod +x "${bin_guard_work}/other-tool/debrief"
+ln -sf "${bin_guard_work}/other-tool/debrief" "${bin_guard_home}/.local/bin/debrief"
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude --copy >"${bin_guard_work}/foreign.out" 2>"${bin_guard_work}/foreign.err"
+grep -q "skipped CLI link: ${bin_guard_home}/.local/bin/debrief exists and is not managed by debrief" "${bin_guard_work}/foreign.err"
+test -L "${bin_guard_home}/.local/bin/debrief"
+test "$(readlink "${bin_guard_home}/.local/bin/debrief")" = "${bin_guard_work}/other-tool/debrief"
+
+ln -sf "${bin_guard_work}/other-tool/missing-tool" "${bin_guard_home}/.local/bin/debrief"
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude --copy >"${bin_guard_work}/dangling-foreign.out" 2>"${bin_guard_work}/dangling-foreign.err"
+grep -q "skipped CLI link: ${bin_guard_home}/.local/bin/debrief exists and is not managed by debrief" "${bin_guard_work}/dangling-foreign.err"
+test -L "${bin_guard_home}/.local/bin/debrief"
+test "$(readlink "${bin_guard_home}/.local/bin/debrief")" = "${bin_guard_work}/other-tool/missing-tool"
+
+# 14c. Managed debrief symlinks (linked pkgRoot -> staged runtime, and staged runtime -> linked pkgRoot) update cleanly with no warning.
+ln -sf "${ROOT}/bin/debrief.mjs" "${bin_guard_home}/.local/bin/debrief"
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude --copy >"${bin_guard_work}/managed-copy.out" 2>"${bin_guard_work}/managed-copy.err"
+test ! -s "${bin_guard_work}/managed-copy.err"
+test -L "${bin_guard_home}/.local/bin/debrief"
+test "$(readlink "${bin_guard_home}/.local/bin/debrief")" = "${bin_guard_data}/debrief/runtime/bin/debrief.mjs"
+
+HOME="${bin_guard_home}" XDG_DATA_HOME="${bin_guard_data}" XDG_CONFIG_HOME="${bin_guard_cfg}" \
+	node "${CLI}" install --harness claude >"${bin_guard_work}/managed-link.out" 2>"${bin_guard_work}/managed-link.err"
+test ! -s "${bin_guard_work}/managed-link.err"
+test -L "${bin_guard_home}/.local/bin/debrief"
+test "$(readlink "${bin_guard_home}/.local/bin/debrief")" = "${ROOT}/bin/debrief.mjs"
+echo "ok - install CLI link guard preserves unrelated files/symlinks while updating managed debrief symlinks cleanly"
+
+echo "PASS test-installer: 15 checks green"
