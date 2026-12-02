@@ -12,7 +12,7 @@ import sqlite3
 import urllib.parse
 
 import debrief_common
-from debrief_common import META_SCHEMA_VERSION, safe_key
+from debrief_common import safe_key
 
 INDEX_DB_NAME = "meta_index.db"
 
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS source_files (
     size INTEGER NOT NULL DEFAULT -1,
     session_id TEXT NOT NULL DEFAULT '',
     is_valid INTEGER NOT NULL DEFAULT 0,
+    schema_version INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (harness, source_path)
 );
 CREATE INDEX IF NOT EXISTS idx_source_files_harness ON source_files (harness);
@@ -101,13 +102,17 @@ def _close_quietly(conn):
 
 
 def effective_last_epoch(meta):
-    """Return session activity epoch: last_epoch -> first_epoch -> source_mtime."""
+    """Return session activity epoch: last_epoch -> first_epoch -> last_ts -> first_ts -> source_mtime."""
     if not isinstance(meta, dict):
         return 0.0
     for key in ("last_epoch", "first_epoch"):
         fval = _safe_float(meta.get(key), 0.0)
         if fval > 0:
             return fval
+    for key in ("last_ts", "first_ts"):
+        ep = debrief_common.ts_to_epoch(meta.get(key))
+        if ep is not None and ep > 0:
+            return float(ep)
     return _safe_float(meta.get("source_mtime"), 0.0)
 
 
@@ -134,13 +139,12 @@ def compute_cache_config_hash(aliases=None, tiers_file=None):
             tiers_sig = f"{resolved}|missing"
     payload = json.dumps(
         {
-            "meta_version": META_SCHEMA_VERSION,
+            "meta_version": debrief_common.META_SCHEMA_VERSION,
             "aliases": norm_aliases,
             "skill_aliases_env": skill_aliases_env,
             "model_tiers": tiers_sig,
         },
-        sort_keys=True,
-        separators=(",", ":"),
+        sort_keys=True, separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -153,6 +157,9 @@ def _init_schema(conn):
         except sqlite3.OperationalError:
             pass
     conn.executescript(_SCHEMA_SQL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(source_files)").fetchall()}
+    if "schema_version" not in cols:
+        conn.execute("ALTER TABLE source_files ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 0")
     conn.commit()
 
 
@@ -167,6 +174,7 @@ def _unlink_db_files(db_path):
 def _open_readonly(db_path):
     if not os.path.isfile(db_path):
         return None
+    conn = None
     try:
         uri = "file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(db_path))
         conn = sqlite3.connect(uri, uri=True, timeout=5.0)
@@ -174,6 +182,7 @@ def _open_readonly(db_path):
         conn.execute("SELECT 1 FROM meta_entries LIMIT 1")
         return conn
     except sqlite3.Error:
+        _close_quietly(conn)
         return None
 
 
@@ -228,7 +237,7 @@ def _meta_row_tuple(meta, meta_path, source_path="", source_mtime=None, source_s
         except OSError:
             f_mt, f_sz = 0.0, -1
     return (
-        harness, sid, ap, _norm_source_path(source_path), src_mt, src_sz,
+        harness, sid, ap, _norm_source_path(source_path or meta.get("source_path") or ""), src_mt, src_sz,
         _safe_float(meta.get("first_epoch"), 0.0), effective_last_epoch(meta),
         _safe_int(meta.get("meta_version"), 0), str(config_hash or meta.get("cache_config_hash") or ""),
         f_mt, f_sz,
@@ -301,7 +310,7 @@ def sync_from_meta_dir(conn, meta_dir, parsed_out=None):
 
     by_path = {mp: (h, sid, float(fmt or 0.0), int(fsz if fsz is not None else -1)) for h, sid, mp, fmt, fsz, _ in existing_rows}
     by_key = {(h, sid): (mp, float(smt or 0.0)) for h, sid, mp, _, _, smt in existing_rows}
-    disk_paths, to_upsert = set(), {}
+    disk_paths, to_upsert, stale_keys = set(), {}, set()
 
     try:
         with os.scandir(abs_meta_dir) as it:
@@ -321,20 +330,23 @@ def sync_from_meta_dir(conn, meta_dir, parsed_out=None):
                     stats["skipped"] += 1
                     continue
                 meta = debrief_common.read_json(ap)
-                if not isinstance(meta, dict):
-                    continue
-                h, sid = str(meta.get("harness") or "").strip(), str(meta.get("id") or "").strip()
+                h = str(meta.get("harness") or "").strip() if isinstance(meta, dict) else ""
+                sid = str(meta.get("id") or "").strip() if isinstance(meta, dict) else ""
                 if not h or not sid:
+                    if prev is not None:
+                        stale_keys.add((prev[0], prev[1]))
                     continue
                 row = _meta_row_tuple(meta, ap, file_stat=st)
                 key = (h, sid)
+                if prev is not None and (prev[0], prev[1]) != key:
+                    stale_keys.add((prev[0], prev[1]))
                 canon_name = safe_key(h, sid) + ".json"
                 cand_score = (row[4], 1 if entry.name == canon_name else 0)
                 if key in to_upsert and cand_score <= to_upsert[key][1]:
                     continue
                 if key not in to_upsert and key in by_key:
                     old_path, old_smt = by_key[key]
-                    if old_path != ap and old_path in disk_paths:
+                    if old_path != ap and os.path.isfile(old_path):
                         if cand_score <= (old_smt, 1 if os.path.basename(old_path) == canon_name else 0):
                             continue
                 to_upsert[key] = (row, cand_score)
@@ -343,10 +355,12 @@ def sync_from_meta_dir(conn, meta_dir, parsed_out=None):
     except OSError:
         return stats
 
-    to_delete = [
+    to_delete_set = {
         (h, sid) for mp, (h, sid, _, _) in by_path.items()
         if mp.startswith(prefix) and mp not in disk_paths and (h, sid) not in to_upsert
-    ]
+    }
+    to_delete_set.update(sk for sk in stale_keys if sk not in to_upsert)
+    to_delete = list(to_delete_set)
     if not to_upsert and not to_delete:
         return stats
     try:
@@ -445,8 +459,9 @@ class SourceSniffCache:
         if self._conn is not None:
             try:
                 rows = self._conn.execute(
-                    "SELECT source_path, mtime, size, session_id, is_valid FROM source_files WHERE harness = ?",
-                    (harness,),
+                    "SELECT source_path, mtime, size, session_id, is_valid "
+                    "FROM source_files WHERE harness = ? AND schema_version = ?",
+                    (harness, debrief_common.META_SCHEMA_VERSION),
                 ).fetchall()
                 for sp, mt, sz, sid, ok in rows:
                     bucket[sp] = (float(mt or 0.0), int(sz if sz is not None else -1), str(sid or ""), bool(ok))
@@ -465,7 +480,7 @@ class SourceSniffCache:
     def put(self, harness, path, mtime, size, session_id, is_valid):
         ap, mt, sz, sid, ok = os.path.abspath(path), float(mtime), int(size), str(session_id or ""), bool(is_valid)
         self._load_harness(harness)[ap] = (mt, sz, sid, ok)
-        self._pending.append((ap, str(harness), mt, sz, sid, 1 if ok else 0))
+        self._pending.append((ap, str(harness), mt, sz, sid, 1 if ok else 0, debrief_common.META_SCHEMA_VERSION))
 
     def flush(self):
         if self._conn is None or not self._pending:
@@ -473,9 +488,10 @@ class SourceSniffCache:
             return
         try:
             self._conn.executemany(
-                "INSERT INTO source_files (source_path, harness, mtime, size, session_id, is_valid) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(harness, source_path) DO UPDATE SET "
-                "mtime=excluded.mtime, size=excluded.size, session_id=excluded.session_id, is_valid=excluded.is_valid",
+                "INSERT INTO source_files (source_path, harness, mtime, size, session_id, is_valid, schema_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(harness, source_path) DO UPDATE SET "
+                "mtime=excluded.mtime, size=excluded.size, session_id=excluded.session_id, "
+                "is_valid=excluded.is_valid, schema_version=excluded.schema_version",
                 self._pending,
             )
             self._conn.commit()

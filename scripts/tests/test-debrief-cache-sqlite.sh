@@ -77,6 +77,15 @@ cat >"${CUR_DIR}/corrupt-then-claude.jsonl" <<'EOF'
 {"type":"user","uuid":"u-1","message":{"role":"user","content":"Still Claude"}}
 EOF
 
+cat >"${CUR_DIR}/agy-foreign.jsonl" <<'EOF'
+{"type":"USER_INPUT","role":"user","content":"AGY prompt"}
+{"type":"PLANNER_RESPONSE","role":"assistant","content":"AGY reply"}
+EOF
+
+cat >"${CUR_DIR}/muse-foreign.jsonl" <<'EOF'
+{"record_type":"event","payload_type":"runtime.session","role":"user","content":"Muse event"}
+EOF
+
 python3 -B - "${LIB}" "${CUR_DIR}" <<'PY' && ok "Cursor _looks_like_cursor accepts type=message/user/assistant & 1 corrupt line while rejecting foreign harnesses" || no "Cursor _looks_like_cursor"
 import os, sys
 sys.path.insert(0, sys.argv[1])
@@ -94,6 +103,8 @@ for bad in (
     "pi-foreign-msg.jsonl",
     "pi-foreign-hdr.jsonl",
     "corrupt-then-claude.jsonl",
+    "agy-foreign.jsonl",
+    "muse-foreign.jsonl",
 ):
     assert EX._looks_like_cursor(os.path.join(d, bad)) is False, f"should reject {bad}"
 
@@ -125,15 +136,20 @@ sys.path.insert(0, sys.argv[1])
 import debrief_extract_muse as EX
 
 assert EX._skill_from_read_skill("skills/golang-engineering") == "golang-engineering"
+assert EX._skill_from_read_skill("skills/golang-engineering/") == "golang-engineering"
+assert EX._skill_from_read_skill("core/postgres-rigor///") == "postgres-rigor"
 assert EX._skill_from_read_skill("core/postgres-rigor") == "postgres-rigor"
 assert EX._skill_from_read_skill("skills/golang-engineering/SKILL.md") == "golang-engineering"
 assert EX._skill_from_read_skill("skills/golang-engineering/skill.md") == "golang-engineering"
+assert EX._skill_from_read_skill(r"skills\golang-engineering") == "golang-engineering"
+assert EX._skill_from_read_skill(r"skills\golang-engineering\\") == "golang-engineering"
+assert EX._skill_from_read_skill(r"C:\repo\skills\postgres-rigor\SKILL.md") == "postgres-rigor"
 assert EX._skill_from_read_skill("golang-engineering") == "golang-engineering"
 assert EX._skill_from_read_skill({"name": "skills/golang-engineering"}) == "golang-engineering"
 assert EX._skill_from_read_skill('{"name": "core/postgres-rigor"}') == "postgres-rigor"
 assert EX._skill_from_read_skill('{"name": "/repo/skills/golang-engineering/SKILL.md"}') == "golang-engineering"
 
-for bad in ("skills", "skill", ".", "..", "skills/SKILL.md", "SKILL.md", "", "{bad json", {"other": "x"}):
+for bad in ("skills", "skills/", r"skills\\", "skill", ".", "..", "skills/SKILL.md", "SKILL.md", "", "{bad json", {"other": "x"}):
     assert EX._skill_from_read_skill(bad) == "", f"expected empty for {bad!r}"
 
 meta, _ = EX.extract_session(sys.argv[2], 1795608004.0)
@@ -313,6 +329,104 @@ m = json.loads(sys.argv[1])
 assert m["facets_already_cached"] == 0 and m["facets_queued"] == 1, m
 PY
 
+# Run 6: Manual Stage 2 LLM facet (imported_from == "") is preserved even when native Claude facet is newer
+python3 -B - "${INV_CACHE}" "${CL_FILE}" "${INV_FACETS}/canon-claude-001.json" <<'PY'
+import json, os, sys, time
+cdir, cl_file, native_f = sys.argv[1], sys.argv[2], sys.argv[3]
+src_mt = os.path.getmtime(cl_file)
+llm_facet = {
+    "harness": "claude",
+    "session_id": "canon-claude-001",
+    "source_mtime": src_mt,
+    "imported_from": "",
+    "underlying_goal": "Manual Stage 2 LLM facet",
+    "goal_categories": {"testing": 1},
+    "outcome": "fully_achieved",
+    "user_satisfaction_counts": {"satisfied": 1},
+    "friction_counts": {},
+    "primary_success": "good_debugging",
+    "session_type": "single_task",
+    "brief_summary": "Authoritative Stage 2 LLM summary.",
+}
+with open(os.path.join(cdir, "facets", "claude__canon-claude-001.json"), "w", encoding="utf-8") as fh:
+    json.dump(llm_facet, fh)
+# Bump native Claude facet mtime far into the future to prove _sync_claude_facets will NOT overwrite LLM facet
+os.utime(native_f, (src_mt + 300, src_mt + 300))
+PY
+
+prep6="$(DEBRIEF_MODEL_TIERS_FILE="${TIERS_A}" bash "${DEBRIEF}" prepare --all-time --harness claude \
+	--cache-dir "${INV_CACHE}" --out-dir "${INV_OUT}" \
+	--claude-facets-dir "${INV_FACETS}" \
+	--aliases "${ALIASES_B}" \
+	--transcript-root "${INV_ROOT}/claude")"
+
+python3 -B - "${prep6}" "${INV_CACHE}/facets/claude__canon-claude-001.json" <<'PY' && ok "Manual Stage 2 LLM facet (imported_from == '') is preserved over newer native Claude facet" || no "Manual Stage 2 LLM facet preservation"
+import json, sys
+m = json.loads(sys.argv[1])
+f = json.load(open(sys.argv[2]))
+assert m["facets_already_cached"] == 1 and m["facets_queued"] == 0, m
+assert f.get("imported_from", "") == "", f
+assert f.get("brief_summary") == "Authoritative Stage 2 LLM summary.", f
+PY
+
+# Regression: _cleanup_stale_alias safety (no self-deletion on safe_key collision, no unrelated-session deletion) + _cached_meta_is_valid id guard
+python3 -B - "${LIB}" "${work}/alias-safety" <<'PY' && ok "_cleanup_stale_alias preserves unrelated sessions & safe_key collisions and _cached_meta_is_valid guards empty id" || no "_cleanup_stale_alias safety"
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import debrief_common
+import debrief_pipeline as PIP
+
+base = sys.argv[2]
+meta_dir = os.path.join(base, "meta")
+dig_dir = os.path.join(base, "digests")
+os.makedirs(meta_dir, exist_ok=True)
+os.makedirs(dig_dir, exist_ok=True)
+
+# 1. Real other session whose id == cand_id stays untouched
+other_m = os.path.join(meta_dir, debrief_common.safe_key("pi", "other-sess") + ".json")
+other_d = os.path.join(dig_dir, debrief_common.safe_key("pi", "other-sess") + ".json")
+with open(other_m, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "id": "other-sess"}, fh)
+with open(other_d, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "session_id": "other-sess"}, fh)
+PIP._cleanup_stale_alias(meta_dir, dig_dir, "pi", "other-sess", "canon-pi-999")
+assert os.path.isfile(other_m) and os.path.isfile(other_d), "unrelated session with id == cand_id must stay untouched"
+
+# 2. Unrelated third session at alias path whose id != canon_id stays untouched
+third_m = os.path.join(meta_dir, debrief_common.safe_key("pi", "cand-third") + ".json")
+third_d = os.path.join(dig_dir, debrief_common.safe_key("pi", "cand-third") + ".json")
+with open(third_m, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "id": "completely-different-id"}, fh)
+with open(third_d, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "session_id": "completely-different-id"}, fh)
+PIP._cleanup_stale_alias(meta_dir, dig_dir, "pi", "cand-third", "canon-pi-999")
+assert os.path.isfile(third_m) and os.path.isfile(third_d), "unrelated third session must stay untouched"
+
+# 3. cand_id != canon_id with identical safe_key ("my session" vs "my_session") preserves canonical files!
+assert debrief_common.safe_key("pi", "my session") == debrief_common.safe_key("pi", "my_session")
+same_key = debrief_common.safe_key("pi", "my_session")
+canon_m = os.path.join(meta_dir, same_key + ".json")
+canon_d = os.path.join(dig_dir, same_key + ".json")
+with open(canon_m, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "id": "my_session"}, fh)
+with open(canon_d, "w", encoding="utf-8") as fh:
+    json.dump({"harness": "pi", "session_id": "my_session"}, fh)
+PIP._cleanup_stale_alias(meta_dir, dig_dir, "pi", "my session", "my_session")
+assert os.path.isfile(canon_m) and os.path.isfile(canon_d), "safe_key collision must never self-delete canonical meta/digest"
+
+# 4. _cached_meta_is_valid rejects missing/empty id
+valid_meta = {
+    "id": "ok-id",
+    "meta_version": debrief_common.META_SCHEMA_VERSION,
+    "cache_config_hash": "abc",
+    "source_mtime": 100.0,
+    "source_size": 42,
+}
+assert PIP._cached_meta_is_valid(valid_meta, 100.0, 42, "abc") is True
+assert PIP._cached_meta_is_valid({**valid_meta, "id": ""}, 100.0, 42, "abc") is False
+assert PIP._cached_meta_is_valid({k: v for k, v in valid_meta.items() if k != "id"}, 100.0, 42, "abc") is False
+PY
+
 # ---------------------------------------------------------------------------
 # 4. SQLite meta_index.db O(window) scale proof + no ancient touched file leak
 #    + synthetic drop-in/delete sync + source_files header-sniff cache + resilience
@@ -419,7 +533,7 @@ agg1 = run_agg(os.path.join(cache_dir, "agg1.json"))
 assert agg1["meta"]["total_sessions"] == 10, agg1["meta"]
 assert os.path.isfile(os.path.join(cache_dir, "meta_index.db"))
 
-# Run 2 (warm index): instrument debrief_common.read_json AND builtins.open on meta_dir/*.json
+# Run 2 (warm index): instrument debrief_common.read_json on meta_dir/*.json
 orig_read_json = debrief_common.read_json
 opened_meta_files = []
 
@@ -454,6 +568,71 @@ assert agg3["meta"]["total_sessions"] == 11, agg3["meta"]
 os.unlink(extra_path)
 agg4 = run_agg(os.path.join(cache_dir, "agg4.json"))
 assert agg4["meta"]["total_sessions"] == 10, agg4["meta"]
+
+# Legacy last_ts/first_ts fallback in effective_last_epoch & load_metas_for_window + sync_from_meta_dir edge cases
+legacy_cache = os.path.join(os.path.dirname(cache_dir), "legacy-ts-cache")
+legacy_meta_dir = os.path.join(legacy_cache, "meta")
+os.makedirs(legacy_meta_dir, exist_ok=True)
+in_win_iso = debrief_common.epoch_to_iso(now - 1800)  # 30 min ago (inside 7-day window)
+since_7d = now - 7 * 86400
+
+# In-window legacy meta with last_epoch == 0 and only last_ts
+with open(os.path.join(legacy_meta_dir, "claude__legacy-in-0.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "harness": "claude", "id": "legacy-in-0", "last_epoch": 0,
+        "last_ts": in_win_iso, "source_mtime": now - 30 * 86400,
+        "source_path": "/tmp/src-legacy-in-0.jsonl",
+    }, fh)
+# In-window legacy meta with last_epoch omitted and only first_ts
+with open(os.path.join(legacy_meta_dir, "claude__legacy-in-first.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "harness": "claude", "id": "legacy-in-first",
+        "first_ts": in_win_iso, "source_mtime": now - 30 * 86400,
+    }, fh)
+# Out-of-window legacy meta with last_epoch == 0, ancient last_ts, and RECENT source_mtime
+with open(os.path.join(legacy_meta_dir, "claude__legacy-old-ts.json"), "w", encoding="utf-8") as fh:
+    json.dump({
+        "harness": "claude", "id": "legacy-old-ts", "last_epoch": 0,
+        "last_ts": "2020-01-01T00:00:00Z", "source_mtime": now,
+    }, fh)
+
+legacy_metas = MI.load_metas_for_window(legacy_cache, ["claude"], since_ep=since_7d)
+assert "claude__legacy-in-0" in legacy_metas, legacy_metas
+assert "claude__legacy-in-first" in legacy_metas, legacy_metas
+assert "claude__legacy-old-ts" not in legacy_metas, f"ancient last_ts with recent source_mtime leaked into 7d window: {legacy_metas}"
+
+# Verify DB rebuild via sync_from_meta_dir preserves meta['source_path'] for lookup_by_source
+lconn = MI.open_meta_index(legacy_cache)
+lrow = MI.lookup_by_source(lconn, "claude", "/tmp/src-legacy-in-0.jsonl")
+assert lrow is not None and lrow["session_id"] == "legacy-in-0", lrow
+
+# Verify in-place JSON edit changing "id" deletes stale (harness, old_id) row from meta_entries
+inplace_path = os.path.join(legacy_meta_dir, "claude__legacy-in-first.json")
+with open(inplace_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "harness": "claude", "id": "legacy-renamed",
+        "last_ts": in_win_iso, "source_mtime": now,
+    }, fh)
+os.utime(inplace_path, (now + 5, now + 5))
+MI.sync_from_meta_dir(lconn, legacy_meta_dir)
+ids_after_rename = {r[0] for r in lconn.execute("SELECT session_id FROM meta_entries WHERE harness='claude'").fetchall()}
+assert "legacy-renamed" in ids_after_rename and "legacy-in-first" not in ids_after_rename, ids_after_rename
+
+# Verify duplicate collision resolution in sync_from_meta_dir is independent of scandir yield order:
+# Canonical file already indexed with higher/equal score; adding a lower-scored non-canonical duplicate
+# must NOT overwrite meta_path even when canonical file hasn't been yielded yet in scandir!
+dup_alias_path = os.path.join(legacy_meta_dir, "claude__000-alias-dup.json")
+with open(dup_alias_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "harness": "claude", "id": "legacy-in-0",
+        "last_ts": in_win_iso, "source_mtime": now - 30 * 86400,
+    }, fh)
+MI.sync_from_meta_dir(lconn, legacy_meta_dir)
+kept_path = lconn.execute(
+    "SELECT meta_path FROM meta_entries WHERE harness='claude' AND session_id='legacy-in-0'"
+).fetchone()[0]
+assert os.path.basename(kept_path) == "claude__legacy-in-0.json", f"non-canonical duplicate overwrote canonical row: {kept_path}"
+lconn.close()
 PY
 
 # ---------------------------------------------------------------------------
@@ -533,6 +712,27 @@ try:
     sc3.flush()
     conn3.close()
     assert len(u3) == 1 and counts["cursor"] == 1, counts
+
+    # Stale schema_version on cached is_valid=0 row -> forces re-sniff and refreshes schema_version
+    counts = {"codex": 0, "pi": 0, "cursor": 0}
+    conn4 = MI.open_meta_index(cdir)
+    noise_abs = os.path.abspath(os.path.join(sdir, "noise.jsonl"))
+    conn4.execute(
+        "UPDATE source_files SET schema_version = 0 WHERE harness = 'cursor' AND source_path = ?",
+        (noise_abs,),
+    )
+    conn4.commit()
+    sc4 = MI.SourceSniffCache(conn4)
+    u4 = EX_CURSOR.discover([sdir], 0, sniff_cache=sc4)
+    sc4.flush()
+    refreshed_ver = conn4.execute(
+        "SELECT schema_version FROM source_files WHERE harness = 'cursor' AND source_path = ?",
+        (noise_abs,),
+    ).fetchone()[0]
+    conn4.close()
+    assert len(u4) == 1 and counts["cursor"] == 1, f"expected stale schema_version to re-sniff noise.jsonl, got {counts}"
+    import debrief_common
+    assert refreshed_ver == debrief_common.META_SCHEMA_VERSION, refreshed_ver
 finally:
     EX_CODEX._looks_like_codex = orig_codex
     EX_PI._looks_like_pi = orig_pi

@@ -72,7 +72,7 @@ def _source_file_size(harness, path):
 
 
 def _cached_meta_is_valid(cm, mtime, file_size, config_hash):
-    if not isinstance(cm, dict):
+    if not isinstance(cm, dict) or not cm.get("id"):
         return False
     if cm.get("meta_version") != META_SCHEMA_VERSION:
         return False
@@ -98,14 +98,17 @@ def _cached_meta_is_valid(cm, mtime, file_size, config_hash):
 
 def _cleanup_stale_alias(meta_dir, dig_dir, harness, cand_id, canon_id, index_conn=None, commit_index=True):
     """Remove legacy duplicate alias meta/digest files when cand_id != meta['id']."""
-    if not cand_id or cand_id == canon_id:
+    if not cand_id or not canon_id or cand_id == canon_id:
         return
     alias_key = safe_key(harness, cand_id)
+    canon_key = safe_key(harness, canon_id)
+    if alias_key == canon_key:
+        return
     alias_mpath = os.path.join(meta_dir, alias_key + ".json")
     alias_dpath = os.path.join(dig_dir, alias_key + ".json")
     if os.path.isfile(alias_mpath):
         existing = read_json(alias_mpath)
-        if existing is not None and existing.get("id") == cand_id:
+        if not isinstance(existing, dict) or existing.get("id") != canon_id:
             return
         try:
             os.unlink(alias_mpath)
