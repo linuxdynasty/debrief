@@ -266,6 +266,31 @@ cat >"${CX_MIX}" <<'EOF'
 {"timestamp":"2026-11-28T12:00:30Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":9000,"cached_input_tokens":7000,"output_tokens":550},"last_token_usage":{"input_tokens":2000,"cached_input_tokens":1800,"output_tokens":100}}}}
 EOF
 
+CX_INTERLEAVED="${work}/rollout-2026-11-28T12-01-00-22222222-2222-2222-2222-222222222222.jsonl"
+cat >"${CX_INTERLEAVED}" <<'EOF'
+{"timestamp":"2026-11-28T12:01:00Z","type":"session_meta","payload":{"id":"cx-interleaved-1","cwd":"/repo/app"}}
+{"timestamp":"2026-11-28T12:01:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-11-28T12:01:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Single turn with interleaved mirror"}]}}
+{"timestamp":"2026-11-28T12:01:03Z","type":"token_usage_record","payload":{"usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}
+{"timestamp":"2026-11-28T12:01:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Interleaved reply"}]}}
+{"timestamp":"2026-11-28T12:01:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}}
+EOF
+
+CX_BOUNDARY="${work}/rollout-2026-11-28T12-02-00-33333333-3333-3333-3333-333333333333.jsonl"
+cat >"${CX_BOUNDARY}" <<'EOF'
+{"timestamp":"2026-11-28T12:02:00Z","type":"session_meta","payload":{"id":"cx-boundary-2","cwd":"/repo/app"}}
+{"timestamp":"2026-11-28T12:02:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-11-28T12:02:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn 1"}]}}
+{"timestamp":"2026-11-28T12:02:03Z","type":"token_usage_record","payload":{"usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}
+{"timestamp":"2026-11-28T12:02:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Turn 1 done"}]}}
+{"timestamp":"2026-11-28T12:02:10Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-11-28T12:02:11Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn 2 identical usage"}]}}
+{"timestamp":"2026-11-28T12:02:12Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":2000,"cached_input_tokens":800,"output_tokens":200},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}}
+{"timestamp":"2026-11-28T12:02:13Z","type":"response_item","payload":{"type":"function_call","call_id":"fc1","name":"read_file","arguments":"{\"path\":\"/repo/a.py\"}"}}
+{"timestamp":"2026-11-28T12:02:14Z","type":"token_usage_record","payload":{"usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100}}}
+{"timestamp":"2026-11-28T12:02:15Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Turn 2 done"}]}}
+EOF
+
 MUSE_ANT="${work}/muse-anthropic-1"
 mkdir -p "${MUSE_ANT}"
 cat >"${MUSE_ANT}/session.jsonl" <<'EOF'
@@ -293,7 +318,7 @@ cat >"${MUSE_PROOF}/session.jsonl" <<'EOF'
 {"recorded_at":"2026-11-28T12:10:10Z","stream":{"id":"muse-session-proof-1"},"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","usage":{"input_tokens":100,"output_tokens":60,"cache_read_tokens":4000,"cache_write_tokens":300}}}}
 EOF
 
-if python3 -B - "${LIB}" "${CX_MIX}" "${MUSE_ANT}/session.jsonl" "${MUSE_INC}/session.jsonl" "${MUSE_PROOF}/session.jsonl" <<'PY'
+if python3 -B - "${LIB}" "${CX_MIX}" "${CX_INTERLEAVED}" "${CX_BOUNDARY}" "${MUSE_ANT}/session.jsonl" "${MUSE_INC}/session.jsonl" "${MUSE_PROOF}/session.jsonl" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from debrief_extract_codex import extract_session as ex_codex
@@ -308,10 +333,27 @@ assert cx["tokens_out"] == 550, cx
 assert cx["session_models"] == {"gpt-5.4": 5}, cx["session_models"]
 assert cx["tokens_by_model"]["gpt-5.4"]["turns"] == 5, cx["tokens_by_model"]
 
+# Interleaved response_item message between token_usage_record and mirror token_count MUST dedup to 1 turn
+cxi, _ = ex_codex(sys.argv[3], 1000.0)
+assert cxi["tokens_in_total"] == 1000 and cxi["tokens_in"] == 1000, cxi
+assert cxi["tokens_input_fresh"] == 600 and cxi["tokens_cache_read"] == 400 and cxi["tokens_cache_write"] == 0, cxi
+assert cxi["tokens_out"] == 100, cxi
+assert cxi["session_models"] == {"gpt-5.4": 1}, cxi["session_models"]
+assert cxi["tokens_by_model"]["gpt-5.4"]["turns"] == 1, cxi["tokens_by_model"]
+
+# Turn boundary (turn_context) MUST reset mirror state so identical usage in turn 2 counts as turn 2,
+# while an interleaved response_item function_call inside turn 2 still deduplicates its mirror
+cxb, _ = ex_codex(sys.argv[4], 1000.0)
+assert cxb["tokens_in_total"] == 2000 and cxb["tokens_in"] == 2000, cxb
+assert cxb["tokens_input_fresh"] == 1200 and cxb["tokens_cache_read"] == 800 and cxb["tokens_cache_write"] == 0, cxb
+assert cxb["tokens_out"] == 200, cxb
+assert cxb["session_models"] == {"gpt-5.4": 2}, cxb["session_models"]
+assert cxb["tokens_by_model"]["gpt-5.4"]["turns"] == 2, cxb["tokens_by_model"]
+
 # Session A: Anthropic-backed Muse (claude-sonnet-4-5)
 # Turn 1 has raw_in=2000 >= cr(500)+cw(200) -> MUST be exclusive (fresh=2000, cr=500, cw=200, total_in=2700)
 # Turn 2: fresh=100, cr=2500, cw=100, total_in=2700
-ma, _ = ex_muse(sys.argv[3], 1000.0)
+ma, _ = ex_muse(sys.argv[5], 1000.0)
 assert ma["meta_version"] == 11, ma["meta_version"]
 assert ma["tokens_input_fresh"] == 2100, ma
 assert ma["tokens_cache_read"] == 3000, ma
@@ -323,7 +365,7 @@ assert ma["session_models"] == {"claude-sonnet-4-5": 2}, ma["session_models"]
 # Session B: Muse inclusive / OpenAI-backed (muse-spark-1.3)
 # Turn 1: input_tokens=1000, cr=600, cw=150 -> inclusive (fresh=250, cr=600, cw=150, total_in=1000)
 # Turn 2: prompt_tokens=1200, cached_tokens=800 -> inclusive (fresh=400, cr=800, cw=0, total_in=1200)
-mb, _ = ex_muse(sys.argv[4], 1000.0)
+mb, _ = ex_muse(sys.argv[6], 1000.0)
 assert mb["meta_version"] == 11, mb["meta_version"]
 assert mb["tokens_input_fresh"] == 650, mb
 assert mb["tokens_cache_read"] == 1400, mb
@@ -333,7 +375,7 @@ assert mb["tokens_out"] == 130, mb
 assert mb["session_models"] == {"muse-spark-1.3": 2}, mb["session_models"]
 
 # Session C: non-Claude model where Turn 2 proves exclusive (100 < 4300) -> Turn 1 (2000 >= 700) ALSO exclusive
-mp, _ = ex_muse(sys.argv[5], 1000.0)
+mp, _ = ex_muse(sys.argv[7], 1000.0)
 assert mp["tokens_input_fresh"] == 2100, mp
 assert mp["tokens_cache_read"] == 4500, mp
 assert mp["tokens_cache_write"] == 500, mp
@@ -345,7 +387,7 @@ assert _parse_muse_usage({"input_tokens": 2000, "output_tokens": 80, "cache_read
 assert _parse_muse_usage({"input_tokens": 1000, "output_tokens": 80, "cache_read_tokens": 600, "cache_write_tokens": 150, "total_tokens": 1080}, exclusive=True) == (250, 80, 600, 150)
 PY
 then
-	ok "Codex ignores zero-token heartbeats and Muse keeps exclusive vs inclusive consistent at the session/model level"
+	ok "Codex ignores zero-token heartbeats, deduplicates interleaved mirrors across response_item, resets on turn_context, and Muse keeps exclusive vs inclusive consistent"
 else
 	no "Codex zero-token heartbeat guard and Muse session-consistent cache accounting"
 fi

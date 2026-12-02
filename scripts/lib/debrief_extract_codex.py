@@ -301,6 +301,7 @@ def extract_session(path, mtime=0.0):
         pt = pl.get("type") or ""
 
         if rtype == "session_meta":
+            last_ur_sig = last_tc_sig = None
             sid = pl.get("id") or pl.get("session_id")
             if isinstance(sid, str) and sid and not sess_id:
                 sess_id = sid
@@ -350,7 +351,6 @@ def extract_session(path, mtime=0.0):
                         last_tc_sig = u
                         last_ur_sig = None
         elif rtype == "response_item" and pt == "message":
-            last_ur_sig = last_tc_sig = None
             role = pl.get("role") or ""
             txt = _extract_text_blocks(pl.get("content"))
             if role == "user":
@@ -382,7 +382,6 @@ def extract_session(path, mtime=0.0):
                     if len(assistant_tail) > 3:
                         assistant_tail.pop(0)
         elif rtype == "response_item" and pt in ("function_call", "custom_tool_call"):
-            last_ur_sig = last_tc_sig = None
             if not in_call_batch:
                 call_batch += 1
                 in_call_batch = True
