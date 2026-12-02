@@ -1867,14 +1867,14 @@
         "source": "cache_by_harness"
       },
       "efficiency": {
-        "raw": "0.00M overhead/load (18 skills)",
-        "score": 0.9995,
+        "raw": "0.00M overhead/load (102 loads across 18 skills)",
+        "score": 0.9996,
         "source": "skill_costs"
       },
       "quality": {
-        "raw": "58.2% eval win rate (17 skills)",
-        "score": 0.5824,
-        "source": "eval_win_rate"
+        "raw": "74.9% goal completion (51 reviewed)",
+        "score": 0.749,
+        "source": "facets"
       },
       "reliability": {
         "raw": "2.16 errors/session (134 / 62)",
@@ -1882,11 +1882,43 @@
         "source": "transcripts"
       },
       "trigger": {
+        "raw": "80.2% unnudged (86 loads across 18 skills)",
+        "score": 0.8024,
+        "source": "hook_forced"
+      }
+    },
+    "eval_axes": {
+      "eval_win_rate": {
+        "raw": "58.2% eval win rate (17 skills)",
+        "score": 0.5824,
+        "source": "eval_win_rate"
+      },
+      "trigger_f1": {
         "raw": "F1 0.760 (9 skill-deciders)",
         "score": 0.76,
         "source": "trigger_evals"
       }
     },
+    "eval_radar": {
+      "axes": {
+        "eval_win_rate": {
+          "raw": "58.2% eval win rate (17 skills)",
+          "score": 0.5824,
+          "source": "eval_win_rate"
+        },
+        "trigger_f1": {
+          "raw": "F1 0.760 (9 skill-deciders)",
+          "score": 0.76,
+          "source": "trigger_evals"
+        }
+      },
+      "order": [
+        "eval_win_rate",
+        "trigger_f1"
+      ]
+    },
+    "mean_score": 0.7648,
+    "mean_score_pct": 76.5,
     "order": [
       "quality",
       "trigger",

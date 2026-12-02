@@ -6,32 +6,162 @@ recommendations for skills or hooks the user already improved mid-window.
 """
 import datetime
 import html
+import math
 import os
 import subprocess
 
 from debrief_common import canon_skill, safe_float, safe_int, ts_to_epoch
 from debrief_hook_health import session_hook_problems
 
+MIN_CHANGEPOINT_LOADS = 5
 
-def _git_last_edit(path):
-    """Return (epoch, short_sha) for the latest git commit touching path, or (None, None)."""
-    target = os.path.abspath(path)
-    cwd = target if os.path.isdir(target) else os.path.dirname(target)
-    if not os.path.isdir(cwd):
-        return None, None
+# Two-sided alpha=0.05 Student-t critical values keyed by degrees of freedom.
+_T_CRIT_95_TABLE = (
+    (1.0, 12.706), (2.0, 4.303), (3.0, 3.182), (4.0, 2.776),
+    (5.0, 2.571), (6.0, 2.447), (7.0, 2.365), (8.0, 2.306),
+    (9.0, 2.262), (10.0, 2.228), (12.0, 2.179), (15.0, 2.131),
+    (20.0, 2.086), (30.0, 2.042), (60.0, 2.000), (120.0, 1.980),
+)
+
+
+def _t_critical_95(df):
+    """Two-sided 95% Student-t critical value for df >= 1 (linear interpolation on 1/df)."""
+    if not math.isfinite(df) or df <= 1.0:
+        return _T_CRIT_95_TABLE[0][1]
+    if df >= 120.0:
+        return 1.960
+    for idx in range(len(_T_CRIT_95_TABLE) - 1):
+        d0, t0 = _T_CRIT_95_TABLE[idx]
+        d1, t1 = _T_CRIT_95_TABLE[idx + 1]
+        if d0 <= df <= d1:
+            inv0, inv1, inv = 1.0 / d0, 1.0 / d1, 1.0 / df
+            frac = (inv - inv0) / (inv1 - inv0)
+            return t0 + frac * (t1 - t0)
+    return 1.960
+
+
+def _welch_significant(pre_vals, post_vals, min_delta):
+    """Return +1 (improved), -1 (regressed), or 0 (not significant) via Welch's t + practical delta."""
+    n1, n2 = len(pre_vals), len(post_vals)
+    if n1 < MIN_CHANGEPOINT_LOADS or n2 < MIN_CHANGEPOINT_LOADS:
+        return 0
+    m1 = sum(pre_vals) / float(n1)
+    m2 = sum(post_vals) / float(n2)
+    diff = m1 - m2  # positive = lower in post (improved)
+    if abs(diff) < min_delta:
+        return 0
+    v1 = sum((x - m1) ** 2 for x in pre_vals) / float(n1 - 1)
+    v2 = sum((y - m2) ** 2 for y in post_vals) / float(n2 - 1)
+    s1 = v1 / float(n1)
+    s2 = v2 / float(n2)
+    se = math.sqrt(s1 + s2)
+    if se == 0.0:
+        return 1 if diff > 0 else -1
+    denom = ((s1 ** 2) / float(n1 - 1)) + ((s2 ** 2) / float(n2 - 1))
+    df = ((s1 + s2) ** 2) / denom if denom > 0 else float(min(n1, n2) - 1)
+    t_stat = abs(diff) / se
+    if t_stat >= _t_critical_95(df):
+        return 1 if diff > 0 else -1
+    return 0
+
+
+def _prop_z_significant(pre_hits, pre_n, post_hits, post_n, min_delta_pct=10.0):
+    """Two-proportion z-test (alpha=0.05) + practical delta for forced_pct."""
+    if pre_n < MIN_CHANGEPOINT_LOADS or post_n < MIN_CHANGEPOINT_LOADS:
+        return 0
+    p1 = float(pre_hits) / float(pre_n)
+    p2 = float(post_hits) / float(post_n)
+    diff_pct = (p1 - p2) * 100.0  # positive = forced_pct dropped (improved)
+    if abs(diff_pct) < min_delta_pct:
+        return 0
+    p_pool = float(pre_hits + post_hits) / float(pre_n + post_n)
+    se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / float(pre_n) + 1.0 / float(post_n))))
+    if se == 0.0:
+        return 0
+    if abs(p1 - p2) / se >= 1.96:
+        return 1 if diff_pct > 0 else -1
+    return 0
+
+
+def _git_has_non_ws_diff(cwd, full_sha, target):
+    """Return True if commit full_sha changed non-whitespace content under target."""
     try:
-        out = subprocess.check_output(
-            ["git", "-C", cwd, "log", "-1", "--format=%ct,%h", "--", target],
+        patch = subprocess.check_output(
+            [
+                "git", "-C", cwd, "diff-tree", "-r", "--no-commit-id", "--root",
+                "-m", "--first-parent", "-w", "--ignore-blank-lines", "--patch",
+                full_sha, "--", target,
+            ],
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=5,
         ).strip()
-        if out and "," in out:
-            ep_s, sha = out.split(",", 1)
-            return float(ep_s), sha.strip() or None
+        return bool(patch)
+    except Exception:
+        return True
+
+
+def _git_last_edit(path):
+    """Return (epoch, short_sha, full_sha) for latest non-whitespace commit touching path."""
+    target = os.path.abspath(path)
+    cwd = target if os.path.isdir(target) else os.path.dirname(target)
+    if not os.path.isdir(cwd):
+        return None, None, None
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", cwd, "log", "-n", "20", "-w", "--format=%ct,%H,%h", "--", target],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        fallback = None
+        for line in out.splitlines():
+            parts = line.strip().split(",", 2)
+            if len(parts) != 3:
+                continue
+            ep_s, full_sha, short_sha = parts[0], parts[1].strip(), parts[2].strip()
+            try:
+                ep = float(ep_s)
+            except ValueError:
+                continue
+            if fallback is None:
+                fallback = (ep, short_sha or None, full_sha or None)
+            if full_sha and _git_has_non_ws_diff(cwd, full_sha, target):
+                return ep, short_sha or None, full_sha
+        if fallback is not None:
+            return fallback
     except Exception:
         pass
-    return None, None
+    return None, None, None
+
+
+def _git_pre_edit_bytes(file_path, full_sha):
+    """Read byte length of file_path at <full_sha>^ via git show; return None on failure."""
+    if not (file_path and full_sha):
+        return None
+    fdir = os.path.dirname(os.path.abspath(file_path))
+    if not os.path.isdir(fdir):
+        return None
+    try:
+        top = subprocess.check_output(
+            ["git", "-C", fdir, "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if not top:
+            return None
+        rel = os.path.relpath(os.path.realpath(file_path), os.path.realpath(top)).replace(os.sep, "/")
+        if rel.startswith(".."):
+            return None
+        raw = subprocess.check_output(
+            ["git", "-C", top, "show", f"{full_sha}^:{rel}"],
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return len(raw)
+    except Exception:
+        return None
 
 
 def _iso_utc(epoch):
@@ -40,15 +170,39 @@ def _iso_utc(epoch):
     return datetime.datetime.fromtimestamp(float(epoch), tz=datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def _edit_info(path):
-    ep, sha = _git_last_edit(path)
+def _latest_mtime(path):
+    """Latest file mtime for a file or recursively within a directory."""
+    if os.path.isfile(path):
+        return float(os.path.getmtime(path))
+    best = None
+    if os.path.isdir(path):
+        for dp, _, fns in os.walk(path):
+            for fn in fns:
+                try:
+                    mt = float(os.path.getmtime(os.path.join(dp, fn)))
+                    if best is None or mt > best:
+                        best = mt
+                except OSError:
+                    continue
+    return best
+
+
+def _edit_info(path, skill_md_path=None):
+    ep, sha, full_sha = _git_last_edit(path)
     if ep is not None:
-        return {"edited_epoch": ep, "edited_at": _iso_utc(ep), "edited_sha": sha, "source": "git"}
+        info = {"edited_epoch": ep, "edited_at": _iso_utc(ep), "edited_sha": sha, "source": "git"}
+        if skill_md_path and full_sha:
+            pre_bytes = _git_pre_edit_bytes(skill_md_path, full_sha)
+            if pre_bytes is not None:
+                info["pre_edit_bytes"] = pre_bytes
+        return info
     try:
-        mt = float(os.path.getmtime(path))
-        return {"edited_epoch": mt, "edited_at": _iso_utc(mt), "edited_sha": None, "source": "mtime"}
+        mt = _latest_mtime(path)
+        if mt is not None:
+            return {"edited_epoch": mt, "edited_at": _iso_utc(mt), "edited_sha": None, "source": "mtime"}
     except OSError:
-        return None
+        pass
+    return None
 
 
 def _scan_skill_files(skills_dirs, repo_paths):
@@ -79,11 +233,12 @@ def _scan_skill_files(skills_dirs, repo_paths):
 
 
 def discover_changepoints(skills_dirs=None, repo_paths=None):
-    """Discover last-edit timestamps/SHAs for each skill and for hooks/."""
+    """Discover last-edit timestamps/SHAs for each skill directory and for hooks/."""
     skill_files = _scan_skill_files(skills_dirs, repo_paths)
     skills_cp = {}
     for sk, fp in sorted(skill_files.items()):
-        info = _edit_info(fp)
+        skill_dir = os.path.dirname(fp)
+        info = _edit_info(skill_dir, skill_md_path=fp)
         if info:
             skills_cp[sk] = info
 
@@ -129,42 +284,74 @@ def _session_epoch(meta):
     return 0.0
 
 
-def _bucket_stats(sess_list, hook_loads, hook_forced, skill_bytes):
+def _session_skill_turns(meta, skill_name):
+    """Post-load turns for skill_name (prefers turns_after_skill_load, then assistant_messages, then prompts)."""
+    raw_tasl = meta.get("turns_after_skill_load")
+    if isinstance(raw_tasl, dict) and skill_name:
+        for k, v in raw_tasl.items():
+            if canon_skill(k) == skill_name:
+                return max(1, safe_int(v, 1))
+    asst = safe_int(meta.get("assistant_messages"), 0)
+    if asst > 0:
+        return asst
+    return max(1, safe_int(meta.get("prompts"), 1))
+
+
+def _bucket_stats(sess_list, hook_loads, hook_forced, skill_bytes, skill_name=None):
     n = len(sess_list)
     if n == 0:
-        return {"loads": 0, "errors_per_session": None, "redirects_per_session": None, "forced_pct": None, "overhead_per_load": None}
-    errs = sum(sum((m.get("errors") or {}).values()) for m in sess_list)
-    redirs = sum(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0) for m in sess_list)
+        return {
+            "loads": 0, "errors_per_session": None, "redirects_per_session": None,
+            "forced_pct": None, "overhead_per_load": None,
+        }
+    err_vals = [float(sum((m.get("errors") or {}).values())) for m in sess_list]
+    red_vals = [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in sess_list]
     forced_pct = round(100.0 * hook_forced / hook_loads, 1) if hook_loads > 0 else None
     ov = None
     if skill_bytes and skill_bytes > 0:
         tok_sz = skill_bytes / 4.0
-        turns = sum(max(1, safe_int(m.get("prompts"), 1)) for m in sess_list)
+        turns = sum(_session_skill_turns(m, skill_name) for m in sess_list)
         ov = round((tok_sz * turns) / n, 1)
     return {
         "loads": n,
-        "errors_per_session": round(errs / n, 2),
-        "redirects_per_session": round(redirs / n, 2),
+        "errors_per_session": round(sum(err_vals) / n, 2),
+        "redirects_per_session": round(sum(red_vals) / n, 2),
         "forced_pct": forced_pct,
         "overhead_per_load": ov,
     }
 
 
-def _classify_verdict(pre, post):
-    if safe_int(post.get("loads"), 0) < 3:
+def _classify_verdict(pre, post, pre_samples=None, post_samples=None):
+    if safe_int(post.get("loads"), 0) < MIN_CHANGEPOINT_LOADS:
         return "awaiting_data"
-    if safe_int(pre.get("loads"), 0) < 1:
-        return "post_only"
+    if safe_int(pre.get("loads"), 0) < MIN_CHANGEPOINT_LOADS:
+        return "insufficient_baseline"
     improved = 0
     regressed = 0
-    for key, tol in (("errors_per_session", 0.3), ("redirects_per_session", 0.15), ("forced_pct", 10.0)):
-        pv, cv = pre.get(key), post.get(key)
-        if pv is None or cv is None:
-            continue
-        if pv - cv >= tol:
-            improved += 1
-        elif cv - pv >= tol:
-            regressed += 1
+    if pre_samples is not None and post_samples is not None:
+        checks = (
+            _welch_significant(pre_samples["errors"], post_samples["errors"], 0.3),
+            _welch_significant(pre_samples["redirects"], post_samples["redirects"], 0.15),
+            _prop_z_significant(
+                pre_samples["hook_forced"], pre_samples["hook_loads"],
+                post_samples["hook_forced"], post_samples["hook_loads"],
+                10.0,
+            ),
+        )
+        for sig in checks:
+            if sig > 0:
+                improved += 1
+            elif sig < 0:
+                regressed += 1
+    else:
+        for key, tol in (("errors_per_session", 0.3), ("redirects_per_session", 0.15), ("forced_pct", 10.0)):
+            pv, cv = pre.get(key), post.get(key)
+            if pv is None or cv is None:
+                continue
+            if pv - cv >= tol:
+                improved += 1
+            elif cv - pv >= tol:
+                regressed += 1
     if improved > 0 and regressed == 0:
         return "improved"
     if regressed > 0 and improved == 0:
@@ -176,7 +363,14 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
     """Split each edited skill (and hooks/) into pre-edit vs post-edit buckets."""
     metas_list = list(metas_values or [])
     if not metas_list or not isinstance(changepoints, dict):
-        return {"skills": {}, "hooks": None, "summary": {"skills_edited_in_window": 0, "improved": 0, "awaiting_data": 0, "unchanged": 0, "regressed": 0}}
+        return {
+            "skills": {},
+            "hooks": None,
+            "summary": {
+                "skills_edited_in_window": 0, "improved": 0, "awaiting_data": 0,
+                "insufficient_baseline": 0, "unchanged": 0, "regressed": 0,
+            },
+        }
 
     epochs = [_session_epoch(m) for m in metas_list if _session_epoch(m) > 0]
     min_ep = min(epochs) if epochs else 0.0
@@ -211,16 +405,12 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
                 hook_by_skill.setdefault(sk, []).append((ts_ep, forced))
 
     skills_out = {}
-    counts = {"improved": 0, "awaiting_data": 0, "unchanged": 0, "regressed": 0, "post_only": 0}
+    counts = {"improved": 0, "awaiting_data": 0, "insufficient_baseline": 0, "unchanged": 0, "regressed": 0}
     for sk, cp in sorted((changepoints.get("skills") or {}).items()):
         ed = cp.get("edited_epoch") or 0.0
         sess_pairs = by_skill.get(sk) or []
         if not sess_pairs:
             continue
-        # Inside git, track any edit occurring after >=1 pre-edit session (including
-        # brand-new commits with 0 post-edit sessions yet -> awaiting_data). Outside
-        # git (file mtime fallback), require sessions on both sides so a fresh clone/copy
-        # never falsely suppresses recommendations.
         has_pre = any(ep > 0 and ep < ed for ep, _ in sess_pairs)
         has_post = any(ep >= ed for ep, _ in sess_pairs)
         in_window = (ed >= min_ep and ed <= max_ep + 86400) or (since_epoch and ed >= since_epoch)
@@ -235,16 +425,32 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
         pre_hf = sum(1 for t, f in h_ev if t < ed and f)
         post_hl = sum(1 for t, _ in h_ev if t >= ed)
         post_hf = sum(1 for t, f in h_ev if t >= ed and f)
-        sz = safe_int((skill_sizes or {}).get(sk), 0)
-        pre_st = _bucket_stats(pre_s, pre_hl, pre_hf, sz)
-        post_st = _bucket_stats(post_s, post_hl, post_hf, sz)
-        verdict = _classify_verdict(pre_st, post_st)
+        post_sz = safe_int((skill_sizes or {}).get(sk), 0)
+        pre_raw = cp.get("pre_edit_bytes")
+        pre_sz = safe_int(pre_raw, 0) if pre_raw is not None else post_sz
+        pre_st = _bucket_stats(pre_s, pre_hl, pre_hf, pre_sz, skill_name=sk)
+        post_st = _bucket_stats(post_s, post_hl, post_hf, post_sz, skill_name=sk)
+        pre_samples = {
+            "errors": [float(sum((m.get("errors") or {}).values())) for m in pre_s],
+            "redirects": [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in pre_s],
+            "hook_loads": pre_hl,
+            "hook_forced": pre_hf,
+        }
+        post_samples = {
+            "errors": [float(sum((m.get("errors") or {}).values())) for m in post_s],
+            "redirects": [float(safe_int((m.get("interjection_reasons") or {}).get("redirect_goal"), 0)) for m in post_s],
+            "hook_loads": post_hl,
+            "hook_forced": post_hf,
+        }
+        verdict = _classify_verdict(pre_st, post_st, pre_samples=pre_samples, post_samples=post_samples)
         counts[verdict] = counts.get(verdict, 0) + 1
         skills_out[sk] = {
             "edited_epoch": ed,
             "edited_at": cp.get("edited_at"),
             "edited_sha": cp.get("edited_sha"),
             "source": cp.get("source"),
+            "pre_edit_bytes": pre_sz if pre_sz > 0 else None,
+            "post_edit_bytes": post_sz if post_sz > 0 else None,
             "pre": pre_st,
             "post": post_st,
             "verdict": verdict,
@@ -257,20 +463,17 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
         pre_m = [m for m in metas_list if _session_epoch(m) < hed]
         post_m = [m for m in metas_list if _session_epoch(m) >= hed]
         if pre_m and (hed >= min_ep and hed <= max_ep + 86400):
-            def _hblk(ml):
-                if not ml:
-                    return None
-                hb = sum(session_hook_problems(m) for m in ml)
-                return round(hb / len(ml), 3)
-            pre_hb, post_hb = _hblk(pre_m), _hblk(post_m)
-            if len(post_m) < 3:
+            pre_vals = [float(session_hook_problems(m)) for m in pre_m]
+            post_vals = [float(session_hook_problems(m)) for m in post_m]
+            pre_hb = round(sum(pre_vals) / len(pre_vals), 3) if pre_vals else None
+            post_hb = round(sum(post_vals) / len(post_vals), 3) if post_vals else None
+            if len(post_m) < MIN_CHANGEPOINT_LOADS:
                 h_verdict = "awaiting_data"
-            elif pre_hb is not None and post_hb is not None and (pre_hb - post_hb) >= 0.1:
-                h_verdict = "improved"
-            elif pre_hb is not None and post_hb is not None and (post_hb - pre_hb) >= 0.1:
-                h_verdict = "regressed"
+            elif len(pre_m) < MIN_CHANGEPOINT_LOADS:
+                h_verdict = "insufficient_baseline"
             else:
-                h_verdict = "unchanged"
+                hsig = _welch_significant(pre_vals, post_vals, 0.1)
+                h_verdict = "improved" if hsig > 0 else ("regressed" if hsig < 0 else "unchanged")
             hooks_out = {
                 "edited_epoch": hed,
                 "edited_at": hcp.get("edited_at"),
@@ -287,6 +490,7 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             "skills_edited_in_window": len(skills_out),
             "improved": counts["improved"],
             "awaiting_data": counts["awaiting_data"],
+            "insufficient_baseline": counts["insufficient_baseline"],
             "unchanged": counts["unchanged"],
             "regressed": counts["regressed"],
         },
@@ -310,6 +514,7 @@ def render_changepoint_card(agg):
     badges = {
         "improved": ("IMPROVED", "var(--evidence-ink)"),
         "awaiting_data": ("AWAITING DATA", "var(--muted)"),
+        "insufficient_baseline": ("INSUFFICIENT BASELINE", "var(--muted)"),
         "unchanged": ("UNCHANGED", "var(--direction)"),
         "regressed": ("REGRESSED", "var(--adverse-ink)"),
     }

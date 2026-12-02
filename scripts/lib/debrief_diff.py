@@ -13,6 +13,17 @@ from debrief_radar import compare_radar_profiles, compute_radar_profile
 
 SNAPSHOT_SCHEMA_VERSION = 1
 
+_MIN_VERIFY_SAMPLES = 5
+_METRIC_MIN_MARGINS = {
+    "errors_per_session": 0.05,
+    "forced_pct": 5.0,
+    "redirect_rate_per_session": 0.05,
+    "redirect_per_session": 0.05,
+    "eval_win_rate": 0.02,
+    "trigger_f1": 0.02,
+}
+_EVAL_METRICS = frozenset({"eval_win_rate", "trigger_f1", "eval_mean_win_rate", "trigger_mean_f1"})
+
 
 def _fail(msg, code=2):
     sys.stderr.write(str(msg).rstrip("\n") + "\n")
@@ -185,6 +196,7 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
                 for entries in tval.values():
                     if isinstance(entries, list) and entries:
                         sha = (entries[-1] or {}).get("skill_sha") or sha
+        redirs = safe_int(row.get("redirect_interjections"), 0)
         out[sk] = {
             "mined_loads": loads,
             "hook_loads": safe_int(row.get("hook_loads"), 0),
@@ -192,7 +204,8 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
             "overhead_tokens": round(tax, 1),
             "overhead_per_load": round(tax / loads, 1) if loads > 0 else None,
             "errors_per_session": row.get("error_rate_per_session"),
-            "redirect_interjections": safe_int(row.get("redirect_interjections"), 0),
+            "redirect_interjections": redirs,
+            "redirect_rate_per_session": round(redirs / float(loads), 4) if loads > 0 else None,
             "papercut_open": safe_int(row.get("papercut_open"), 0),
             "papercut_fixed": safe_int(row.get("papercut_fixed"), 0),
             "eval_win_rate": row.get("eval_win_rate"),
@@ -215,7 +228,7 @@ def _pick_target_metric(action, target, sm_map, kpis):
             return {"name": "errors_per_session", "baseline": sm["errors_per_session"], "direction": "min", "skill": target}
         if sm.get("eval_win_rate") is not None:
             return {"name": "eval_win_rate", "baseline": sm["eval_win_rate"], "direction": "max", "skill": target}
-        return {"name": "redirect_interjections", "baseline": sm.get("redirect_interjections"), "direction": "min", "skill": target}
+        return {"name": "redirect_rate_per_session", "baseline": sm.get("redirect_rate_per_session"), "direction": "min", "skill": target}
     if action == "create":
         return {"name": "redirect_per_session", "baseline": kpis.get("redirect_per_session"), "direction": "min", "skill": None}
     return {"name": "errors_per_session", "baseline": kpis.get("errors_per_session"), "direction": "min", "skill": None}
@@ -366,34 +379,58 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
             changed = True
             evidence.append(f"git commits touching {check_rel}: {', '.join(commits[:3])}")
 
-    # 2. Check target metric movement
+    # 2. Check target metric movement (rates + practical minimum margins + sample floor)
     tm = rec.get("target_metric") or {}
     mname = tm.get("name")
     base_v = tm.get("baseline")
     direction = tm.get("direction") or "min"
     sk = tm.get("skill")
     if sk:
-        curr_v = (curr_sm or {}).get(mname)
-        sample_n = safe_int((curr_sm or {}).get("mined_loads"), 0)
+        if mname == "redirect_interjections":
+            # Upgrade legacy raw-count snapshots to per-session redirect rate so fewer sessions never falsely verify.
+            p_loads = safe_int((prev_sm or {}).get("mined_loads"), 0)
+            c_loads = safe_int((curr_sm or {}).get("mined_loads"), 0)
+            if p_loads > 0 and c_loads > 0:
+                mname = "redirect_rate_per_session"
+                base_v = round(safe_float(base_v, 0.0) / float(p_loads), 4)
+                curr_v = (curr_sm or {}).get("redirect_rate_per_session")
+                if curr_v is None:
+                    curr_v = round(safe_float((curr_sm or {}).get("redirect_interjections"), 0.0) / float(c_loads), 4)
+            else:
+                curr_v = None
+        elif mname == "redirect_rate_per_session":
+            curr_v = (curr_sm or {}).get("redirect_rate_per_session")
+            if curr_v is None and curr_sm and safe_int(curr_sm.get("mined_loads"), 0) > 0:
+                curr_v = round(safe_float(curr_sm.get("redirect_interjections"), 0.0) / float(curr_sm["mined_loads"]), 4)
+        else:
+            curr_v = (curr_sm or {}).get(mname)
+        sample_n = safe_int((curr_sm or {}).get("hook_loads" if mname == "forced_pct" else "mined_loads"), 0)
         noise = safe_float((curr_sm or {}).get("eval_noise_band"), 0.0) if mname == "eval_win_rate" else 0.0
     else:
         curr_v = (curr_snap.get("kpis") or {}).get(mname)
-        sample_n = safe_int((curr_snap.get("kpis") or {}).get("top_level_sessions"), 0)
+        kpis_curr = curr_snap.get("kpis") or {}
+        sample_n = safe_int(kpis_curr.get("top_level_sessions"), safe_int(kpis_curr.get("total_sessions"), 0))
         noise = 0.0
 
+    needs_sample_floor = mname not in _EVAL_METRICS
     improved = None
     metric_delta = None
     if base_v is not None and curr_v is not None:
         metric_delta = round(float(curr_v) - float(base_v), 4)
-        margin = max(noise, 0.02 if mname in ("eval_win_rate", "trigger_f1") else 0.0)
-        if direction == "max":
-            improved = (float(curr_v) - float(base_v)) > margin
+        if mname == "overhead_per_load":
+            base_margin = max(1000.0, abs(float(base_v)) * 0.05)
         else:
-            improved = (float(base_v) - float(curr_v)) > margin
+            base_margin = _METRIC_MIN_MARGINS.get(mname, 0.05)
+        margin = max(noise, base_margin)
+        diff_val = (float(curr_v) - float(base_v)) if direction == "max" else (float(base_v) - float(curr_v))
+        if noise > 0 and margin == noise:
+            improved = diff_val > margin
+        else:
+            improved = round(diff_val, 6) >= margin
 
     prev_carry = safe_int(rec.get("carry_over_count"), 0)
     if changed:
-        if sample_n < 3 and improved is not True:
+        if needs_sample_floor and sample_n < _MIN_VERIFY_SAMPLES:
             status = "implemented_pending_data"
         elif improved is True:
             status = "implemented_verified"
@@ -401,7 +438,7 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
             status = "implemented_ineffective"
         carry = 0
     else:
-        if improved is True:
+        if improved is True and (not needs_sample_floor or sample_n >= _MIN_VERIFY_SAMPLES):
             status = "resolved_externally"
             carry = 0
         else:

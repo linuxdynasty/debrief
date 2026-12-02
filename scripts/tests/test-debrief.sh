@@ -483,8 +483,8 @@ by_sk = {r["skill"]: r for r in costs["per_skill"]}
 assert by_sk["expensive-skill"]["attributed_tokens_total"] > by_sk["cheap-skill"]["attributed_tokens_total"], by_sk
 assert by_sk["expensive-skill"]["attributed_errors"] == 2.5 and by_sk["expensive-skill"]["error_rate_per_session"] == 1.25, by_sk
 assert by_sk["expensive-skill"]["attributed_cache_read"] == 6100.0 and by_sk["expensive-skill"]["attributed_cache_write"] == 1025.0, by_sk
-assert by_sk["expensive-skill"]["median_gap_s"] == 10.0 and by_sk["expensive-skill"]["median_duration_min"] == 4.0, by_sk
-assert by_sk["expensive-skill"]["estimated_context_tax_tokens"] == 5000.0 and by_sk["cheap-skill"]["estimated_context_tax_tokens"] == 1200.0, by_sk
+assert by_sk["expensive-skill"]["median_gap_s"] == 11.0 and by_sk["expensive-skill"]["median_duration_min"] == 2.4, by_sk
+assert by_sk["expensive-skill"]["estimated_context_tax_tokens"] == 3350.0 and by_sk["cheap-skill"]["estimated_context_tax_tokens"] == 894.0, by_sk
 assert costs["unattributed"]["sessions"] == 1 and costs["totals"]["tokens_in"] == 9500, costs
 tin = sum(r["attributed_tokens_in"] for r in costs["per_skill"]) + costs["unattributed"]["tokens_in"]
 tout = sum(r["attributed_tokens_out"] for r in costs["per_skill"]) + costs["unattributed"]["tokens_out"]

@@ -120,6 +120,9 @@ def repo_stats(metas, children):
         "errors": 0,
         "tokens_total": 0,
         "unattributed_sessions": 0,
+        "unattributed_errors": 0,
+        "unattributed_redirects": 0,
+        "unattributed_debugging": 0,
         "interjections": 0,
         "reasons": Counter(),
         "skills": Counter(),
@@ -146,16 +149,21 @@ def repo_stats(metas, children):
         p = safe_int(m.get("prompts"), 0)
         row["prompts"] += p
         row["tool_calls"] += safe_int(m.get("tool_calls"), 0)
-        row["errors"] += sum(safe_int(v, 0) for v in (m.get("errors") or {}).values())
+        sess_errs = sum(safe_int(v, 0) for v in (m.get("errors") or {}).values())
+        row["errors"] += sess_errs
         row["tokens_total"] += safe_int(m.get("tokens_in"), 0) + safe_int(m.get("tokens_out"), 0)
         if is_main and p > 1:
             row["interjections"] += p - 1
         skills = {canon_skill(s) for s in (m.get("skill_loads") or []) if canon_skill(s)}
+        ij_map = m.get("interjection_reasons") or {}
         if not skills:
             row["unattributed_sessions"] += 1
+            row["unattributed_errors"] += sess_errs
+            row["unattributed_redirects"] += safe_int(ij_map.get("redirect_goal"), 0)
+            row["unattributed_debugging"] += safe_int(ij_map.get("debugging"), 0)
         for sk in skills:
             row["skills"][sk] += 1
-        for rk, rv in (m.get("interjection_reasons") or {}).items():
+        for rk, rv in ij_map.items():
             cnt = safe_int(rv, 0)
             if cnt > 0:
                 row["reasons"][rk] += cnt
@@ -172,6 +180,9 @@ def repo_stats(metas, children):
             "errors": r["errors"],
             "tokens_total": r["tokens_total"],
             "unattributed_sessions": r["unattributed_sessions"],
+            "unattributed_errors": r["unattributed_errors"],
+            "unattributed_redirects": r["unattributed_redirects"],
+            "unattributed_debugging": r["unattributed_debugging"],
             "interjections": r["interjections"],
             "interjection_reasons": dict(r["reasons"]),
             "top_interjection_reason": top_reason,
@@ -287,51 +298,53 @@ def build_skill_recommendations(
             used_skills.add(sk)
         cp_info = cp_skills.get(sk)
         cp_note = ""
-        is_post_edit = False
+        suppress_operational = False
         if cp_info:
             if cp_info.get("verdict") == "awaiting_data":
-                # Edited recently inside the window with <3 post-edit sessions: do not nag from stale pre-edit history.
-                continue
-            post = cp_info.get("post") or {}
-            if safe_int(post.get("loads"), 0) >= 3:
-                is_post_edit = True
-                mined = safe_int(post.get("loads"), 0)
-                sha_lbl = cp_info.get("edited_sha") or str(cp_info.get("edited_at") or "")[:10]
-                cp_note = f" (post-edit since {sha_lbl}, {mined} sess)"
-                row = dict(row)
-                if post.get("forced_pct") is not None:
-                    row["forced_pct"] = post["forced_pct"]
-                if post.get("errors_per_session") is not None:
-                    row["error_rate_per_session"] = post["errors_per_session"]
-                if post.get("redirects_per_session") is not None:
-                    row["redirect_interjections"] = round(post["redirects_per_session"] * mined)
-                if post.get("overhead_per_load") is not None:
-                    row["estimated_context_tax_tokens"] = post["overhead_per_load"] * mined
-        need = 3 if is_post_edit else 5
+                # Edited recently with <5 post-edit sessions: suppress stale pre-edit operational
+                # nags, but still evaluate failing blind A/B evals and open papercuts.
+                suppress_operational = True
+            else:
+                post = cp_info.get("post") or {}
+                if safe_int(post.get("loads"), 0) >= 5:
+                    mined = safe_int(post.get("loads"), 0)
+                    sha_lbl = cp_info.get("edited_sha") or str(cp_info.get("edited_at") or "")[:10]
+                    cp_note = f" (post-edit since {sha_lbl}, {mined} sess)"
+                    row = dict(row)
+                    if post.get("forced_pct") is not None:
+                        row["forced_pct"] = post["forced_pct"]
+                    if post.get("errors_per_session") is not None:
+                        row["error_rate_per_session"] = post["errors_per_session"]
+                    if post.get("redirects_per_session") is not None:
+                        row["redirect_interjections"] = round(post["redirects_per_session"] * mined)
+                    if post.get("overhead_per_load") is not None:
+                        row["estimated_context_tax_tokens"] = post["overhead_per_load"] * mined
+        need = 5
         reasons = []
         suggestions = []
         is_review_diag = sk in _REVIEW_DIAGNOSTIC_SKILLS
-        fp = row.get("forced_pct")
-        if fp is not None and safe_int(row.get("hook_loads"), 0) >= 3 and safe_float(fp, 0.0) >= 25.0:
-            reasons.append(f"{fp}% nudged loads{cp_note}")
-            suggestions.append("tighten frontmatter description trigger keywords")
-        tax = safe_float(row.get("estimated_context_tax_tokens"), 0.0)
-        if tax >= 50_000_000:
-            sz = safe_int((skill_sizes or {}).get(sk), 0)
-            sz_note = f" (SKILL.md is {sz / 1024.0:.1f} KB)" if sz > 0 else ""
-            reasons.append(f"{_fmt_tok(tax)} skill overhead tokens{sz_note}{cp_note}")
-            suggestions.append("trim SKILL.md and move detailed tables/procedures into references/")
-        err_rate = safe_float(row.get("error_rate_per_session"), 0.0)
-        if not is_review_diag and mined >= need and err_rate >= 2.0:
-            reasons.append(f"{err_rate:.2f} errors/session{cp_note}")
-            suggestions.append("add explicit verification commands and recovery steps")
+        if not suppress_operational:
+            fp = row.get("forced_pct")
+            if fp is not None and safe_int(row.get("hook_loads"), 0) >= 3 and safe_float(fp, 0.0) >= 25.0:
+                reasons.append(f"{fp}% nudged loads{cp_note}")
+                suggestions.append("tighten frontmatter description trigger keywords")
+            tax = safe_float(row.get("estimated_context_tax_tokens"), 0.0)
+            if tax >= 50_000_000:
+                sz = safe_int((skill_sizes or {}).get(sk), 0)
+                sz_note = f" (SKILL.md is {sz / 1024.0:.1f} KB)" if sz > 0 else ""
+                reasons.append(f"{_fmt_tok(tax)} skill overhead tokens{sz_note}{cp_note}")
+                suggestions.append("trim SKILL.md and move detailed tables/procedures into references/")
+            err_rate = safe_float(row.get("error_rate_per_session"), 0.0)
+            if not is_review_diag and mined >= need and err_rate >= 2.0:
+                reasons.append(f"{err_rate:.2f} errors/session{cp_note}")
+                suggestions.append("add explicit verification commands and recovery steps")
+            redirs = safe_int(row.get("redirect_interjections"), 0)
+            if not is_review_diag and mined >= need and redirs >= need and (redirs / float(mined)) >= 0.30:
+                reasons.append(f"{redirs} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
+                suggestions.append("add a concise pre-flight checklist so the agent stays on goal")
         if safe_int(row.get("papercut_open"), 0) > 0:
             reasons.append(f"{safe_int(row.get('papercut_open'), 0)} open papercut issue(s)")
             suggestions.append("resolve open papercut issues tied to this skill")
-        redirs = safe_int(row.get("redirect_interjections"), 0)
-        if not is_review_diag and mined >= need and redirs >= need and (redirs / float(mined)) >= 0.30:
-            reasons.append(f"{redirs} goal-redirect interjections ({redirs / float(mined):.2f}/sess){cp_note}")
-            suggestions.append("add a concise pre-flight checklist so the agent stays on goal")
         wr = row.get("eval_win_rate")
         nb = row.get("eval_noise_band")
         pr = row.get("eval_pass_rate")
@@ -339,7 +352,7 @@ def build_skill_recommendations(
             wr_f = safe_float(wr, 0.0)
             nb_f = safe_float(nb, 0.0) if nb is not None else 0.0
             if wr_f < 0.4 and (wr_f + nb_f) < 0.5:
-                if allow_remove:
+                if allow_remove and not suppress_operational:
                     add(
                         "remove",
                         sk,
@@ -358,7 +371,7 @@ def build_skill_recommendations(
             elif wr_f <= 0.5 or wr_f <= nb_f:
                 reasons.append(f"A/B win rate {round(wr_f * 100)}% (±{round(nb_f * 100)}% noise) inconclusive")
                 suggestions.append("sharpen skill instructions or expand eval edge cases")
-        dom = pareto_dom_by_skill.get(sk)
+        dom = pareto_dom_by_skill.get(sk) if not suppress_operational else None
         if dom:
             peers = ", ".join(dom.get("dominated_by") or [])
             st = dom.get("stratum") or ""
@@ -405,19 +418,28 @@ def build_skill_recommendations(
                 "Block a second git push via hook when open P0/P1 threads remain unanswered, and arm a PR watcher after gh pr create.",
             )
 
-    # 2. CREATE: active repos with many skill-less sessions + friction, or high unattributed redirects/debugging.
+    # 2. CREATE: active repos with many skill-less sessions + unattributed-only friction.
     for r in repos:
         repo = r["repo"]
         if repo in _SYNTHETIC_REPOS:
             continue
-        unattr = r["unattributed_sessions"]
-        red = r["interjection_reasons"].get("redirect_goal", 0)
-        dbg = r["interjection_reasons"].get("debugging", 0)
-        if unattr >= 10 and (r["errors"] >= 20 or (red + dbg) >= 5):
+        unattr = safe_int(r.get("unattributed_sessions"), 0)
+        has_unattr = any(k in r for k in ("unattributed_errors", "unattributed_redirects", "unattributed_debugging"))
+        if has_unattr:
+            un_errs = safe_int(r.get("unattributed_errors"), 0)
+            red = safe_int(r.get("unattributed_redirects"), 0)
+            dbg = safe_int(r.get("unattributed_debugging"), 0)
+        elif safe_int(r.get("total_sessions"), unattr) == unattr:
+            un_errs = safe_int(r.get("errors"), 0)
+            red = safe_int((r.get("interjection_reasons") or {}).get("redirect_goal"), 0)
+            dbg = safe_int((r.get("interjection_reasons") or {}).get("debugging"), 0)
+        else:
+            un_errs, red, dbg = 0, 0, 0
+        if unattr >= 10 and (un_errs >= 20 or (red + dbg) >= 5):
             add(
                 "create",
                 f"{repo} workflow skill",
-                f"{unattr} sessions in {repo} ran with no skill loaded ({r['errors']:,} tool errors, {red} goal-redirects, {dbg} debugging follow-ups).",
+                f"{unattr} sessions in {repo} ran with no skill loaded ({un_errs:,} tool errors, {red} goal-redirects, {dbg} debugging follow-ups).",
                 f"Create a concise workflow skill or repo overlay for {repo} covering its build/test commands and common pitfalls.",
             )
     un_red = safe_int(unattributed_reasons.get("redirect_goal"), 0)

@@ -43,9 +43,9 @@ mkdir -p "${CACHE}/meta" "${CACHE}/facets"
 : >"${EMPTY_LOG}"
 
 # Seed pre-edit (5 days ago) and post-edit (1 day ago) sessions:
-#  - fixed-skill: 8 pre-edit sessions (4 errs/sess, 2 hook failures) -> 4 post-edit sessions (0 errs/sess, 0 hook failures) => IMPROVED, no MODIFY!
+#  - fixed-skill: 8 pre-edit sessions (4 errs/sess, 2 hook failures) -> 5 post-edit sessions (0 errs/sess, 0 hook failures) => IMPROVED, no MODIFY!
 #  - fresh-skill: 8 pre-edit sessions (4 errs/sess) -> 1 post-edit session (0 errs) => AWAITING DATA, no stale MODIFY!
-#  - still-bad:   6 pre-edit sessions (3 errs/sess) -> 4 post-edit sessions (4 errs/sess) => REGRESSED/UNCHANGED, MODIFY still fires with post-edit note!
+#  - still-bad:   6 pre-edit sessions (3 errs/sess) -> 5 post-edit sessions (4 errs/sess) => REGRESSED/UNCHANGED, MODIFY still fires with post-edit note!
 python3 -B - "${CACHE}/meta" "${T_EDIT}" <<'PY'
 import json, os, sys
 md, t_edit = sys.argv[1], int(sys.argv[2])
@@ -68,11 +68,11 @@ def emit(sk, tag, count, ep, errs, hblk):
             }, fh)
 
 emit("fixed-skill", "pre", 8, t_pre, 4, 2)
-emit("fixed-skill", "post", 4, t_post, 0, 0)
+emit("fixed-skill", "post", 5, t_post, 0, 0)
 emit("fresh-skill", "pre", 8, t_pre, 4, 1)
 emit("fresh-skill", "post", 1, t_post, 0, 0)
 emit("still-bad", "pre", 6, t_pre, 3, 0)
-emit("still-bad", "post", 4, t_post, 4, 0)
+emit("still-bad", "post", 5, t_post, 4, 0)
 PY
 
 # Edit an unused skill AFTER all sessions — --since-last-edit must ignore never-loaded skills
@@ -122,7 +122,7 @@ assert cp["hooks"]["pre"]["hook_problems_per_session"] > 0 and cp["hooks"]["post
 
 rec_targets_cp = {r["target"]: r for r in acp["skill_recommendations"]}
 assert "fixed-skill" not in rec_targets_cp, f"improved skill should not get stale MODIFY: {rec_targets_cp}"
-assert "fresh-skill" not in rec_targets_cp, f"recently edited skill (<3 post loads) should not get stale MODIFY: {rec_targets_cp}"
+assert "fresh-skill" not in rec_targets_cp, f"recently edited skill (<5 post loads) should not get stale MODIFY: {rec_targets_cp}"
 assert "still-bad" in rec_targets_cp, f"still-failing post-edit skill must stay recommended: {rec_targets_cp}"
 assert "post-edit since" in rec_targets_cp["still-bad"]["reason"]
 assert "errors/session" in rec_targets_cp["still-bad"]["reason"]
@@ -134,8 +134,8 @@ assert "unedited-small" not in rec_targets_cp, f"non-edited 4-load skill must st
 rec_targets_raw = {r["target"] for r in araw["skill_recommendations"]}
 assert "fixed-skill" in rec_targets_raw and "fresh-skill" in rec_targets_raw
 
-# --since-last-edit restricts total sessions to the 9 post-edit sessions (ignoring unused-skill edit)
-assert apost["meta"]["total_sessions"] == 9, apost["meta"]
+# --since-last-edit restricts total sessions to the 11 post-edit sessions (ignoring unused-skill edit)
+assert apost["meta"]["total_sessions"] == 11, apost["meta"]
 PY
 echo "ok - post-edit attribution suppresses stale MODIFY nags, tracks hooks impact, and honors flags"
 

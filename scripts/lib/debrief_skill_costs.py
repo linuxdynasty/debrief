@@ -11,8 +11,8 @@ Muse (main-session ``model_completed`` usage with fallback to subagent
 Scope rules:
 - Aggregate ALL metas (top-level and children); never inherit parent skills
   onto children — each record attributes only its own ``skill_loads``.
-- Per-harness token rollups reconcile exactly: attributed + unattributed =
-  harness totals = global totals (up to float rounding).
+- Per-harness token rollups reconcile exactly: attributed + pre_load +
+  unattributed = harness totals = global totals (up to float rounding).
 - Response gaps are tagged with their meta's harness; per-harness medians sit
   beside the global median. No cross-harness cost ranking is emitted anywhere.
 """
@@ -25,17 +25,9 @@ from debrief_common import canon_skill, gap_bucket, safe_int  # noqa: E402
 
 
 def default_skill_dirs(repo_paths=None, kit_root=None):
-    """Auto-discover existing global harness and repo-local skill directories."""
+    """Auto-discover existing skill dirs in canonical priority order (repo-local -> global -> kit)."""
     xdg_cfg = (os.environ.get("XDG_CONFIG_HOME") or "").strip() or os.path.expanduser("~/.config")
-    candidates = [
-        os.path.expanduser("~/.claude/skills"),
-        os.path.expanduser("~/.codex/skills"),
-        os.path.join(os.path.expanduser(xdg_cfg), "opencode", "skill"),
-        os.path.expanduser("~/.gemini/config/skills"),
-        os.path.expanduser("~/.agents/skills"),
-        os.path.expanduser("~/.cursor/skills"),
-        os.path.expanduser("~/.pi/agent/skills"),
-    ]
+    candidates = []
     for rp in repo_paths or []:
         rp_s = str(rp or "").strip()
         if not rp_s:
@@ -43,6 +35,15 @@ def default_skill_dirs(repo_paths=None, kit_root=None):
         base = os.path.expanduser(rp_s)
         for rel in (".claude/skills", ".agents/skills", ".cursor/skills", "skills"):
             candidates.append(os.path.join(base, rel))
+    candidates.extend([
+        os.path.expanduser("~/.claude/skills"),
+        os.path.expanduser("~/.codex/skills"),
+        os.path.join(os.path.expanduser(xdg_cfg), "opencode", "skill"),
+        os.path.expanduser("~/.gemini/config/skills"),
+        os.path.expanduser("~/.agents/skills"),
+        os.path.expanduser("~/.cursor/skills"),
+        os.path.expanduser("~/.pi/agent/skills"),
+    ])
     if kit_root:
         candidates.append(os.path.join(os.path.expanduser(str(kit_root)), "skills"))
 
@@ -65,10 +66,12 @@ def default_skill_dirs(repo_paths=None, kit_root=None):
     return roots
 
 
-def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None):
+def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collisions_out=None):
     """Map canonical skill name -> SKILL.md byte size across flat or layered skill dirs.
 
-    Explicit ``skills_dirs`` or ``DEBRIEF_SKILLS_DIRS`` strictly override auto-discovery.
+    Deterministic first-seen priority in canonical search order (direct children before
+    grouped subdirectories within each root). Explicit ``skills_dirs`` or
+    ``DEBRIEF_SKILLS_DIRS`` strictly override auto-discovery.
     """
     roots = []
     if skills_dirs:
@@ -81,33 +84,49 @@ def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None):
         roots = default_skill_dirs(repo_paths=repo_paths, kit_root=kit_root)
 
     sizes = {}
+    first_paths = {}
+
+    def _record(sk, md_path):
+        if not sk:
+            return
+        if sk in sizes:
+            if isinstance(collisions_out, dict):
+                collisions_out.setdefault(sk, [first_paths[sk]]).append(md_path)
+            return
+        try:
+            sizes[sk] = os.path.getsize(md_path)
+            first_paths[sk] = md_path
+        except OSError:
+            pass
+
     for sroot in roots:
         if not os.path.isdir(sroot):
             continue
-        for entry in sorted(os.listdir(sroot)):
+        try:
+            entries = sorted(os.listdir(sroot))
+        except OSError:
+            continue
+        nested_dirs = []
+        # Pass 1: direct <root>/<skill>/SKILL.md takes priority over nested groups.
+        for entry in entries:
             edir = os.path.join(sroot, entry)
             if not os.path.isdir(edir):
                 continue
             direct_md = os.path.join(edir, "SKILL.md")
             if os.path.isfile(direct_md):
-                sk = canon_skill(entry)
-                if sk:
-                    try:
-                        sizes[sk] = os.path.getsize(direct_md)
-                    except OSError:
-                        pass
+                _record(canon_skill(entry), direct_md)
+            else:
+                nested_dirs.append(edir)
+        # Pass 2: grouped <root>/<group>/<skill>/SKILL.md in sorted order.
+        for edir in nested_dirs:
+            try:
+                sub_entries = sorted(os.listdir(edir))
+            except OSError:
                 continue
-            for sname in sorted(os.listdir(edir)):
+            for sname in sub_entries:
                 md = os.path.join(edir, sname, "SKILL.md")
-                if not os.path.isfile(md):
-                    continue
-                sk = canon_skill(sname)
-                if not sk:
-                    continue
-                try:
-                    sizes[sk] = os.path.getsize(md)
-                except OSError:
-                    continue
+                if os.path.isfile(md):
+                    _record(canon_skill(sname), md)
     return sizes
 
 
@@ -159,14 +178,34 @@ def _normalize_sizes(skill_sizes):
     return sizes
 
 
+def _meta_compactions(meta):
+    """Total context compactions recorded on meta (top-level or nested under hook_health)."""
+    direct = safe_int(meta.get("compactions"), 0)
+    hh = meta.get("hook_health")
+    nested = safe_int(hh.get("compactions"), 0) if isinstance(hh, dict) else 0
+    return max(0, direct, nested)
+
+
+def _effective_context_tax(skill_bytes, raw_turns, total_turns, tin, cr, compactions):
+    """Cache-weighted and compaction-capped context tax estimate in equivalent fresh tokens."""
+    eff_turns = float(max(1, raw_turns))
+    if compactions > 0:
+        base_total = max(float(total_turns or 0), eff_turns)
+        epoch_cap = max(1.0, base_total / float(compactions + 1))
+        eff_turns = min(eff_turns, epoch_cap)
+    cache_ratio = min(1.0, cr / tin) if (tin > 0.0 and cr > 0.0) else 0.0
+    subsequent_weight = (1.0 - cache_ratio) + 0.1 * cache_ratio
+    weighted_turns = 1.0 + max(0.0, eff_turns - 1.0) * subsequent_weight
+    return (skill_bytes / 4.0) * weighted_turns
+
+
 def attribute_skill_costs(metas, skill_sizes=None):
     """Attribute tokens, cache, context tax, latency, and errors across ALL metas.
 
-    ``metas`` is an iterable of Stage 1 meta dicts. ``skill_sizes`` is an
-    optional dict mapping canonical skill names to ``SKILL.md`` byte sizes
-    (default ``None`` for backward compatibility). Returns a dict with
-    ``per_skill`` (sorted by attributed token total, desc), ``by_harness``,
-    ``unattributed``, ``totals``, ``mined_skills``, and ``caveats``.
+    Reconciles strictly: ``attributed + pre_load + unattributed == totals`` (both
+    globally and per harness). ``unattributed`` holds ONLY genuinely skill-free
+    sessions; pre-load tokens/errors from skill-bearing sessions are tracked
+    separately under ``pre_load`` and ``pre_load_*``.
     """
     sizes = _normalize_sizes(skill_sizes)
     per_skill = defaultdict(lambda: {
@@ -195,6 +234,12 @@ def attribute_skill_costs(metas, skill_sizes=None):
         "attributed_cache_read": 0.0,
         "attributed_cache_write": 0.0,
         "attributed_errors": 0.0,
+        "pre_load_sessions": 0,
+        "pre_load_tokens_in": 0.0,
+        "pre_load_tokens_out": 0.0,
+        "pre_load_cache_read": 0.0,
+        "pre_load_cache_write": 0.0,
+        "pre_load_errors": 0.0,
         "unattributed_tokens_in": 0.0,
         "unattributed_tokens_out": 0.0,
         "unattributed_cache_read": 0.0,
@@ -205,6 +250,10 @@ def attribute_skill_costs(metas, skill_sizes=None):
     unattributed = {
         "sessions": 0, "tokens_in": 0.0, "tokens_out": 0.0,
         "tokens_cache_read": 0.0, "tokens_cache_write": 0.0, "errors": 0,
+    }
+    pre_load = {
+        "sessions": 0, "tokens_in": 0.0, "tokens_out": 0.0,
+        "tokens_cache_read": 0.0, "tokens_cache_write": 0.0, "errors": 0.0,
     }
     totals = {
         "sessions": 0, "tokens_in": 0.0, "tokens_out": 0.0,
@@ -266,11 +315,9 @@ def attribute_skill_costs(metas, skill_sizes=None):
                         "cw": _nonneg_float(v.get("tokens_cache_write")),
                         "err": _nonneg_float(v.get("errors")),
                     }
-        # A v4 meta carrying post_load_attribution keys for its skills is exact
-        # even when every share is zero (all work was pre-load); only a meta
-        # with no matching keys (legacy v3) falls back to equal-split.
         use_pla = bool(pla)
 
+        sum_in = sum_out = 0.0
         if use_pla:
             sum_in = min(tin, sum(v["in"] for v in pla.values()))
             sum_out = min(tout, sum(v["out"] for v in pla.values()))
@@ -295,16 +342,19 @@ def attribute_skill_costs(metas, skill_sizes=None):
             bucket["attributed_cache_read"] += sum_cr
             bucket["attributed_cache_write"] += sum_cw
             bucket["attributed_errors"] += sum_err
-            unattributed["tokens_in"] += pre_in
-            unattributed["tokens_out"] += pre_out
-            unattributed["tokens_cache_read"] += pre_cr
-            unattributed["tokens_cache_write"] += pre_cw
-            unattributed["errors"] += pre_err
-            bucket["unattributed_tokens_in"] += pre_in
-            bucket["unattributed_tokens_out"] += pre_out
-            bucket["unattributed_cache_read"] += pre_cr
-            bucket["unattributed_cache_write"] += pre_cw
-            bucket["unattributed_errors"] += pre_err
+            if pre_in > 0 or pre_out > 0 or pre_cr > 0 or pre_cw > 0 or pre_err > 0:
+                pre_load["sessions"] += 1
+                bucket["pre_load_sessions"] += 1
+            pre_load["tokens_in"] += pre_in
+            pre_load["tokens_out"] += pre_out
+            pre_load["tokens_cache_read"] += pre_cr
+            pre_load["tokens_cache_write"] += pre_cw
+            pre_load["errors"] += pre_err
+            bucket["pre_load_tokens_in"] += pre_in
+            bucket["pre_load_tokens_out"] += pre_out
+            bucket["pre_load_cache_read"] += pre_cr
+            bucket["pre_load_cache_write"] += pre_cw
+            bucket["pre_load_errors"] += pre_err
         else:
             n = len(skills)
             share_in = tin / n
@@ -335,7 +385,10 @@ def attribute_skill_costs(metas, skill_sizes=None):
                 ck = canon_skill(k)
                 if ck:
                     tasl[ck] = max(1, safe_int(v, 1))
-        fallback_turns = max(1, safe_int(meta.get("assistant_messages"), 0))
+        asst_msgs = safe_int(meta.get("assistant_messages"), 0)
+        fallback_turns = max(1, asst_msgs)
+        total_turns = max(asst_msgs, max(tasl.values(), default=0))
+        compactions = _meta_compactions(meta)
 
         for skill in skills:
             row = per_skill[skill]
@@ -355,13 +408,27 @@ def attribute_skill_costs(metas, skill_sizes=None):
                 row["attributed_errors"] += share_err
             if bearing:
                 row["token_bearing_sessions"] += 1
+            if skill in tasl and total_turns > 0:
+                post_share = min(1.0, float(tasl[skill]) / float(total_turns))
+            elif use_pla and (tin + tout) > 0:
+                post_share = min(1.0, (sum_in + sum_out) / float(tin + tout))
+            else:
+                post_share = 1.0
             if raw_gaps:
-                row["gaps"].extend(raw_gaps)
-            if valid_dur is not None:
-                row["durations"].append(valid_dur)
+                if post_share >= 1.0:
+                    row["gaps"].extend(raw_gaps)
+                elif skill in tasl and total_turns > 1 and tasl[skill] <= 1:
+                    pass
+                elif post_share > 0.0:
+                    keep_n = min(len(raw_gaps), max(1, int(round(len(raw_gaps) * post_share))))
+                    row["gaps"].extend(raw_gaps[-keep_n:])
+            if valid_dur is not None and post_share > 0.0:
+                row["durations"].append(round(valid_dur * post_share, 4))
             if skill in sizes:
                 turns = tasl.get(skill, fallback_turns)
-                row["estimated_context_tax_tokens"] += (sizes[skill] / 4.0) * turns
+                row["estimated_context_tax_tokens"] += _effective_context_tax(
+                    sizes[skill], turns, total_turns, tin, cr, compactions
+                )
 
     per_skill_rows = []
     for skill, row in per_skill.items():
@@ -385,13 +452,27 @@ def attribute_skill_costs(metas, skill_sizes=None):
     per_skill_rows.sort(key=lambda r: (-r["attributed_tokens_total"], r["skill"]))
 
     for harness in by_harness:
-        for key in ("tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write",
-                    "attributed_tokens_in", "attributed_tokens_out",
-                    "attributed_cache_read", "attributed_cache_write",
-                    "unattributed_tokens_in", "unattributed_tokens_out",
-                    "unattributed_cache_read", "unattributed_cache_write"):
+        for key in (
+            "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write",
+            "attributed_tokens_in", "attributed_tokens_out",
+            "attributed_cache_read", "attributed_cache_write",
+            "pre_load_tokens_in", "pre_load_tokens_out",
+            "pre_load_cache_read", "pre_load_cache_write",
+            "unattributed_tokens_in", "unattributed_tokens_out",
+            "unattributed_cache_read", "unattributed_cache_write",
+        ):
             by_harness[harness][key] = round(by_harness[harness][key], 2)
         by_harness[harness]["attributed_errors"] = round(by_harness[harness]["attributed_errors"], 2)
+        by_harness[harness]["pre_load_errors"] = round(by_harness[harness]["pre_load_errors"], 2)
+
+    pre_load_out = {
+        "sessions": pre_load["sessions"],
+        "tokens_in": round(pre_load["tokens_in"], 2),
+        "tokens_out": round(pre_load["tokens_out"], 2),
+        "tokens_cache_read": round(pre_load["tokens_cache_read"], 2),
+        "tokens_cache_write": round(pre_load["tokens_cache_write"], 2),
+        "errors": round(pre_load["errors"], 2),
+    }
 
     return {
         "per_skill": per_skill_rows,
@@ -404,6 +485,12 @@ def attribute_skill_costs(metas, skill_sizes=None):
             "tokens_cache_write": round(unattributed["tokens_cache_write"], 2),
             "errors": round(unattributed["errors"], 2),
         },
+        "pre_load": pre_load_out,
+        "pre_load_tokens_in": pre_load_out["tokens_in"],
+        "pre_load_tokens_out": pre_load_out["tokens_out"],
+        "pre_load_cache_read": pre_load_out["tokens_cache_read"],
+        "pre_load_cache_write": pre_load_out["tokens_cache_write"],
+        "pre_load_errors": pre_load_out["errors"],
         "totals": {
             "sessions": totals["sessions"],
             "tokens_in": round(totals["tokens_in"], 2),
@@ -414,15 +501,15 @@ def attribute_skill_costs(metas, skill_sizes=None):
         },
         "mined_skills": dict(mined_skills),
         "caveats": [
-            "Post-load attribution credits tokens and errors only to skills already loaded at each turn (pre-load work and skill-free sessions land in unattributed); legacy metas fall back to equal-split.",
+            "Post-load attribution credits tokens and errors only to skills already loaded at each turn; pre-load work in skill-bearing sessions is tracked in pre_load separately from genuinely skill-free unattributed sessions. Legacy metas fall back to equal-split.",
             "Tokens are mined across Claude (assistant usage + cache), agy "
             "(PLANNER_RESPONSE input/output/cache_read), and Muse (main-session "
             "model_completed usage, falling back to subagent runtime_observed). "
             "Older sessions lacking usage fields report 0. No cross-harness "
             "cost ranking is intended.",
-            "Estimated context tax approximates (SKILL.md bytes / 4) * "
-            "turns_after_load; gaps, tokens, and errors are mined per session, "
-            "so zero-prompt or missing-usage windows are lower bounds.",
+            "Estimated context tax weights (SKILL.md bytes / 4) across compaction-capped "
+            "post-load turns using the session's prompt cache hit discount (1.0 fresh load "
+            "turn + discounted cached turns); duration and reply gaps are scoped to post-load share.",
         ],
     }
 
