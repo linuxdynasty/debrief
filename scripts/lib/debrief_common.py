@@ -7,7 +7,7 @@ import os
 import re
 import tempfile
 
-META_SCHEMA_VERSION = 10
+META_SCHEMA_VERSION = 11
 FIXTURE_SESSIONS = frozenset({"abcdefghijkl", "ses9"})
 FIXTURE_SESSION_RE = re.compile(r"^t[0-9]{4,}$")
 TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
@@ -198,6 +198,37 @@ def safe_float(val, default=0.0):
     except (TypeError, ValueError):
         return default
     return num if math.isfinite(num) else default
+
+
+def canonical_token_fields(fresh=0, cache_read=0, cache_write=0, out=0):
+    """Return canonical disjoint input/cache/output token fields for Stage 1 metas."""
+    f = max(0, safe_int(fresh, 0))
+    cr = max(0, safe_int(cache_read, 0))
+    cw = max(0, safe_int(cache_write, 0))
+    o = max(0, safe_int(out, 0))
+    total_in = f + cr + cw
+    return {
+        "tokens_input_fresh": f,
+        "tokens_cache_read": cr,
+        "tokens_cache_write": cw,
+        "tokens_in_total": total_in,
+        "tokens_in": total_in,
+        "tokens_out": o,
+    }
+
+
+def session_models_from_tokens_by_model(tokens_by_model):
+    """Derive per-model turn counts from ModelTurnTracker tokens_by_model."""
+    if not isinstance(tokens_by_model, dict):
+        return {}
+    out = {
+        m: safe_int(d.get("turns"), 0)
+        for m, d in tokens_by_model.items()
+        if m and isinstance(d, dict) and safe_int(d.get("turns"), 0) > 0
+    }
+    if not out:
+        out = {m: 1 for m, d in tokens_by_model.items() if m and isinstance(d, dict)}
+    return out
 
 
 def resolve_since(since_str="", days=30):

@@ -164,14 +164,32 @@ def _render_flywheel_summary(agg):
 def render_harness_skill_section(agg):
     costs_by_harness = (agg.get("skill_costs") or {}).get("by_harness") or {}
     tok_by_h = {}
-    for h in sorted((agg.get("by_harness") or {})):
-        c = costs_by_harness.get(h)
-        if c is None:
-            tok_by_h[h] = "—"
-            continue
-        tin = _fmt_tokens(c.get("attributed_tokens_in"))
-        tout = _fmt_tokens(c.get("attributed_tokens_out"))
-        tok_by_h[h] = f"{tin} in / {tout} out"
+    for h, info in sorted((agg.get("by_harness") or {}).items()):
+        info = info if isinstance(info, dict) else {}
+        c = costs_by_harness.get(h) if isinstance(costs_by_harness.get(h), dict) else None
+        raw_in = info.get("tokens_in")
+        raw_out = info.get("tokens_out")
+        if raw_in is None and raw_out is None:
+            if c is None:
+                tok_by_h[h] = "—"
+                continue
+            raw_in = c.get("tokens_in")
+            raw_out = c.get("tokens_out")
+        tin = _fmt_tokens(raw_in)
+        tout = _fmt_tokens(raw_out)
+        tot_tok = safe_float(raw_in, 0.0) + safe_float(raw_out, 0.0)
+        attr_in = info.get("attributed_tokens_in")
+        attr_out = info.get("attributed_tokens_out")
+        if attr_in is None and attr_out is None and c is not None:
+            attr_in = c.get("attributed_tokens_in")
+            attr_out = c.get("attributed_tokens_out")
+        attr_tok = safe_float(attr_in, 0.0) + safe_float(attr_out, 0.0)
+        base = f"{_e(tin)} in / {_e(tout)} out"
+        if tot_tok > 0 and (attr_in is not None or attr_out is not None):
+            attr_pct = min(100, max(0, int(round(100.0 * attr_tok / tot_tok))))
+            tok_by_h[h] = f'{base} <span class="meta-sub">({attr_pct}% attr)</span>'
+        else:
+            tok_by_h[h] = base
 
     h_rows = []
     for h, info in sorted((agg.get("by_harness") or {}).items()):
@@ -183,14 +201,16 @@ def render_harness_skill_section(agg):
             f'<td class="num">{safe_int(info.get("prompts"), 0):,}</td>'
             f'<td class="num">{safe_int(info.get("tool_calls"), 0):,}</td>'
             f'<td class="num">{safe_int(info.get("errors"), 0):,}</td>'
-            f'<td class="num">{_e(tok_by_h.get(h, "—"))}</td></tr>'
+            f'<td class="num">{tok_by_h.get(h, "—")}</td></tr>'
         )
     harness_tok_foot = (
-        "Tokens mined across Claude (assistant usage + cache), agy "
-        "(PLANNER_RESPONSE input/output/cache_read), Muse (model_completed or "
-        "subagent runtime_observed fallback), Codex (token_usage_record / "
-        "token_count), and OpenCode (v2 session_message + v1 step-finish). "
-        "Older sessions without usage fields report 0. Per-harness rollups are never ranked."
+        "Total tokens across all sessions mined from Claude (deduplicated assistant usage + cache), "
+        "agy (PLANNER_RESPONSE input/output/cache_read/cache_write), Muse (model_completed or subagent "
+        "runtime_observed fallback), Codex (merged token_usage_record / token_count), OpenCode "
+        "(v2 session_message + v1 step-finish), Pi (inclusive input + cacheRead + cacheWrite), "
+        "and Cursor (provider-aware OpenAI/Anthropic usage). (% attr) shows the share spent in "
+        "sessions after skills were loaded. Older sessions without usage fields report 0. "
+        "Per-harness rollups are never ranked."
     )
 
     has_papercuts = isinstance(agg.get("papercuts"), dict)
@@ -246,7 +266,7 @@ def render_harness_skill_section(agg):
         '<th class="num" title="User prompts sent">User Prompts</th>'
         '<th class="num" title="Tool invocations executed">Tool Calls</th>'
         '<th class="num" title="Tool calls that returned an error">Tool Errors</th>'
-        '<th class="num" title="Input and output tokens attributed to sessions with skills">Tokens Used (In / Out)</th>'
+        '<th class="num" title="Total input and output tokens across all sessions for this harness, with share attributed to skills">Tokens Used (In / Out)</th>'
         '</tr></thead>'
         f'<tbody>{"".join(h_rows)}</tbody></table></div>'
         f'<details class="note"><summary>How to read</summary><p>{_e(harness_tok_foot)}</p></details></div>'
