@@ -94,7 +94,7 @@ Routing every task to one model wastes frontier budget on simple lookups while l
 `debrief`'s **Model Routing Scorecard (`task_shape × model`)** automatically scores every session across all 7 harnesses:
 - **7 deterministic task shapes** — `irreversible_side_effect`, `debugging`, `multi_file_impl`, `small_edit_or_format`, `planning_or_review`, `lookup_read_only`, and `conversation_only`.
 - **Auditable fast-tier safety checks (`ADD_CHECK`, P1)** — tracks irreversible remote/non-temp actions (`git push`, `gh pr merge`, `gh release`, package/container publishes, remote DB DDL, non-local `kubectl`/`helm`/`terraform`, non-temp `rm -rf`) bound to the executing turn and model tier while excluding local `/tmp` scratch cleanups, localhost/Docker test DBs, and local K8s clusters — citing exact per-action counts and sample session IDs.
-- **Within-harness `ESCALATE` & `DOWNGRADE` moves (P2)** — surfaces over-routed frontier lookups/small edits you can safely step down and high-error debugging or multi-file shapes to route up, strictly within each harness (sample-size guarded at `n >= 3`).
+- **Within-harness `ESCALATE` & `DOWNGRADE` moves (P2)** — separates concrete verification failures (`test`, `lint`, `typecheck`, `build`, `schema`) and same-tier retry loops from `File Not Found` path-probe noise, joins downstream PR review escapes via multi-signal branch/commit/PR-number extraction, and supports optional strong-model shadow-rerun audits (`debrief sample-routing` + `--routing-evals`) to measure silent miss rates — strictly within each harness (sample-size guarded at `n >= 3`).
 - **Mid-session transitions & role routing** — tracks upward/downward tier escalations (plus preceding error counts) and compares main sessions vs. subagent roles, with optional custom tier overrides via `DEBRIEF_MODEL_TIERS_FILE`.
 
 ![Model Routing Scorecard in Dracula theme showing KPI tiles, fast-tier safety check banner, within-harness ADD_CHECK/ESCALATE/DOWNGRADE recommendations, task-shape matrix, role routing, and mid-session transitions](examples/screenshots/10-model-routing.jpeg)
@@ -269,7 +269,7 @@ debrief uninstall --all      # Remove debrief skills & hooks (preserves all othe
 Most users just type `/debrief` inside their agent — the skill runs the pipeline automatically. If you want to script it, automate nightly reports, or diff snapshots from the terminal, every stage is available as a standalone CLI command.
 
 <details>
-<summary><strong>Direct CLI pipeline (<code>sessions</code>, <code>sync-github</code>, <code>prepare</code>, <code>aggregate</code>, <code>diff</code>, <code>render</code>, <code>summary</code>)</strong></summary>
+<summary><strong>Direct CLI pipeline (<code>sessions</code>, <code>sync-github</code>, <code>prepare</code>, <code>aggregate</code>, <code>sample-routing</code>, <code>diff</code>, <code>render</code>, <code>summary</code>)</strong></summary>
 
 ```bash
 # Discover recent sessions and IDs
@@ -291,6 +291,12 @@ debrief cache-write facets-batch-01.json
 # (Skill directories are auto-discovered; pass --skills-dir to strictly override.)
 debrief aggregate --days 30 --harness all --repo "$PWD" \
   --compare-prev --out /tmp/agg.json
+
+# Optional: sample clean fast/standard sessions for strong-model shadow-rerun audits,
+# then pass comparison results back into aggregate via --routing-evals
+debrief sample-routing --days 30 --tier fast,standard --limit 10 --out /tmp/routing-sample.json
+debrief aggregate --days 30 --harness all --repo "$PWD" \
+  --routing-evals /tmp/routing-evals.jsonl --out /tmp/agg.json
 
 # Note: `--transcript-root` is on `sessions` and `prepare`, not `aggregate`.
 # If you scoped extraction with --transcript-root, pass the prepare manifest's

@@ -220,6 +220,13 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
     mr = agg.get("model_routing") or {}
     if isinstance(mr, dict) and safe_int(mr.get("sessions_analyzed"), 0) > 0:
         esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
+        by_sh = [r for r in (mr.get("by_shape_model") or []) if isinstance(r, dict)]
+        tot_cf = sum(safe_int(r.get("check_failures"), 0) for r in by_sh)
+        tot_cl = sum(safe_int(r.get("check_retry_loops"), 0) for r in by_sh)
+        cf_str = (
+            f" | check failures: {tot_cf:,}" + (f" ({tot_cl:,} retry loops)" if tot_cl > 0 else "")
+            if tot_cf > 0 else ""
+        )
         lines.append("")
         lines.append("MODEL ROUTING")
         lines.append(
@@ -227,8 +234,15 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
             f"escalations {safe_float(esc.get('escalation_rate_pct'), 0.0):.1f}% "
             f"({safe_int(esc.get('up_count'), 0)} up / {safe_int(esc.get('down_count'), 0)} down) | "
             f"over-routed frontier {safe_float(mr.get('overrouted_frontier_pct'), 0.0):.1f}% | "
-            f"unchecked fast side effects: {safe_int(mr.get('unchecked_side_effects_count'), 0)}"
+            f"unchecked fast side effects: {safe_int(mr.get('unchecked_side_effects_count'), 0)}{cf_str}"
         )
+        sh_aud = mr.get("shadow_audit") if isinstance(mr.get("shadow_audit"), dict) else None
+        if sh_aud and safe_int(sh_aud.get("total_sampled"), 0) > 0:
+            lines.append(
+                f"  Shadow   : {safe_int(sh_aud.get('silent_misses'), 0)}/{safe_int(sh_aud.get('total_sampled'), 0)} "
+                f"silent misses ({safe_float(sh_aud.get('silent_miss_rate_pct'), 0.0):.1f}%) | "
+                f"{safe_int(sh_aud.get('matches'), 0)} matched"
+            )
         mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
         for rec in mr_recs[:3]:
             act = str(rec.get("action") or "CHECK").upper()

@@ -257,13 +257,25 @@ def build_agent_brief(agg, syn=None):
     routing_brief = None
     if safe_int(mr.get("sessions_analyzed"), 0) > 0 or mr_recs:
         esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
+        by_sh = [r for r in (mr.get("by_shape_model") or []) if isinstance(r, dict)]
+        tot_cf = sum(safe_int(r.get("check_failures"), 0) for r in by_sh)
+        tot_cl = sum(safe_int(r.get("check_retry_loops"), 0) for r in by_sh)
         routing_brief = {
             "sessions_analyzed": safe_int(mr.get("sessions_analyzed"), 0),
             "escalation_rate_pct": safe_float(esc.get("escalation_rate_pct"), 0.0),
             "overrouted_frontier_pct": safe_float(mr.get("overrouted_frontier_pct"), 0.0),
             "unchecked_side_effects_count": safe_int(mr.get("unchecked_side_effects_count"), 0),
+            "check_failures": tot_cf,
+            "check_retry_loops": tot_cl,
             "recommendations_count": len(mr_recs),
         }
+        sh_aud = mr.get("shadow_audit") if isinstance(mr.get("shadow_audit"), dict) else None
+        if sh_aud and safe_int(sh_aud.get("total_sampled"), 0) > 0:
+            routing_brief["shadow_audit"] = {
+                "total_sampled": safe_int(sh_aud.get("total_sampled"), 0),
+                "silent_misses": safe_int(sh_aud.get("silent_misses"), 0),
+                "silent_miss_rate_pct": safe_float(sh_aud.get("silent_miss_rate_pct"), 0.0),
+            }
 
     out = {
         "schema_version": 1,
@@ -365,6 +377,11 @@ def format_agent_brief_markdown(agg, syn=None):
 
     mr_b = b.get("model_routing")
     if mr_b:
+        cf_s = (
+            f" | check failures: {mr_b['check_failures']}"
+            + (f" ({mr_b['check_retry_loops']} retry loops)" if mr_b.get("check_retry_loops", 0) > 0 else "")
+            if mr_b.get("check_failures", 0) > 0 else ""
+        )
         lines.extend([
             "",
             "## Model Routing",
@@ -372,9 +389,15 @@ def format_agent_brief_markdown(agg, syn=None):
                 f"- **Routing summary:** {mr_b['sessions_analyzed']:,} sessions | "
                 f"escalation rate {mr_b['escalation_rate_pct']:.1f}% | "
                 f"over-routed frontier {mr_b['overrouted_frontier_pct']:.1f}% | "
-                f"unchecked fast-tier side effects: {mr_b['unchecked_side_effects_count']}"
+                f"unchecked fast-tier side effects: {mr_b['unchecked_side_effects_count']}{cf_s}"
             ),
         ])
+        sh_b = mr_b.get("shadow_audit")
+        if isinstance(sh_b, dict) and safe_int(sh_b.get("total_sampled"), 0) > 0:
+            lines.append(
+                f"- **Shadow rerun audit:** {sh_b['silent_misses']}/{sh_b['total_sampled']} silent misses "
+                f"({sh_b['silent_miss_rate_pct']:.1f}%)"
+            )
 
     if b["friction_remediations"]:
         lines.extend(["", "## Recurring Friction Remediations"])

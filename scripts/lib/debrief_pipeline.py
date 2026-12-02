@@ -25,7 +25,12 @@ from debrief_diff import (  # noqa: E402
     build_snapshot,
     diff_snapshots,
 )
-from debrief_github import cmd_sync_github  # noqa: E402
+from debrief_github import cmd_sync_github, discover_cached_github_files  # noqa: E402
+from debrief_reviews import review_escape_stats  # noqa: E402
+from debrief_routing_audit import (  # noqa: E402
+    VALID_SAMPLE_TIERS,
+    sample_clean_cheap_sessions,
+)
 from debrief_scope import (  # noqa: E402
     build_scope_meta,
     filter_metas_by_sessions,
@@ -416,6 +421,78 @@ def cmd_diff(args):
     sys.stdout.write(json.dumps(res, indent=2, sort_keys=True) + "\n")
 
 
+def cmd_sample_routing(args):
+    harnesses = parse_harnesses_strict(args.harness)
+    days_explicit = args.days is not None
+    since_str, since_ep = resolve_window(
+        args.since, args.days, all_time=args.all_time, days_explicit=days_explicit
+    )
+    tiers = [t.strip().lower() for t in (args.tier or "fast,standard").split(",") if t.strip()]
+    bad_tiers = [t for t in tiers if t not in VALID_SAMPLE_TIERS]
+    if bad_tiers or not tiers:
+        sys.stderr.write(f"debrief sample-routing: invalid --tier {args.tier!r}\n")
+        raise SystemExit(2)
+    shapes = [
+        s.strip()
+        for raw in (args.shape or [])
+        for s in str(raw).split(",")
+        if s.strip()
+    ] or None
+
+    cache_dir = args.cache_dir or default_cache_dir()
+    meta_dir = os.path.join(cache_dir, "meta")
+    facets_dir = os.path.join(cache_dir, "facets")
+    metas = {}
+    if os.path.isdir(meta_dir):
+        for fn in os.listdir(meta_dir):
+            if not fn.endswith(".json"):
+                continue
+            m = read_json(os.path.join(meta_dir, fn))
+            if not m or m.get("harness") not in harnesses:
+                continue
+            mt = float(m.get("source_mtime") or 0)
+            fe = m.get("last_epoch") or m.get("first_epoch") or mt
+            if since_ep and float(fe or 0) < since_ep and mt < since_ep:
+                continue
+            k = safe_key(m["harness"], m["id"])
+            if k not in metas or mt > float(metas[k].get("source_mtime") or 0):
+                metas[k] = m
+    inherit_parent_projects(metas)
+    if args.project:
+        metas = {k: m for k, m in metas.items() if project_match(m, args.project)}
+    facets = {}
+    if os.path.isdir(facets_dir):
+        for k in metas:
+            f = read_json(os.path.join(facets_dir, k + ".json"))
+            if f:
+                facets[k] = f
+    cached_rev, _ = ([], []) if args.no_github_cache else discover_cached_github_files(args.repo or [], cache_dir=cache_dir)
+    rev_paths = list(dict.fromkeys([p for p in (args.pr_reviews or []) if p] + cached_rev))
+    review_escapes = review_escape_stats(rev_paths, metas=metas, since_epoch=since_ep)
+    samples = sample_clean_cheap_sessions(
+        metas,
+        facets=facets,
+        review_escapes=review_escapes,
+        tiers=tiers,
+        shapes=shapes,
+        harnesses=harnesses,
+        limit=max(1, int(args.limit)),
+    )
+    out = {
+        "schema_version": 1,
+        "since": since_str or None,
+        "harnesses": harnesses,
+        "project": args.project or None,
+        "tiers": tiers,
+        "shapes": shapes,
+        "sampled_count": len(samples),
+        "samples": samples,
+    }
+    if args.out:
+        atomic_write_json(args.out, out)
+    sys.stdout.write(json.dumps(out, indent=2, sort_keys=True) + "\n")
+
+
 def _add_scope_args(parser):
     parser.add_argument("--since", default="")
     parser.add_argument("--days", type=int, default=None)
@@ -491,12 +568,29 @@ def main(argv=None):
                             "feeds the Skill Quality Trends card together with --evals")
     p_agg.add_argument("--trigger-evals", action="append", default=[],
                        help="JSON file or directory of trigger-eval summaries (replay-eval.sh trigger --json-out); never use --evals")
+    p_agg.add_argument("--routing-evals", action="append", default=[],
+                       help="JSON/JSONL file or directory of shadow-rerun model routing eval comparisons; offline only")
     p_agg.add_argument("--compare-prev", action="store_true", help="Diff against the most recent saved snapshot for this scope")
     p_agg.add_argument("--compare", default="", help="Diff against an explicit previous snapshot JSON file")
     p_agg.add_argument("--reports-dir", default="", help="Override debrief reports dir (for --compare-prev snapshot lookup)")
     p_agg.add_argument("--ignore-changepoints", action="store_true", help="Evaluate recommendations on full window without post-edit splitting")
     p_agg.add_argument("--since-last-edit", action="store_true", help="Restrict aggregate sessions to those after the latest skill/hook edit")
     p_agg.add_argument("--out", default="")
+
+    p_sr = sub.add_parser("sample-routing")
+    p_sr.add_argument("--since", default="")
+    p_sr.add_argument("--days", type=int, default=None)
+    p_sr.add_argument("--all-time", action="store_true")
+    p_sr.add_argument("--harness", default="")
+    p_sr.add_argument("--project", default="")
+    p_sr.add_argument("--tier", default="fast,standard", help="Comma-separated tiers to sample (default: fast,standard)")
+    p_sr.add_argument("--shape", action="append", default=[], help="Task shape(s) to sample (repeatable or comma-separated)")
+    p_sr.add_argument("--limit", type=int, default=10)
+    p_sr.add_argument("--cache-dir", default="")
+    p_sr.add_argument("--repo", action="append", default=[])
+    p_sr.add_argument("--pr-reviews", action="append", default=[])
+    p_sr.add_argument("--no-github-cache", action="store_true")
+    p_sr.add_argument("--out", default="")
 
     p_diff = sub.add_parser("diff")
     p_diff.add_argument("--prev", required=True, help="Previous snapshot or aggregate JSON")
@@ -518,6 +612,8 @@ def main(argv=None):
         cmd_cache_write(args)
     elif args.cmd == "aggregate":
         cmd_aggregate(args)
+    elif args.cmd == "sample-routing":
+        cmd_sample_routing(args)
     elif args.cmd == "diff":
         cmd_diff(args)
 

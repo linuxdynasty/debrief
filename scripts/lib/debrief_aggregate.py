@@ -56,6 +56,7 @@ from debrief_scope import (  # noqa: E402
 from debrief_github import discover_cached_github_files  # noqa: E402
 from debrief_reviews import review_escape_stats  # noqa: E402
 from debrief_routing import compute_routing_scorecard  # noqa: E402
+from debrief_routing_audit import load_routing_evals  # noqa: E402
 from debrief_topology import build_session_tree, skill_load_split  # noqa: E402
 from debrief_triggers import join_trigger_rows, trigger_stats  # noqa: E402
 
@@ -339,7 +340,10 @@ def cmd_aggregate(args):
     filed_by_skill = papercuts["per_skill"] if papercuts else {}
     rev_paths = list(dict.fromkeys([p for p in (getattr(args, "pr_reviews", None) or []) if p] + cached_rev))
     review_escapes = review_escape_stats(rev_paths, metas=metas, since_epoch=since_ep)
-    model_routing = compute_routing_scorecard(metas, facets, review_escapes, children)
+    routing_evals = load_routing_evals(getattr(args, "routing_evals", None) or [])
+    model_routing = compute_routing_scorecard(
+        metas, facets, review_escapes, children, routing_evals=routing_evals
+    )
     rev_by_skill = review_escapes["per_skill"] if review_escapes else {}
     eval_records = []
     evals = eval_stats(getattr(args, "evals", None) or [], records_out=eval_records)

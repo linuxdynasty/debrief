@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/tests/test-debrief-routing.sh — Behavioral suite for Wave 2:
 # Model Routing Scorecard (task_shape x model), ModelTurnTracker, side-effect
-# detection, all 6 extractors (META_SCHEMA_VERSION == 9), scorecard rules,
+# detection, all 6 extractors (META_SCHEMA_VERSION == 10), scorecard rules,
 # HTML card placement, agent brief, terminal summary, and snapshot diffs.
 set -euo pipefail
 
@@ -48,7 +48,7 @@ from debrief_routing import (
     detect_side_effects,
 )
 
-assert META_SCHEMA_VERSION == 9, META_SCHEMA_VERSION
+assert META_SCHEMA_VERSION == 10, META_SCHEMA_VERSION
 
 # --- 7 task shapes + precedence ---
 assert len(VALID_TASK_SHAPES) == 7
@@ -342,7 +342,7 @@ else
 	no "task shapes, ModelTurnTracker, tier overrides, and side-effect detection"
 fi
 
-# 2. All 6 extractors emit META_SCHEMA_VERSION == 9 and full routing metadata while staying backward-compatible.
+# 2. All 6 extractors emit META_SCHEMA_VERSION == 10 and full routing metadata while staying backward-compatible.
 if python3 -B - "${LIB}" "${WORK}" <<'PYEOF'
 import json
 import os
@@ -385,7 +385,7 @@ with open(cl_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 cl_m, _ = ex_claude.extract_session(cl_p, mtime=1000.0)
-assert cl_m["meta_version"] == 9 and REQUIRED <= set(cl_m), cl_m
+assert cl_m["meta_version"] == 10 and REQUIRED <= set(cl_m), cl_m
 assert cl_m["task_shape"] == "irreversible_side_effect"
 assert cl_m["primary_model"] == "claude-opus-4-6" and cl_m["model_tier"] == "frontier", cl_m
 assert cl_m["checked_by_stronger_tier"] is True, cl_m
@@ -456,7 +456,7 @@ with open(cx_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 cx_m, _ = ex_codex.extract_session(cx_p, mtime=1000.0)
-assert cx_m["meta_version"] == 9 and REQUIRED <= set(cx_m), cx_m
+assert cx_m["meta_version"] == 10 and REQUIRED <= set(cx_m), cx_m
 assert cx_m["primary_model"] == "gpt-5-mini" and cx_m["model_tier"] == "fast"
 assert cx_m["task_shape"] == "irreversible_side_effect" and cx_m["checked_by_stronger_tier"] is False
 assert cx_m["tokens_by_model"]["gpt-5-mini"]["input"] == 400
@@ -509,7 +509,7 @@ con.execute("INSERT INTO part VALUES ('mc1', 'oc-v1c', 1764320002000, ?)", (json
 con.commit()
 con.close()
 oc_m, _ = ex_oc.extract_session(f"{oc_db}#v2:oc-1", mtime=1000.0)
-assert oc_m["meta_version"] == 9 and REQUIRED <= set(oc_m), oc_m
+assert oc_m["meta_version"] == 10 and REQUIRED <= set(oc_m), oc_m
 assert oc_m["primary_model"] == "claude-sonnet-4-6" and oc_m["model_tier"] == "standard"
 assert oc_m["task_shape"] == "multi_file_impl"
 oc_v1a, _ = ex_oc.extract_session(f"{oc_db}#v1:oc-v1a", mtime=1000.0)
@@ -531,7 +531,7 @@ with open(agy_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 agy_m, _ = ex_agy.extract_session(agy_p, mtime=1000.0)
-assert agy_m["meta_version"] == 9 and REQUIRED <= set(agy_m), agy_m
+assert agy_m["meta_version"] == 10 and REQUIRED <= set(agy_m), agy_m
 assert agy_m["primary_model"] == "gemini-2.5-pro" and agy_m["model_tier"] == "frontier"
 assert agy_m["task_shape"] == "lookup_read_only"
 
@@ -546,7 +546,7 @@ with open(muse_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 muse_m, muse_d = ex_muse.extract_session(muse_p, mtime=1000.0)
-assert muse_m["meta_version"] == 9 and REQUIRED <= set(muse_m), muse_m
+assert muse_m["meta_version"] == 10 and REQUIRED <= set(muse_m), muse_m
 assert muse_m["primary_model"] == "claude-sonnet-4-6" and muse_m["model_tier"] == "standard"
 assert muse_m["task_shape"] == "conversation_only"
 assert muse_d["user_prompts"] == ["Explain CAP theorem"], muse_d["user_prompts"]
@@ -578,7 +578,7 @@ with open(pi_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 pi_m, _ = ex_pi.extract_session(pi_p, mtime=1000.0)
-assert pi_m["meta_version"] == 9 and REQUIRED <= set(pi_m), pi_m
+assert pi_m["meta_version"] == 10 and REQUIRED <= set(pi_m), pi_m
 assert pi_m["model"] == "anthropic/claude-sonnet-4-6"
 assert pi_m["task_shape"] == "small_edit_or_format"
 assert len(pi_m["model_transitions"]) == 1 and pi_m["model_transitions"][0]["direction"] == "up"
@@ -660,9 +660,9 @@ assert all(not r["model"].startswith("<") for r in sc_nested["by_shape_model"]),
 assert all(not r["model"].startswith("<") for r in sc_nested["by_role_model"]), sc_nested["by_role_model"]
 PYEOF
 then
-	ok "all 6 extractors emit meta_version 9, routing metadata, synthetic filtering, and nested Claude subagents"
+	ok "all 6 extractors emit meta_version 10, routing metadata, synthetic filtering, and nested Claude subagents"
 else
-	no "all 6 extractors emit meta_version 9, routing metadata, synthetic filtering, and nested Claude subagents"
+	no "all 6 extractors emit meta_version 10, routing metadata, synthetic filtering, and nested Claude subagents"
 fi
 
 # 3. compute_routing_scorecard: ESCALATE, DOWNGRADE, ADD_CHECK, n<3 guards, topology check, within-harness isolation.
@@ -886,7 +886,7 @@ m1, f1, m2, f2, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sy
 def write_pair(md, fd, sid, harness, model, tier, shape, errs, trans, se, outcome):
     with open(os.path.join(md, f"{harness}__{sid}.json"), "w", encoding="utf-8") as fh:
         json.dump({
-            "meta_version": 9, "id": sid, "harness": harness,
+            "meta_version": 10, "id": sid, "harness": harness,
             "project": "/tmp/demo", "workspaces": ["/tmp/demo"],
             "first_ts": "2026-11-25T10:00:00Z", "last_ts": "2026-11-25T10:05:00Z",
             "first_epoch": now - 600, "last_epoch": now - 300, "source_mtime": now - 300,

@@ -269,6 +269,7 @@ def extract_session(path, mtime=0.0):
         hooks.call_result(tuid, not is_err)
         if not is_err:
             hooks.tool_ran()
+            model_tracker.note_command_ok(tuid)
             return
         if hooks.tool_error(
             etxt, tool=tname, ep=ep, turn=assistants or None,
@@ -278,6 +279,7 @@ def extract_session(path, mtime=0.0):
         hooks.tool_ran()
         errors[tname] += 1
         model_tracker.note_error()
+        model_tracker.note_command_error(tuid)
         if skill_loads:
             share = 1.0 / float(len(skill_loads))
             for sk in skill_loads:
@@ -359,7 +361,7 @@ def extract_session(path, mtime=0.0):
                 elif tl in _SHELL_TOOLS:
                     cmd = str(inp.get("command") or inp.get("cmd") or inp.get("command_line") or inp.get("CommandLine") or "")
                     if cmd:
-                        model_tracker.record_command(cmd)
+                        model_tracker.record_command(cmd, tool_use_id=uid)
                         if uid:
                             call_triggers[uid] = command_families(cmd) or tname
                         for sk in skills_from_read_command(cmd):
@@ -503,6 +505,7 @@ def extract_session(path, mtime=0.0):
         model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit="",
     ))
     digest = {
         "session_id": sess_id,

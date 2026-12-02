@@ -273,20 +273,25 @@ def extract_session(path, mtime=0.0):
             if cid:
                 started[str(cid)] = str(inner.get("tool_name") or "unknown")
         elif pt == "tool_batch.effect.terminal":
-            tool = started.get(str(inner.get("call_id") or ""), "unknown")
+            tcid = str(inner.get("call_id") or "")
+            tool = started.get(tcid, "unknown")
             tools[tool] += 1
             outcome = inner.get("outcome")
             kind = outcome.get("kind") if isinstance(outcome, dict) else outcome
             err_txt = str(outcome) if outcome else str(kind)
             if kind == "completed":
                 hooks.tool_ran()
-                hooks.skill_loaded(skill_calls.get(str(inner.get("call_id") or "")))
+                hooks.skill_loaded(skill_calls.get(tcid))
+                mc_tracker.note_command_ok(tcid)
+                fb_tracker.note_command_ok(tcid)
             elif not is_guard_block_text(err_txt):
                 # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
                 hooks.tool_ran()
                 errors[tool] += 1
                 mc_tracker.note_error()
                 fb_tracker.note_error()
+                mc_tracker.note_command_error(tcid)
+                fb_tracker.note_command_error(tcid)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -407,8 +412,8 @@ def extract_session(path, mtime=0.0):
                     elif tname in ("bash", "run_command", "shell"):
                         cmd = _extract_cmd_from_args(args)
                         if cmd:
-                            mc_tracker.record_command(cmd)
-                            fb_tracker.record_command(cmd)
+                            mc_tracker.record_command(cmd, tool_use_id=cid)
+                            fb_tracker.record_command(cmd, tool_use_id=cid)
                         if re.search(r"\bgit\s+commit\b", cmd):
                             git_commits += 1
                         if re.search(r"\bgit\s+push\b", cmd):
@@ -496,6 +501,7 @@ def extract_session(path, mtime=0.0):
         mc_tracker if has_model_completed else fb_tracker,
         tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit=commit,
     ))
     digest = {
         "session_id": sess_id,

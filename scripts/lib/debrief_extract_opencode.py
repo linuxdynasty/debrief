@@ -171,8 +171,11 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
                 st["touched_files"].append(fp[-120:])
 
     cmd = inp.get("command") or inp.get("cmd") or ""
+    cmd_uid = ""
     if isinstance(cmd, str) and cmd:
-        st["model_tracker"].record_command(cmd)
+        st["cmd_seq"] = st.get("cmd_seq", 0) + 1
+        cmd_uid = f"oc-{st['cmd_seq']}"
+        st["model_tracker"].record_command(cmd, tool_use_id=cmd_uid)
         if re.search(r"\bgit\s+commit\b", cmd):
             st["git_commits"] += 1
         if re.search(r"\bgit\s+push\b", cmd):
@@ -195,6 +198,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
         st["hooks"].tool_ran()
         st["errors"][tname] += 1
         st["model_tracker"].note_error()
+        if cmd_uid:
+            st["model_tracker"].note_command_error(cmd_uid)
         if st["skill_loads"]:
             share = 1.0 / float(len(st["skill_loads"]))
             for sk in st["skill_loads"]:
@@ -204,6 +209,8 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
             st["error_samples"].append(f"{tname}: {truncate_text(err_txt, 140)}")
     else:
         st["hooks"].tool_ran()
+        if cmd_uid:
+            st["model_tracker"].note_command_ok(cmd_uid)
 
 
 def _record_user_prompt(txt, ep, st):
@@ -508,6 +515,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         st["model_tracker"], tools=st["tools"], errors=st["errors"],
         edited_files=st["edited_files"], prompts=st["user_prompts"],
         interjection_reasons=st["interjection_reasons"], subagents=st["subagents"],
+        error_categories=st["error_cats"], base_branch="", base_commit="",
     ))
     digest = {
         "session_id": sid, "harness": "opencode", "source_mtime": mtime,

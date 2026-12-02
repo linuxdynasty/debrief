@@ -399,8 +399,8 @@ def extract_session(path, mtime=0.0):
             elif low_t in _CODEX_SHELL_TOOLS:
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
                 if cmd_txt:
-                    ur_tracker.record_command(cmd_txt)
-                    tc_tracker.record_command(cmd_txt)
+                    ur_tracker.record_command(cmd_txt, tool_use_id=cid)
+                    tc_tracker.record_command(cmd_txt, tool_use_id=cid)
                 read_skills = skills_from_read_command(cmd_txt)
             elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
                 for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
@@ -454,6 +454,8 @@ def extract_session(path, mtime=0.0):
                 errors[tname] += 1
                 ur_tracker.note_error()
                 tc_tracker.note_error()
+                ur_tracker.note_command_error(cid)
+                tc_tracker.note_command_error(cid)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -463,6 +465,8 @@ def extract_session(path, mtime=0.0):
                     error_samples.append(f"{tname}: {truncate_text(out_txt, 140)}")
             else:
                 hooks.tool_ran()
+                ur_tracker.note_command_ok(cid)
+                tc_tracker.note_command_ok(cid)
 
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
@@ -537,6 +541,7 @@ def extract_session(path, mtime=0.0):
         ur_tracker if has_usage_rec else tc_tracker,
         tools=tools, errors=errors, edited_files=edited_files,
         prompts=user_prompts, interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch=branch, base_commit=commit,
     ))
     digest = {
         "session_id": sess_id,

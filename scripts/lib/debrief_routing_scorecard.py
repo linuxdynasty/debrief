@@ -15,6 +15,7 @@ from debrief_routing import (  # noqa: E402
     clean_model_name,
     load_model_tier_overrides,
 )
+from debrief_routing_audit import summarize_shadow_audit  # noqa: E402
 from debrief_topology import build_session_tree  # noqa: E402
 
 
@@ -114,8 +115,9 @@ def _same_harness_model_hint(models_by_harness_tier, harness, tier):
     return min(ctr.items(), key=lambda kv: (-kv[1], kv[0]))[0]
 
 
-def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_tier):
+def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_tier, shadow_by_key=None):
     recs = []
+    shadow_map = shadow_by_key if isinstance(shadow_by_key, dict) else {}
     # 1. ADD_CHECK (P1, n >= 1): fast-tier irreversible_side_effect without stronger-tier check.
     unck_groups = defaultdict(list)
     for item in unchecked:
@@ -178,6 +180,14 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
         sr = row["success_rate"]
         esc_rate = row["sessions_with_escalation"] / float(n)
         escape_rate = row["review_escapes"] / float(n)
+        cf = row["check_failures"]
+        cf_per_sess = cf / float(n)
+        c_loops = row["check_retry_loops"]
+        c_runs = row["check_runs"]
+        c_fail_rate = row["check_failure_rate"]
+        np_rate = row["non_path_error_rate"]
+        np_per_sess = row["non_path_errors_per_session"]
+        srow = shadow_map.get((harness, shape, model))
 
         if tier in ("fast", "standard"):
             reasons = []
@@ -185,10 +195,15 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
                 reasons.append(f"{sr:.0f}% success rate")
             if esc_rate >= 0.30:
                 reasons.append(f"{row['sessions_with_escalation']}/{n} escalated mid-session")
-            if row["error_rate"] >= 0.25 or row["errors_per_session"] >= 2.0:
-                reasons.append(f"{row['errors_per_session']:.1f} errors/sess ({row['error_rate'] * 100:.0f}% tool error rate)")
+            if cf_per_sess >= 1.0 or c_loops >= 2 or (c_runs >= 3 and c_fail_rate >= 0.35):
+                loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
+                reasons.append(f"{cf} check failure(s) ({cf_per_sess:.1f}/sess{loop_txt})")
             if row["review_escapes"] >= 1 and escape_rate >= 0.30:
                 reasons.append(f"{row['review_escapes']} PR review escape(s)")
+            if srow and srow["sampled"] >= 3 and srow["miss_rate_pct"] >= 20.0:
+                reasons.append(f"{srow['misses']}/{srow['sampled']} shadow-rerun silent misses ({srow['miss_rate_pct']:.1f}%)")
+            if np_per_sess >= 2.0 or np_rate >= 0.25:
+                reasons.append(f"{np_per_sess:.1f} non-path errors/sess ({np_rate * 100:.0f}% error rate)")
             if reasons:
                 next_tier = "frontier" if (tier == "standard" or shape in ("debugging", "irreversible_side_effect")) else "standard"
                 alt = _same_harness_model_hint(models_by_harness_tier, harness, next_tier)
@@ -209,10 +224,19 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
 
         elif tier == "frontier" and shape in _SIMPLE_SHAPES:
             clean_outcome = (sr is None) or (sr >= 80.0)
+            shape_shadow_misses = [
+                sv["miss_rate_pct"]
+                for (sh_h, sh_s, _), sv in shadow_map.items()
+                if sh_h == harness and sh_s == shape
+            ]
+            shadow_ok = (not shape_shadow_misses) or (max(shape_shadow_misses) < 10.0)
             if (
                 clean_outcome
                 and row["review_escapes"] == 0
                 and row["sessions_with_escalation"] == 0
+                and cf_per_sess <= 0.1
+                and c_loops == 0
+                and shadow_ok
                 and row["error_rate"] <= 0.10
                 and row["errors_per_session"] <= 0.5
             ):
@@ -239,7 +263,7 @@ def _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_t
     return recs
 
 
-def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=None):
+def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=None, routing_evals=None):
     """Aggregate task_shape x model scorecard and within-harness recommendations."""
     if isinstance(metas, dict):
         metas_dict = {k: m for k, m in metas.items() if isinstance(m, dict)}
@@ -248,6 +272,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
     else:
         metas_dict = {}
 
+    shadow_audit = summarize_shadow_audit(routing_evals) if routing_evals else None
     if not metas_dict:
         return {
             "sessions_analyzed": 0,
@@ -260,6 +285,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "unchecked_side_effects": [],
             "unchecked_side_effects_count": 0,
             "overrouted_frontier_pct": 0.0,
+            "shadow_audit": shadow_audit,
             "recommendations": [],
         }
 
@@ -282,6 +308,7 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
 
     shape_buckets = defaultdict(lambda: {
         "sessions": 0, "tokens": 0, "tool_calls": 0, "tool_errors": 0,
+        "non_path_errors": 0, "check_runs": 0, "check_failures": 0, "check_retry_loops": 0,
         "escalations": 0, "sessions_with_escalation": 0, "review_escapes": 0,
         "outcomes": Counter(), "facets_count": 0,
     })
@@ -311,6 +338,17 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         tokens = _meta_tokens(m)
         t_calls = safe_int(m.get("tool_calls"), 0) or sum(safe_int(v, 0) for v in (m.get("tools") or {}).values())
         t_errs = sum(safe_int(v, 0) for v in (m.get("errors") or {}).values())
+        if "non_path_errors" in m and m.get("non_path_errors") is not None:
+            np_errs = max(0, safe_int(m.get("non_path_errors"), 0))
+        else:
+            fnf = safe_int((m.get("error_categories") or {}).get("File Not Found"), 0) if isinstance(m.get("error_categories"), dict) else 0
+            np_errs = max(0, t_errs - fnf)
+        c_runs = sum(safe_int(v, 0) for v in (m.get("check_runs") or {}).values()) if isinstance(m.get("check_runs"), dict) else 0
+        if "check_failures_total" in m and m.get("check_failures_total") is not None:
+            c_fails = max(0, safe_int(m.get("check_failures_total"), 0))
+        else:
+            c_fails = sum(safe_int(v, 0) for v in (m.get("check_failures") or {}).values()) if isinstance(m.get("check_failures"), dict) else 0
+        c_loops = max(0, safe_int(m.get("check_retry_loops"), 0))
         r_esc = _session_review_escapes(review_escapes, k, sid)
 
         transitions = m.get("model_transitions") if isinstance(m.get("model_transitions"), list) else []
@@ -404,6 +442,10 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         sb["tokens"] += tokens
         sb["tool_calls"] += t_calls
         sb["tool_errors"] += t_errs
+        sb["non_path_errors"] += np_errs
+        sb["check_runs"] += c_runs
+        sb["check_failures"] += c_fails
+        sb["check_retry_loops"] += c_loops
         sb["escalations"] += sess_up
         if sess_up > 0:
             sb["sessions_with_escalation"] += 1
@@ -429,10 +471,16 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         good = outcomes_ctr.get("fully_achieved", 0) + outcomes_ctr.get("mostly_achieved", 0)
         return round(100.0 * good / float(f_cnt), 1)
 
+    shadow_by_key = {}
+    if isinstance(shadow_audit, dict):
+        for srow in (shadow_audit.get("by_shape_model") or []):
+            if isinstance(srow, dict):
+                shadow_by_key[(srow["harness"], srow["task_shape"], srow["model"])] = srow
+
     by_shape_rows = []
     for (shape, harness, model, tier), b in sorted(shape_buckets.items(), key=lambda kv: (-kv[1]["sessions"], kv[0])):
         n = b["sessions"]
-        by_shape_rows.append({
+        row_out = {
             "task_shape": shape,
             "harness": harness,
             "model": model,
@@ -444,13 +492,26 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "tool_errors": b["tool_errors"],
             "error_rate": round(b["tool_errors"] / float(b["tool_calls"]), 4) if b["tool_calls"] > 0 else 0.0,
             "errors_per_session": round(b["tool_errors"] / float(n), 2) if n else 0.0,
+            "non_path_errors": b["non_path_errors"],
+            "non_path_error_rate": round(b["non_path_errors"] / float(b["tool_calls"]), 4) if b["tool_calls"] > 0 else 0.0,
+            "non_path_errors_per_session": round(b["non_path_errors"] / float(n), 2) if n else 0.0,
+            "check_runs": b["check_runs"],
+            "check_failures": b["check_failures"],
+            "check_failure_rate": round(b["check_failures"] / float(b["check_runs"]), 4) if b["check_runs"] > 0 else 0.0,
+            "check_retry_loops": b["check_retry_loops"],
             "escalations": b["escalations"],
             "sessions_with_escalation": b["sessions_with_escalation"],
             "review_escapes": b["review_escapes"],
             "outcomes": dict(b["outcomes"]),
             "facets_count": b["facets_count"],
             "success_rate": _success_rate(b["outcomes"], b["facets_count"]),
-        })
+        }
+        srow = shadow_by_key.get((harness, shape, model))
+        if srow:
+            row_out["shadow_sampled"] = srow["sampled"]
+            row_out["shadow_misses"] = srow["misses"]
+            row_out["shadow_miss_rate_pct"] = srow["miss_rate_pct"]
+        by_shape_rows.append(row_out)
 
     by_role_rows = []
     for (role, harness, model, tier), b in sorted(
@@ -487,7 +548,9 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
             "avg_preceding_errors": round(info["err_sum"] / float(info["count"]), 2),
         })
 
-    recs = _build_routing_recommendations(by_shape_rows, unchecked, models_by_harness_tier)
+    recs = _build_routing_recommendations(
+        by_shape_rows, unchecked, models_by_harness_tier, shadow_by_key=shadow_by_key
+    )
     total_sessions = len(metas_dict)
     return {
         "sessions_analyzed": total_sessions,
@@ -505,5 +568,6 @@ def compute_routing_scorecard(metas, facets=None, review_escapes=None, children=
         "unchecked_side_effects": unchecked,
         "unchecked_side_effects_count": len(unchecked),
         "overrouted_frontier_pct": round(100.0 * simple_frontier / float(simple_total), 1) if simple_total > 0 else 0.0,
+        "shadow_audit": shadow_audit,
         "recommendations": recs,
     }

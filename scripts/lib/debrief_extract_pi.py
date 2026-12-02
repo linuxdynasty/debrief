@@ -368,9 +368,9 @@ def extract_session(path, mtime=0.0):
                             })
                     command = args.get("command")
                     if isinstance(command, str):
-                        if command:
-                            model_tracker.record_command(command)
                         call_id = str(block.get("id") or "")
+                        if command:
+                            model_tracker.record_command(command, tool_use_id=call_id)
                         if call_id and command:
                             call_triggers[call_id] = command_families(command) or tool_name
                         if _GIT_COMMIT_RE.search(command):
@@ -382,6 +382,7 @@ def extract_session(path, mtime=0.0):
                 hooks.call_result(tcid, msg.get("isError") is not True)
                 if msg.get("isError") is not True:
                     hooks.tool_ran()
+                    model_tracker.note_command_ok(tcid)
                     continue
                 tool_name = str(msg.get("toolName") or "unknown")
                 text = _text_of(msg.get("content"))
@@ -390,6 +391,7 @@ def extract_session(path, mtime=0.0):
                 hooks.tool_ran()
                 errors[tool_name] += 1
                 model_tracker.note_error()
+                model_tracker.note_command_error(tcid)
                 error_cats[categorize_error(tool_name, text)] += 1
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
@@ -481,6 +483,7 @@ def extract_session(path, mtime=0.0):
         model_tracker, tools=tools, errors=errors,
         edited_files=edited_files, prompts=user_prompts,
         interjection_reasons=interjection_reasons, subagents=subagents,
+        error_categories=error_cats, base_branch="", base_commit="",
     ))
     digest = {
         "session_id": sess_id,

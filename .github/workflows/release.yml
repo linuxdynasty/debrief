@@ -109,6 +109,8 @@ jobs:
             "scripts/lib/debrief_extract_pi.py"
             "scripts/lib/debrief_topology.py"
             "scripts/lib/debrief_routing.py"
+            "scripts/lib/debrief_routing_audit.py"
+            "scripts/lib/debrief_side_effects.py"
             "skills/debrief/SKILL.md"
             "hooks/hooks.json"
             "hooks/lib/telemetry-events.sh"
