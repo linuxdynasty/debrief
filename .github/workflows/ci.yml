@@ -45,6 +45,7 @@ jobs:
             "lib/installer.mjs"
             "scripts/debrief.sh"
             "scripts/lib/debrief_pipeline.py"
+            "scripts/lib/debrief_meta_index.py"
             "scripts/lib/debrief_render.py"
             "scripts/lib/debrief_render_pareto.py"
             "scripts/lib/debrief_extract_cursor.py"

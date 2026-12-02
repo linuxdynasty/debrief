@@ -130,7 +130,7 @@ def _looks_like_pi(path):
     return False
 
 
-def discover(roots, since_epoch):
+def discover(roots, since_epoch, sniff_cache=None):
     """Yield (path, mtime) for Pi *.jsonl session files newer than since_epoch."""
     out = []
     for root in roots:
@@ -142,12 +142,20 @@ def discover(roots, since_epoch):
                     continue
                 full = os.path.join(dirpath, name)
                 try:
-                    mtime = os.path.getmtime(full)
+                    st = os.stat(full)
                 except OSError:
                     continue
+                mtime = st.st_mtime
                 if since_epoch and mtime < since_epoch:
                     continue
-                if not _looks_like_pi(full):
+                cached = sniff_cache.get("pi", full, mtime, st.st_size) if sniff_cache is not None else None
+                if cached is not None:
+                    is_ok = cached[0]
+                else:
+                    is_ok = _looks_like_pi(full)
+                    if sniff_cache is not None:
+                        sniff_cache.put("pi", full, mtime, st.st_size, session_id_from_path(full), is_ok)
+                if not is_ok:
                     continue
                 out.append((full, mtime))
     out.sort(key=lambda x: x[1], reverse=True)

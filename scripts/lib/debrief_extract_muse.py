@@ -81,19 +81,44 @@ def _extract_cmd_from_args(args):
     return ""
 
 
+_NON_SKILL_SEGMENTS = frozenset({"", ".", "..", "skill", "skills"})
+
+
 def _skill_from_read_skill(args):
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            return ""
-    if not isinstance(args, dict) or not isinstance(args.get("name"), str):
+    raw_name = ""
+    if isinstance(args, dict):
+        if isinstance(args.get("name"), str):
+            raw_name = args["name"]
+    elif isinstance(args, str):
+        s = args.strip()
+        if s.startswith("{"):
+            try:
+                parsed = json.loads(s)
+            except ValueError:
+                return ""
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("name"), str):
+                return ""
+            raw_name = parsed["name"]
+        else:
+            raw_name = s
+    else:
         return ""
-    name = args["name"].strip().rstrip("/")
-    parts = name.split("/")
-    if len(parts) >= 2:
-        name = parts[-2]
-    return canon_skill(name)
+
+    cleaned = raw_name.strip().strip("\"'").replace("\\", "/").rstrip("/")
+    if not cleaned:
+        return ""
+    parts = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+    if not parts:
+        return ""
+    if parts[-1].lower() == "skill.md":
+        if len(parts) < 2:
+            return ""
+        cand = parts[-2]
+    else:
+        cand = parts[-1]
+    if cand.lower() in _NON_SKILL_SEGMENTS:
+        return ""
+    return canon_skill(cand)
 
 
 _ANTHROPIC_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])(claude|anthropic)(?:$|[^a-z0-9])", re.IGNORECASE)

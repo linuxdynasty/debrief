@@ -21,11 +21,15 @@ from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
 
 _CURSOR_ROLES = frozenset({"user", "assistant", "system", "tool"})
+_AMBIGUOUS_TYPES = frozenset({"user", "assistant", "system", "message"})
 _FOREIGN_TYPES = frozenset({
-    "user", "assistant", "system", "progress", "file-history-snapshot", "queue-operation", "summary",
+    "progress", "file-history-snapshot", "queue-operation", "summary",
     "session_meta", "turn_context", "response_item", "token_usage_record", "event_msg",
     "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "CHECKPOINT",
-    "session", "message", "model_change", "thinking_level_change", "branch_summary", "context_edit", "compaction", "usage",
+    "session", "model_change", "thinking_level_change", "branch_summary", "context_edit", "compaction", "usage",
+})
+_FOREIGN_KEYS = frozenset({
+    "record_type", "payload_type", "parentUuid", "isSidechain", "uuid", "sessionId", "parentId",
 })
 _IGNORED_FILENAMES = frozenset({"journal.jsonl", "session.jsonl", "transcript.jsonl", "transcript_full.jsonl", "history.jsonl"})
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "readfile"})
@@ -98,27 +102,36 @@ def _looks_like_cursor(path):
             try:
                 rec = json.loads(line)
             except ValueError:
-                return False
+                if seen >= 8:
+                    break
+                continue
             if not isinstance(rec, dict):
-                return False
-            if "record_type" in rec or "payload_type" in rec:
+                if seen >= 8:
+                    break
+                continue
+            if any(k in rec for k in _FOREIGN_KEYS):
                 return False
             rtype = rec.get("type")
             if isinstance(rtype, str) and rtype in _FOREIGN_TYPES:
                 return False
             role = rec.get("role")
-            if isinstance(role, str) and role.lower() in _CURSOR_ROLES:
-                msg = rec.get("message")
-                has_msg = isinstance(msg, dict) and ("content" in msg or "tool_calls" in msg)
-                has_top = "content" in rec or "tool_calls" in rec or "text" in rec
-                if has_msg or has_top:
+            has_role = isinstance(role, str) and role.lower() in _CURSOR_ROLES
+            msg = rec.get("message")
+            has_msg = isinstance(msg, dict) and ("content" in msg or "tool_calls" in msg)
+            has_top = "content" in rec or "tool_calls" in rec or "text" in rec
+            if isinstance(rtype, str) and rtype in _AMBIGUOUS_TYPES:
+                if has_role and (has_msg or has_top):
                     matched = True
+                else:
+                    return False
+            elif has_role and (has_msg or has_top):
+                matched = True
             if seen >= 8:
                 break
     return matched
 
 
-def discover(roots, since_epoch):
+def discover(roots, since_epoch, sniff_cache=None):
     """Yield (path, mtime) for Cursor agent-transcript *.jsonl newer than since_epoch."""
     out = []
     for root in roots:
@@ -130,12 +143,20 @@ def discover(roots, since_epoch):
                     continue
                 p = os.path.join(dp, fn)
                 try:
-                    mt = os.path.getmtime(p)
+                    st = os.stat(p)
                 except OSError:
                     continue
+                mt = st.st_mtime
                 if since_epoch and mt < since_epoch:
                     continue
-                if not _looks_like_cursor(p):
+                cached = sniff_cache.get("cursor", p, mt, st.st_size) if sniff_cache is not None else None
+                if cached is not None:
+                    is_ok = cached[0]
+                else:
+                    is_ok = _looks_like_cursor(p)
+                    if sniff_cache is not None:
+                        sniff_cache.put("cursor", p, mt, st.st_size, session_id_from_path(p), is_ok)
+                if not is_ok:
                     continue
                 out.append((p, mt))
     out.sort(key=lambda x: x[1], reverse=True)
