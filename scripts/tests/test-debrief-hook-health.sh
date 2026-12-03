@@ -342,25 +342,24 @@ import json, os, sys, time
 cdir = sys.argv[1]
 now = time.time()
 meta = {
-    "session_id": "nt-outlier-1",
+    "id": "nt-outlier-1",
     "harness": "claude",
     "project": "/tmp/demo-proj",
     "first_epoch": now - 600,
     "last_epoch": now - 60,
-    "user_prompts": 4,
+    "prompts": 4,
     "tool_calls": 10,
-    "tool_errors": 25,
-    "error_categories": {"Command Failed": 25},
+    "errors": {"Command Failed": 25},
     "meta_version": 13,
 }
-with open(os.path.join(cdir, "meta", "claude_nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+with open(os.path.join(cdir, "meta", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
     json.dump(meta, fh)
 digest = {
-    "session_id": "nt-outlier-1",
+    "id": "nt-outlier-1",
     "harness": "claude",
     "user_prompts": ["CONFIDENTIAL-E2E-MARKER-PROMPT check deploy"],
 }
-with open(os.path.join(cdir, "digests", "claude_nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+with open(os.path.join(cdir, "digests", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
     json.dump(digest, fh)
 PY
 	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
@@ -369,14 +368,18 @@ PY
 	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
 		bash "${KIT_DIR}/scripts/debrief.sh" render --aggregate "${TMP_NT}/agg.json" --reports-dir "${TMP_NT}/reports" \
 		--out "${TMP_NT}/report.html" --snapshot-out "${TMP_NT}/snap.json" >/dev/null
-	python3 -B - "${TMP_NT}/agg.json" "${TMP_NT}/snap.json" "${LIB}" <<'PY'
+	python3 -B - "${TMP_NT}/agg.json" "${TMP_NT}/report.html" "${TMP_NT}/snap.json" "${LIB}" <<'PY'
 import json, sys
-sys.path.insert(0, sys.argv[3])
+sys.path.insert(0, sys.argv[4])
 from debrief_demo_fixture import build_demo_aggregate
 
 agg = json.load(open(sys.argv[1], encoding="utf-8"))
-snap_txt = open(sys.argv[2], encoding="utf-8").read()
+report_html = open(sys.argv[2], encoding="utf-8").read()
+snap_txt = open(sys.argv[3], encoding="utf-8").read()
 demo_agg = build_demo_aggregate()
+assert agg.get("meta", {}).get("total_sessions") == 1, f"expected 1 seeded session, got {agg.get('meta')}"
+assert agg.get("session_health", {}).get("outliers"), "expected seeded outlier session to enter session_health"
+assert "CONFIDENTIAL-E2E-MARKER-PROMPT" in report_html, "outlier drill-down path must be live in report.html"
 assert "CONFIDENTIAL-E2E-MARKER-PROMPT" not in snap_txt, "snapshot must stay content-free"
 for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
     nt = doc.get("not_tracked") or []
@@ -390,7 +393,7 @@ PY
 
 # --- 9. 07 Next renders deterministic On the Horizon cards when --synthesis is omitted ---
 python3 -B - "${LIB}" <<'PY' && ok "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit" || no "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit"
-import sys
+import copy, sys
 sys.path.insert(0, sys.argv[1])
 from debrief_audit import audit_report
 from debrief_coaching import build_coaching_playbook
@@ -435,7 +438,7 @@ agg = {
         ],
     },
     "skill_recommendations": [
-        {"action": "remove", "skill": "unused-skill", "reason": "0 loads"},
+        {"action": "remove", "skill": "unused-skill", "reason": "0 loads across this 14-day window"},
     ],
     "not_tracked": [
         "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show only bounded, redacted prompt snippets).",
@@ -444,13 +447,28 @@ agg = {
 agg["coaching_playbook"] = build_coaching_playbook(agg, {})
 html_no_syn = render_html(agg, syn={})
 assert 'id="section-horizon"' in html_no_syn, "missing #section-horizon when syn is empty"
-assert "missing-edge-test" in html_no_syn and "horizon-card" in html_no_syn, "missing review-escape horizon card"
-assert "acme/api, acme/web +1 more" in html_no_syn, "missing top repos summary in horizon card"
-assert "skill-nudge.sh" in html_no_syn, "missing hook-health horizon card"
-assert "flash-mini" in html_no_syn, "missing model-routing horizon card"
-assert "unused-skill" in html_no_syn, "missing unused-skill horizon card"
+horizon_no_syn = html_no_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "missing-edge-test" in horizon_no_syn and "horizon-card" in horizon_no_syn, "missing review-escape horizon card in #section-horizon"
+assert "acme/api, acme/web +1 more" in horizon_no_syn, "missing top repos summary in horizon card"
+assert "Break retry loops on skill-nudge.sh" in horizon_no_syn, "missing hook-health horizon card in #section-horizon"
+assert "Gate irreversible actions on flash-mini" in horizon_no_syn, "missing model-routing horizon card in #section-horizon"
+assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn and "unused-skill" in horizon_no_syn, "missing unused-skill horizon card in #section-horizon"
 aud = audit_report(agg, html=html_no_syn)
 assert aud["ok"] and aud["checks_failed"] == 0, aud
+# Non-zero-load action=remove (e.g. eval-underperforming skill) must NOT claim "0 loads" or "unused"
+agg_eval_rm = copy.deepcopy(agg)
+agg_eval_rm["skill_recommendations"] = [
+    {
+        "action": "remove",
+        "target": "heavily-used-skill",
+        "reason": "Blind A/B eval win rate 20% (±10% noise) underperformed stripped baseline.",
+        "suggestion": "Rewrite from scratch or retire this skill and re-run scripts/replay-eval.sh.",
+    },
+]
+html_eval_rm = render_html(agg_eval_rm, syn={})
+horizon_eval_rm = html_eval_rm.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "heavily-used-skill" in horizon_eval_rm and "Blind A/B eval win rate 20%" in horizon_eval_rm, horizon_eval_rm
+assert "0 loads" not in horizon_eval_rm and "unused skill" not in horizon_eval_rm.lower(), horizon_eval_rm
 # Explicit synthesis still overrides fallback verbatim
 html_with_syn = render_html(agg, syn={"horizon_intro": "Custom intro.", "horizon_workflows": [{"title": "Custom Play", "possible": "Custom impact."}]})
 horizon_blk = html_with_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]

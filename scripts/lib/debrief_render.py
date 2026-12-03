@@ -305,14 +305,38 @@ def _fallback_horizon_workflows(agg):
 
     if len(items) < 4:
         srecs = [r for r in (agg.get("skill_recommendations") or []) if isinstance(r, dict)]
-        unused = [r for r in srecs if str(r.get("action") or "").lower() == "remove"]
-        if unused:
-            names = [str(r.get("skill") or r.get("target") or "").strip() for r in unused[:3] if str(r.get("skill") or r.get("target") or "").strip()]
-            if names:
+        removals = []
+        for r in srecs:
+            if str(r.get("action") or "").lower() != "remove":
+                continue
+            name = str(r.get("skill") or r.get("target") or "").strip()
+            if name:
+                removals.append((
+                    name,
+                    str(r.get("reason") or "").strip(),
+                    str(r.get("suggestion") or "").strip(),
+                ))
+        if removals:
+            all_zero_load = all("0 loads" in rsn.lower() for _, rsn, _ in removals)
+            if all_zero_load:
+                names = [n for n, _, _ in removals[:3]]
                 items.append({
-                    "title": f"Prune {len(unused)} unused skill(s) to cut prompt overhead",
-                    "possible": f"{', '.join(names)}" + (f" (+{len(unused) - len(names)} more)" if len(unused) > len(names) else "") + " had 0 loads in this window while still consuming always-loaded description tokens.",
-                    "tip": "Confirm whether each zero-load skill is seasonal/rare; retire or archive unused skills so active skills trigger more reliably.",
+                    "title": f"Prune {len(removals)} unused skill(s) to cut prompt overhead",
+                    "possible": f"{', '.join(names)}" + (f" (+{len(removals) - len(names)} more)" if len(removals) > len(names) else "") + " had 0 loads in this window while still consuming always-loaded description tokens.",
+                    "tip": removals[0][2] or "Confirm whether each zero-load skill is seasonal/rare; retire or archive unused skills so active skills trigger more reliably.",
+                })
+            else:
+                details = [f"{n}: {rsn}" if rsn else n for n, rsn, _ in removals[:2]]
+                more = f" (+{len(removals) - len(details)} more)" if len(removals) > len(details) else ""
+                title = (
+                    f"Review skill {removals[0][0]} flagged for removal"
+                    if len(removals) == 1
+                    else f"Review {len(removals)} skill(s) flagged for removal"
+                )
+                items.append({
+                    "title": title,
+                    "possible": " · ".join(details) + more,
+                    "tip": removals[0][2] or "Check each skill's evidence in Skill Recommendations before retiring, rewriting, or merging it.",
                 })
 
     if not items:
