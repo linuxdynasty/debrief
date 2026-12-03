@@ -272,7 +272,97 @@ def _pick_target_metric(action, target, sm_map, kpis, review_cat_counts=None, sk
     return {"name": "errors_per_session", "baseline": kpis.get("errors_per_session"), "direction": "min", "skill": None}
 
 
-def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id=None):
+def compute_run_fingerprint(
+    metas=None,
+    facets=None,
+    repo_heads=None,
+    github_files=None,
+    hook_log_files=None,
+    hook_event_count=0,
+    scope_key="",
+):
+    """Compute a deterministic SHA-256 hex digest covering inputs that define a debrief run."""
+    metas_map = metas if isinstance(metas, dict) else {}
+    max_mtime = 0.0
+    sess_sigs = []
+    for k in sorted(metas_map):
+        m = metas_map[k]
+        if not isinstance(m, dict):
+            continue
+        smt = round(safe_float(m.get("source_mtime"), 0.0), 3)
+        if smt > max_mtime:
+            max_mtime = smt
+        sess_sigs.append((
+            str(k),
+            smt,
+            safe_int(m.get("source_size"), -1),
+            safe_int(m.get("meta_version"), 0),
+            str(m.get("cache_config_hash") or ""),
+            round(safe_float(m.get("last_epoch"), 0.0), 3),
+            safe_int(m.get("prompts"), 0),
+            safe_int(m.get("tool_calls"), 0),
+        ))
+
+    facets_map = facets if isinstance(facets, dict) else {}
+    facets_sig = ""
+    if facets_map:
+        fhash = hashlib.sha256()
+        for k in sorted(facets_map):
+            fhash.update(str(k).encode("utf-8"))
+            fhash.update(b"=")
+            fhash.update(
+                json.dumps(facets_map[k], sort_keys=True, separators=(",", ":")).encode("utf-8")
+            )
+            fhash.update(b"\n")
+        facets_sig = fhash.hexdigest()
+
+    norm_heads = {
+        str(k): str(v)
+        for k, v in sorted((repo_heads or {}).items())
+        if k and v
+    }
+
+    gh_sigs = []
+    for p in sorted({os.path.abspath(str(x)) for x in (github_files or ()) if x}):
+        if not os.path.isfile(p):
+            continue
+        try:
+            st = os.stat(p)
+            mt, sz = round(float(st.st_mtime), 3), int(st.st_size)
+        except OSError:
+            mt, sz = 0.0, -1
+        synced_at = ""
+        raw = read_json(p)
+        if isinstance(raw, dict) and raw.get("synced_at"):
+            synced_at = str(raw.get("synced_at"))
+        gh_sigs.append((p, synced_at, mt, sz))
+
+    log_sigs = []
+    for p in sorted({os.path.realpath(str(x)) for x in (hook_log_files or ()) if x and os.path.isfile(x)}):
+        try:
+            st = os.stat(p)
+            log_sigs.append((p, round(float(st.st_mtime), 3), int(st.st_size)))
+        except OSError:
+            continue
+
+    payload = {
+        "v": 1,
+        "scope_key": str(scope_key or ""),
+        "session_count": len(sess_sigs),
+        "max_mtime": max_mtime,
+        "sessions": sess_sigs,
+        "facet_count": len(facets_map),
+        "facets_sha256": facets_sig,
+        "repo_heads": norm_heads,
+        "github_cache": gh_sigs,
+        "hook_logs": log_sigs,
+        "hook_event_count": safe_int(hook_event_count, 0),
+    }
+    raw_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw_bytes).hexdigest()
+
+
+def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id=None, repo_heads=None):
     """Build a compact content-free snapshot JSON from aggregate (+ optional synthesis)."""
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     sid = snapshot_id or ("snap-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S"))
@@ -290,12 +380,19 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         if rev_obj and safe_int(rev_obj.get("prs_reviewed"), 0) > 0
         else None
     )
-    repo_heads = {}
-    for rp in eff_repos:
-        head = _git_head(rp)
-        if head:
-            cid = canonical_repo_id(rp) or os.path.basename(os.path.abspath(rp))
-            repo_heads[cid] = head
+    if isinstance(repo_heads, dict):
+        resolved_heads = {str(k): str(v) for k, v in repo_heads.items() if k and v}
+    else:
+        resolved_heads = {}
+        for rp in eff_repos:
+            head = _git_head(rp)
+            if head:
+                cid = canonical_repo_id(rp) or os.path.basename(os.path.abspath(rp))
+                resolved_heads[cid] = head
+        if not resolved_heads:
+            meta_heads = (agg.get("meta") or {}).get("repo_heads")
+            if isinstance(meta_heads, dict):
+                resolved_heads = {str(k): str(v) for k, v in meta_heads.items() if k and v}
 
     resolved_meta = (agg.get("meta") or {}).get("resolved_repos")
     if isinstance(resolved_meta, list) and resolved_meta:
@@ -305,7 +402,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             if isinstance(r, dict) and str(r.get("canonical_id") or r.get("name") or "").strip()
         })
     else:
-        resolved_repo_ids = sorted(repo_heads.keys())
+        resolved_repo_ids = sorted(resolved_heads.keys())
 
     # Carry forward carry_over_count / first_seen_at from prior accountability check if present
     prev_acct = {
@@ -374,8 +471,9 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "snapshot_id": sid,
         "recorded_at": now_iso,
+        "run_fingerprint": (agg.get("meta") or {}).get("run_fingerprint") or None,
         "scope": (agg.get("meta") or {}).get("scope") or {},
-        "repo_heads": repo_heads,
+        "repo_heads": resolved_heads,
         "resolved_repo_ids": resolved_repo_ids,
         "kpis": kpis,
         "review_cat_counts": review_cat_counts,
@@ -391,15 +489,77 @@ def save_snapshot(snapshot, reports_dir=None, explicit_out=""):
     """Persist snapshot to local snapshots dir (updating latest + scope pointer) and optional --snapshot-out."""
     sdir = default_snapshots_dir(reports_dir)
     os.makedirs(sdir, exist_ok=True)
-    snap_path = os.path.join(sdir, f"{snapshot['snapshot_id']}.json")
-    atomic_write_json(snap_path, snapshot)
-    atomic_write_json(os.path.join(sdir, "latest-snapshot.json"), snapshot)
-    skey = (snapshot.get("scope") or {}).get("scope_key")
+    snap_obj = snapshot
+    snap_path = os.path.join(sdir, f"{snap_obj['snapshot_id']}.json")
+    if os.path.exists(snap_path):
+        base_id = snap_obj["snapshot_id"]
+        suffix = 1
+        while os.path.exists(os.path.join(sdir, f"{base_id}-{suffix}.json")):
+            suffix += 1
+        snap_obj = dict(snap_obj)
+        snap_obj["snapshot_id"] = f"{base_id}-{suffix}"
+        snap_path = os.path.join(sdir, f"{snap_obj['snapshot_id']}.json")
+    atomic_write_json(snap_path, snap_obj)
+    atomic_write_json(os.path.join(sdir, "latest-snapshot.json"), snap_obj)
+    skey = (snap_obj.get("scope") or {}).get("scope_key")
     if skey:
-        atomic_write_json(os.path.join(sdir, f"latest-{skey}.json"), snapshot)
+        atomic_write_json(os.path.join(sdir, f"latest-{skey}.json"), snap_obj)
     if explicit_out:
-        atomic_write_json(explicit_out, snapshot)
+        atomic_write_json(explicit_out, snap_obj)
     return snap_path
+
+
+def find_scope_matched_snapshot(reports_dir=None, scope_key=None):
+    """Locate most recent snapshot strictly matching scope_key; returns (path, obj) or (None, None)."""
+    sdir = default_snapshots_dir(reports_dir)
+    if scope_key:
+        p = os.path.join(sdir, f"latest-{scope_key}.json")
+        if os.path.isfile(p):
+            obj = read_json(p)
+            if isinstance(obj, dict) and obj.get("kpis"):
+                return p, obj
+    p_lat = os.path.join(sdir, "latest-snapshot.json")
+    if os.path.isfile(p_lat):
+        obj = read_json(p_lat)
+        if isinstance(obj, dict) and obj.get("kpis"):
+            snap_skey = (obj.get("scope") or {}).get("scope_key")
+            if not scope_key or snap_skey == scope_key:
+                return p_lat, obj
+    return None, None
+
+
+def resolve_snapshot_file_path(snap_path, snap_obj, reports_dir=None):
+    """Prefer the timestamped <snapshots>/<snapshot_id>.json path when reusing a snapshot."""
+    sid = str((snap_obj or {}).get("snapshot_id") or "").strip()
+    if sid:
+        cand = os.path.join(default_snapshots_dir(reports_dir), f"{sid}.json")
+        if os.path.isfile(cand):
+            return cand
+    return snap_path
+
+
+def _rec_signature(rec):
+    if not isinstance(rec, dict):
+        return ()
+    return (
+        str(rec.get("rec_id") or ""),
+        str(rec.get("kind") or ""),
+        str(rec.get("action") or ""),
+        str(rec.get("target") or ""),
+        str(rec.get("target_sha") or ""),
+        str(rec.get("location") or ""),
+        str(rec.get("location_path") or ""),
+        str(rec.get("summary") or ""),
+    )
+
+
+def snapshot_recommendations_match(existing_snap, candidate_snap):
+    """Return True iff both snapshots have identical recommendation identities, target metadata, and summaries."""
+    if not isinstance(existing_snap, dict) or not isinstance(candidate_snap, dict):
+        return False
+    prev_sigs = [_rec_signature(r) for r in (existing_snap.get("recommendations") or [])]
+    curr_sigs = [_rec_signature(r) for r in (candidate_snap.get("recommendations") or [])]
+    return prev_sigs == curr_sigs
 
 
 def find_previous_snapshot(reports_dir=None, scope_key=None):
@@ -725,10 +885,15 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     for row in acct:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
 
+    prev_fp = str(prev_snap.get("run_fingerprint") or "").strip()
+    curr_fp = str(curr_snap.get("run_fingerprint") or "").strip()
+    unchanged_since_prev = bool(prev_fp and curr_fp and prev_fp == curr_fp and not warnings)
+
     return {
         "prev_snapshot_id": prev_snap.get("snapshot_id"),
         "prev_recorded_at": prev_snap.get("recorded_at"),
         "curr_snapshot_id": curr_snap.get("snapshot_id"),
+        "unchanged_since_prev": unchanged_since_prev,
         "elapsed_hours": elapsed_hours,
         "short_interval": short_interval,
         "freshness_note": freshness_note,

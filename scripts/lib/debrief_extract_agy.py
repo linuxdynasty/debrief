@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import urllib.parse
 from collections import Counter, defaultdict
 
@@ -47,29 +48,88 @@ def conversation_id(path):
     return parent if parent and parent != "logs" else os.path.splitext(os.path.basename(path))[0]
 
 
+def _probe_agy_transcript(path, by_id, since_epoch):
+    """Stat one candidate transcript.jsonl; return True if a regular file exists at path."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    mt = float(st.st_mtime)
+    if since_epoch and mt < since_epoch:
+        return True
+    cid = conversation_id(path)
+    prev = by_id.get(cid)
+    if prev is None or mt > prev[1]:
+        by_id[cid] = (path, mt)
+    return True
+
+
+def _scan_agy_brain(brain_dir, by_id, since_epoch):
+    """Fixed-depth scan of <brain_dir>/<cid>/.system_generated/logs/transcript.jsonl."""
+    try:
+        with os.scandir(brain_dir) as it:
+            for entry in it:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                _probe_agy_transcript(
+                    os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl"),
+                    by_id,
+                    since_epoch,
+                )
+    except OSError:
+        pass
+
+
 def discover(roots, since_epoch):
-    """Discover agy transcript.jsonl files, deduplicating CLI vs app roots by newest mtime."""
+    """Discover agy transcript.jsonl files via fixed-depth scandir + direct probes."""
     by_id = {}
     for root in roots:
-        if not os.path.isdir(root):
+        if not root or not os.path.isdir(root):
             continue
-        for dp, _, fns in os.walk(root):
-            if "transcript.jsonl" not in fns:
-                continue
-            parts = dp.replace("\\", "/").split("/")
-            if len(parts) < 2 or parts[-2:] != [".system_generated", "logs"]:
-                continue
-            p = os.path.join(dp, "transcript.jsonl")
-            try:
-                mt = os.path.getmtime(p)
-            except OSError:
-                continue
-            if since_epoch and mt < since_epoch:
-                continue
-            cid = conversation_id(p)
-            prev = by_id.get(cid)
-            if prev is None or mt > prev[1]:
-                by_id[cid] = (p, mt)
+        norm = os.path.normpath(root)
+        parts = norm.replace("\\", "/").split("/")
+        if len(parts) >= 2 and parts[-2:] == [".system_generated", "logs"]:
+            _probe_agy_transcript(os.path.join(root, "transcript.jsonl"), by_id, since_epoch)
+            continue
+        _probe_agy_transcript(
+            os.path.join(root, ".system_generated", "logs", "transcript.jsonl"),
+            by_id,
+            since_epoch,
+        )
+        if os.path.basename(norm) == "brain":
+            _scan_agy_brain(root, by_id, since_epoch)
+            continue
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    name = entry.name
+                    if name == ".system_generated":
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    _probe_agy_transcript(
+                        os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl"),
+                        by_id,
+                        since_epoch,
+                    )
+                    if name == "brain":
+                        _scan_agy_brain(entry.path, by_id, since_epoch)
+                    else:
+                        nested_brain = os.path.join(entry.path, "brain")
+                        if os.path.isdir(nested_brain):
+                            _scan_agy_brain(nested_brain, by_id, since_epoch)
+        except OSError:
+            pass
     out = list(by_id.values())
     out.sort(key=lambda x: x[1], reverse=True)
     return out

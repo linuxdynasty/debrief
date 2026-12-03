@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import time
 import urllib.parse
 
 import debrief_common
@@ -48,6 +50,17 @@ CREATE TABLE IF NOT EXISTS source_files (
     PRIMARY KEY (harness, source_path)
 );
 CREATE INDEX IF NOT EXISTS idx_source_files_harness ON source_files (harness);
+
+CREATE TABLE IF NOT EXISTS git_cache (
+    repo_common_dir TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at REAL NOT NULL DEFAULT 0.0,
+    PRIMARY KEY (repo_common_dir, head_sha, kind, scope_key)
+);
+CREATE INDEX IF NOT EXISTS idx_git_cache_repo_kind ON git_cache (repo_common_dir, kind);
 """
 
 _UPSERT_META_SQL = """
@@ -69,7 +82,7 @@ ON CONFLICT(harness, session_id) DO UPDATE SET
 """
 
 
-def _norm_source_path(path):
+def norm_source_path(path):
     s = str(path or "").strip()
     if not s:
         return ""
@@ -77,6 +90,9 @@ def _norm_source_path(path):
         base, frag = s.rsplit("#", 1)
         return f"{os.path.abspath(base)}#{frag}"
     return os.path.abspath(s)
+
+
+_norm_source_path = norm_source_path
 
 
 def _safe_float(val, default=0.0):
@@ -279,6 +295,145 @@ def lookup_by_source(conn, harness, source_path):
         "source_mtime": float(row[2] or 0.0), "source_size": int(row[3] if row[3] is not None else -1),
         "meta_version": int(row[4] or 0), "config_hash": str(row[5] or ""),
     }
+
+
+def load_source_index(conn, harnesses=None):
+    """Bulk-load {(harness, source_path): meta_entry_dict} in a single SQLite query."""
+    if conn is None:
+        return {}
+    try:
+        if harnesses:
+            h_list = [str(h) for h in harnesses if str(h)]
+            if not h_list:
+                return {}
+            sql = (
+                "SELECT harness, source_path, session_id, meta_path, source_mtime, "
+                "source_size, meta_version, config_hash "
+                f"FROM meta_entries WHERE source_path != '' AND harness IN ({','.join('?' for _ in h_list)})"
+            )
+            rows = conn.execute(sql, h_list).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT harness, source_path, session_id, meta_path, source_mtime, "
+                "source_size, meta_version, config_hash "
+                "FROM meta_entries WHERE source_path != ''"
+            ).fetchall()
+    except sqlite3.Error:
+        return {}
+    out = {}
+    for h, sp, sid, mp, smt, ssz, mver, cfgh in rows:
+        if not h or not sp:
+            continue
+        out[(str(h), str(sp))] = {
+            "session_id": str(sid or ""),
+            "meta_path": str(mp or ""),
+            "source_mtime": float(smt or 0.0),
+            "source_size": int(ssz if ssz is not None else -1),
+            "meta_version": int(mver or 0),
+            "config_hash": str(cfgh or ""),
+        }
+    return out
+
+
+def find_git_root_dir(path):
+    """Walk up from realpath(path) to nearest dir containing '.git', else None."""
+    if not path:
+        return None
+    cur = os.path.realpath(path)
+    if not os.path.isdir(cur):
+        cur = os.path.dirname(cur)
+    while cur:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def resolve_git_identity(path, memo=None):
+    """Resolve (repo_common_dir, head_sha, toplevel) once per repo via git rev-parse."""
+    if not path:
+        return None, None, None
+    cwd = os.path.realpath(path)
+    if not os.path.isdir(cwd):
+        cwd = os.path.dirname(cwd)
+    if not cwd or not os.path.isdir(cwd):
+        return None, None, None
+    if not os.environ.get("GIT_DIR"):
+        git_root = find_git_root_dir(cwd)
+        if not git_root:
+            return None, None, None
+        probe_dir = git_root
+    else:
+        probe_dir = os.path.realpath(cwd)
+    if memo is not None and probe_dir in memo:
+        return memo[probe_dir]
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", probe_dir, "rev-parse", "--git-common-dir", "HEAD", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if len(lines) < 3:
+            res = (None, None, None)
+        else:
+            common_raw, head_sha, toplevel_raw = lines[0], lines[1], lines[2]
+            common_dir = (
+                os.path.realpath(common_raw)
+                if os.path.isabs(common_raw)
+                else os.path.realpath(os.path.join(probe_dir, common_raw))
+            )
+            toplevel = os.path.realpath(toplevel_raw)
+            res = (common_dir, head_sha, toplevel) if (common_dir and head_sha) else (None, None, None)
+    except Exception:
+        res = (None, None, None)
+    if memo is not None:
+        memo[probe_dir] = res
+    return res
+
+
+def get_git_cache(conn, repo_common_dir, head_sha, kind, scope_key):
+    """Return cached JSON payload from git_cache on hit, else None."""
+    if conn is None or not repo_common_dir or not head_sha or not kind:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM git_cache "
+            "WHERE repo_common_dir = ? AND head_sha = ? AND kind = ? AND scope_key = ? LIMIT 1",
+            (str(repo_common_dir), str(head_sha), str(kind), str(scope_key or "")),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return None
+
+
+def put_git_cache(conn, repo_common_dir, head_sha, kind, scope_key, payload, commit=True):
+    """Persist JSON payload into git_cache. Returns False gracefully on read-only/error."""
+    if conn is None or not repo_common_dir or not head_sha or not kind:
+        return False
+    try:
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        conn.execute(
+            "INSERT INTO git_cache (repo_common_dir, head_sha, kind, scope_key, payload_json, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(repo_common_dir, head_sha, kind, scope_key) DO UPDATE SET "
+            "payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+            (str(repo_common_dir), str(head_sha), str(kind), str(scope_key or ""), body, time.time()),
+        )
+        if commit:
+            conn.commit()
+        return True
+    except (sqlite3.Error, TypeError, ValueError):
+        return False
 
 
 def delete_by_meta_path(conn, meta_path, commit=True):

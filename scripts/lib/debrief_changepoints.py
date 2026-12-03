@@ -5,6 +5,8 @@ Prevents long-window (30d / --all-time) averages from firing stale MODIFY
 recommendations for skills or hooks the user already improved mid-window.
 """
 import datetime
+import hashlib
+import json
 import math
 import os
 import subprocess
@@ -12,7 +14,18 @@ import subprocess
 from debrief_common import canon_skill, safe_float, safe_int, ts_to_epoch
 from debrief_format import html_escape as _e
 from debrief_hook_health import session_hook_problems
-from debrief_repos import resolve_git_repo, session_repo_identity
+from debrief_meta_index import (
+    get_git_cache,
+    open_meta_index,
+    put_git_cache,
+    resolve_git_identity,
+)
+from debrief_repos import (
+    _redact_home_path,
+    resolve_git_repo,
+    resolve_github_slug,
+    session_repo_identity,
+)
 
 MIN_CHANGEPOINT_LOADS = 5
 
@@ -135,7 +148,7 @@ def _git_has_non_ws_diff(cwd, full_sha, target):
 
 def _git_last_edit(path):
     """Return (epoch, short_sha, full_sha) for latest non-whitespace commit touching path."""
-    target = os.path.abspath(path)
+    target = os.path.realpath(path)
     cwd = target if os.path.isdir(target) else os.path.dirname(target)
     if not os.path.isdir(cwd):
         return None, None, None
@@ -167,20 +180,22 @@ def _git_last_edit(path):
     return None, None, None
 
 
-def _git_pre_edit_bytes(file_path, full_sha):
+def _git_pre_edit_bytes(file_path, full_sha, toplevel=None):
     """Read byte length of file_path at <full_sha>^ via git show; return None on failure."""
     if not (file_path and full_sha):
         return None
-    fdir = os.path.dirname(os.path.abspath(file_path))
+    fdir = os.path.dirname(os.path.realpath(file_path))
     if not os.path.isdir(fdir):
         return None
     try:
-        top = subprocess.check_output(
-            ["git", "-C", fdir, "rev-parse", "--show-toplevel"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        ).strip()
+        top = toplevel
+        if not top:
+            top = subprocess.check_output(
+                ["git", "-C", fdir, "rev-parse", "--show-toplevel"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).strip()
         if not top:
             return None
         rel = os.path.relpath(os.path.realpath(file_path), os.path.realpath(top)).replace(os.sep, "/")
@@ -219,15 +234,21 @@ def _latest_mtime(path):
     return best
 
 
-def _edit_info(path, skill_md_path=None):
+def _git_edit_info(path, skill_md_path=None, toplevel=None):
+    """Return git-HEAD-deterministic edit info dict (source='git') or None if untracked/non-git."""
     ep, sha, full_sha = _git_last_edit(path)
-    if ep is not None:
-        info = {"edited_epoch": ep, "edited_at": _iso_utc(ep), "edited_sha": sha, "source": "git"}
-        if skill_md_path and full_sha:
-            pre_bytes = _git_pre_edit_bytes(skill_md_path, full_sha)
-            if pre_bytes is not None:
-                info["pre_edit_bytes"] = pre_bytes
-        return info
+    if ep is None:
+        return None
+    info = {"edited_epoch": ep, "edited_at": _iso_utc(ep), "edited_sha": sha, "source": "git"}
+    if skill_md_path and full_sha:
+        pre_bytes = _git_pre_edit_bytes(skill_md_path, full_sha, toplevel=toplevel)
+        if pre_bytes is not None:
+            info["pre_edit_bytes"] = pre_bytes
+    return info
+
+
+def _mtime_edit_info(path):
+    """Return live filesystem mtime edit info dict (source='mtime') or None."""
     try:
         mt = _latest_mtime(path)
         if mt is not None:
@@ -237,21 +258,62 @@ def _edit_info(path, skill_md_path=None):
     return None
 
 
-def _repo_meta_for_path(rp):
+def _edit_info(path, skill_md_path=None, toplevel=None):
+    info = _git_edit_info(path, skill_md_path=skill_md_path, toplevel=toplevel)
+    if info is not None:
+        return info
+    return _mtime_edit_info(path)
+
+
+def _repo_meta_for_path(rp, git_memo=None):
     """Build canonical repo descriptor for scoping repo-level changepoints."""
     real = os.path.realpath(os.path.expanduser(str(rp or "").strip()))
-    ginfo = resolve_git_repo(real) if os.path.isdir(real) else None
-    if isinstance(ginfo, dict):
-        return {
-            "repo_id": ginfo["canonical_id"],
-            "repo_name": ginfo["name"],
-            "repo_path": ginfo["path"],
-            "common_dir": ginfo["common_dir"],
-        }
+    if os.path.isdir(real):
+        common_dir, _, toplevel = resolve_git_identity(real, memo=git_memo)
+        if common_dir and toplevel:
+            is_standard = os.path.basename(common_dir) == ".git"
+            if is_standard:
+                main_root = os.path.dirname(common_dir)
+                canonical_root = main_root if os.path.isdir(main_root) else toplevel
+                short_name = os.path.basename(canonical_root.rstrip(os.sep)) or canonical_root
+            else:
+                canonical_root = toplevel
+                base_common = os.path.basename(common_dir.rstrip(os.sep))
+                if base_common.endswith(".git") and len(base_common) > 4:
+                    short_name = base_common[:-4]
+                elif base_common == ".bare":
+                    short_name = os.path.basename(os.path.dirname(common_dir).rstrip(os.sep)) or base_common
+                else:
+                    short_name = base_common or os.path.basename(canonical_root.rstrip(os.sep))
+            slug = resolve_github_slug(canonical_root)
+            if slug:
+                short_name = slug.split("/")[-1]
+                canon_id = slug
+            elif is_standard:
+                canon_id = _redact_home_path(canonical_root)
+            else:
+                canon_id = _redact_home_path(common_dir)
+            return {
+                "repo_id": canon_id,
+                "repo_name": short_name,
+                "repo_path": canonical_root,
+                "scan_root": toplevel,
+                "common_dir": common_dir,
+            }
+        ginfo = resolve_git_repo(real)
+        if isinstance(ginfo, dict):
+            return {
+                "repo_id": ginfo["canonical_id"],
+                "repo_name": ginfo["name"],
+                "repo_path": ginfo["path"],
+                "scan_root": real,
+                "common_dir": ginfo["common_dir"],
+            }
     return {
         "repo_id": real,
         "repo_name": os.path.basename(real.rstrip(os.sep)) or real,
         "repo_path": real,
+        "scan_root": real,
         "common_dir": "",
     }
 
@@ -292,7 +354,7 @@ def _walk_skill_root(root):
             yield sk_name, os.path.join(dirpath, "SKILL.md")
 
 
-def _scan_skill_files(skills_dirs, repo_paths):
+def _scan_skill_files(skills_dirs, repo_paths, git_memo=None):
     """Discover canonical skill -> SKILL.md entries with explicit global vs repo provenance."""
     found_global = {}
     found_by_repo = {}
@@ -302,14 +364,15 @@ def _scan_skill_files(skills_dirs, repo_paths):
     for rp in repo_paths or []:
         if not rp or not os.path.isdir(rp):
             continue
-        rm = _repo_meta_for_path(rp)
+        rm = _repo_meta_for_path(rp, git_memo=git_memo)
         if rm["repo_id"] in seen_repo_ids:
             continue
         seen_repo_ids.add(rm["repo_id"])
         repo_metas.append(rm)
         r_entries = {}
+        scan_root = rm.get("scan_root") or rm["repo_path"]
         for rel in (".claude/skills", ".agents/skills", ".cursor/skills", "skills"):
-            sdir = os.path.join(rm["repo_path"], rel)
+            sdir = os.path.join(scan_root, rel)
             if not os.path.isdir(sdir):
                 continue
             for sk_name, fp in _walk_skill_root(sdir):
@@ -341,12 +404,15 @@ def _scan_skill_files(skills_dirs, repo_paths):
         # Skip if this global root is actually inside one of the scanned repos
         owner_rm = None
         for rm in repo_metas:
-            try:
-                if os.path.commonpath([real_r, rm["repo_path"]]) == rm["repo_path"]:
-                    owner_rm = rm
-                    break
-            except ValueError:
-                continue
+            for cand_root in (rm.get("scan_root") or rm["repo_path"], rm["repo_path"]):
+                try:
+                    if os.path.commonpath([real_r, cand_root]) == cand_root:
+                        owner_rm = rm
+                        break
+                except ValueError:
+                    continue
+            if owner_rm is not None:
+                break
         for sk_name, fp in _walk_skill_root(root):
             if owner_rm is not None:
                 _, r_entries = found_by_repo.setdefault(owner_rm["repo_id"], (owner_rm, {}))
@@ -358,17 +424,132 @@ def _scan_skill_files(skills_dirs, repo_paths):
     return found_global, found_by_repo, repo_metas
 
 
-def discover_changepoints(skills_dirs=None, repo_paths=None):
-    """Discover last-edit timestamps/SHAs for repo-local and user-global skills and hooks/."""
-    found_global, found_by_repo, repo_metas = _scan_skill_files(skills_dirs, repo_paths)
-    skills_cp = {}
-    skills_by_repo = {}
+def discover_changepoints(skills_dirs=None, repo_paths=None, cache_dir=None, index_conn=None, git_memo=None):
+    """Discover last-edit timestamps/SHAs for repo-local and user-global skills and hooks/.
 
-    for rid, (rm, entries) in sorted(found_by_repo.items()):
-        r_cp = {}
-        for sk, fp in sorted(entries.items()):
-            info = _edit_info(os.path.dirname(fp), skill_md_path=fp)
-            if info:
+    When ``index_conn`` or ``cache_dir`` is supplied, git-HEAD-deterministic edit info
+    is cached in ``meta_index.db`` (``git_cache`` table) keyed by
+    ``(repo_common_dir, head_sha, 'changepoints', scope_key)``. Untracked / non-git
+    targets always evaluate live filesystem mtimes.
+    """
+    memo = git_memo if git_memo is not None else {}
+    found_global, found_by_repo, repo_metas = _scan_skill_files(skills_dirs, repo_paths, git_memo=memo)
+
+    repo_hook_candidates = []  # list of (rm, hd)
+    for rm in repo_metas:
+        scan_root = rm.get("scan_root") or rm["repo_path"]
+        for rel in ("hooks", ".claude/hooks"):
+            hd = os.path.join(scan_root, rel)
+            if os.path.isdir(hd):
+                repo_hook_candidates.append((rm, hd))
+
+    global_hook_candidates = [hd for hd in _global_hook_roots() if os.path.isdir(hd)]
+    if not repo_hook_candidates and not global_hook_candidates and not repo_metas:
+        kit_hooks = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "hooks"))
+        if os.path.isdir(kit_hooks):
+            global_hook_candidates.append(kit_hooks)
+
+    owns_conn = False
+    conn = index_conn
+    if conn is None and cache_dir:
+        conn = open_meta_index(cache_dir)
+        owns_conn = conn is not None
+
+    git_buckets = {}
+    non_git_targets = []
+
+    def _enqueue(kind, payload, target_dir, skill_md_path=None):
+        common_dir, head_sha, toplevel = resolve_git_identity(target_dir, memo=memo)
+        if common_dir and head_sha and toplevel:
+            real_dir = os.path.realpath(target_dir)
+            rel_dir = os.path.relpath(real_dir, toplevel).replace(os.sep, "/")
+            if skill_md_path is not None:
+                real_fp = os.path.realpath(skill_md_path)
+                rel_md = os.path.relpath(real_fp, toplevel).replace(os.sep, "/")
+                if not rel_dir.startswith("..") and not rel_md.startswith(".."):
+                    tkey = f"skill:{rel_dir}:{rel_md}"
+                    git_buckets.setdefault((common_dir, head_sha, toplevel), []).append(
+                        (kind, payload, real_dir, real_fp, tkey)
+                    )
+                    return
+            elif not rel_dir.startswith(".."):
+                tkey = f"hook:{rel_dir}"
+                git_buckets.setdefault((common_dir, head_sha, toplevel), []).append(
+                    (kind, payload, real_dir, None, tkey)
+                )
+                return
+        non_git_targets.append((kind, payload, target_dir))
+
+    try:
+        for rid, (rm, entries) in sorted(found_by_repo.items()):
+            for sk, fp in sorted(entries.items()):
+                _enqueue("repo_skill", (rid, rm, sk), os.path.dirname(fp), skill_md_path=fp)
+
+        for sk, fp in sorted(found_global.items()):
+            _enqueue("global_skill", sk, os.path.dirname(fp), skill_md_path=fp)
+
+        for rm, hd in repo_hook_candidates:
+            _enqueue("repo_hook", (rm, hd), hd)
+
+        for hd in global_hook_candidates:
+            _enqueue("global_hook", hd, hd)
+
+        resolved_repo_skills = {}   # (rid, sk) -> (rm, info)
+        resolved_global_skills = {} # sk -> info
+        resolved_repo_hooks = {}    # (rid, hd) -> (rm, info)
+        resolved_global_hooks = {}  # hd -> info
+
+        def _store(kind, payload, info):
+            if not info:
+                return
+            if kind == "repo_skill":
+                rid, rm, sk = payload
+                resolved_repo_skills[(rid, sk)] = (rm, info)
+            elif kind == "global_skill":
+                resolved_global_skills[payload] = info
+            elif kind == "repo_hook":
+                rm, hd = payload
+                resolved_repo_hooks[(rm["repo_id"], hd)] = (rm, info)
+            elif kind == "global_hook":
+                resolved_global_hooks[payload] = info
+
+        for (common_dir, head_sha, toplevel), targets in git_buckets.items():
+            tkeys = sorted({t[4] for t in targets})
+            scope_key = hashlib.sha256(
+                json.dumps(tkeys, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()[:24]
+            cached_map = (
+                get_git_cache(conn, common_dir, head_sha, "changepoints", scope_key)
+                if conn is not None
+                else None
+            )
+            if isinstance(cached_map, dict):
+                git_map = cached_map
+            else:
+                git_map = {}
+                for _, _, tdir, smd, tkey in targets:
+                    if tkey not in git_map:
+                        git_map[tkey] = _git_edit_info(tdir, skill_md_path=smd, toplevel=toplevel)
+                if conn is not None:
+                    put_git_cache(conn, common_dir, head_sha, "changepoints", scope_key, git_map, commit=True)
+
+            for kind, payload, tdir, _, tkey in targets:
+                raw_info = git_map.get(tkey)
+                info = dict(raw_info) if isinstance(raw_info, dict) else _mtime_edit_info(tdir)
+                _store(kind, payload, info)
+
+        for kind, payload, tdir in non_git_targets:
+            _store(kind, payload, _mtime_edit_info(tdir))
+
+        skills_cp = {}
+        skills_by_repo = {}
+        for rid, (rm, entries) in sorted(found_by_repo.items()):
+            r_cp = {}
+            for sk in sorted(entries):
+                entry = resolved_repo_skills.get((rid, sk))
+                if not entry:
+                    continue
+                _, info = entry
                 tagged = {
                     **info,
                     "scope": "repo",
@@ -380,28 +561,24 @@ def discover_changepoints(skills_dirs=None, repo_paths=None):
                 r_cp[sk] = tagged
                 if sk not in skills_cp:
                     skills_cp[sk] = tagged
-        if r_cp:
-            skills_by_repo[rid] = r_cp
+            if r_cp:
+                skills_by_repo[rid] = r_cp
 
-    for sk, fp in sorted(found_global.items()):
-        info = _edit_info(os.path.dirname(fp), skill_md_path=fp)
-        if info:
-            tagged = {**info, "scope": "global", "repo_id": None, "repo_name": None}
-            if sk not in skills_cp:
+        for sk in sorted(found_global):
+            info = resolved_global_skills.get(sk)
+            if info:
+                tagged = {**info, "scope": "global", "repo_id": None, "repo_name": None}
                 skills_cp[sk] = tagged
-            else:
-                skills_cp[sk] = tagged  # keep global entry accessible alongside skills_by_repo
 
-    hooks_by_repo = {}
-    for rm in repo_metas:
-        best_r = None
-        for rel in ("hooks", ".claude/hooks"):
-            hd = os.path.join(rm["repo_path"], rel)
-            if not os.path.isdir(hd):
+        hooks_by_repo = {}
+        for rm, hd in repo_hook_candidates:
+            entry = resolved_repo_hooks.get((rm["repo_id"], hd))
+            if not entry:
                 continue
-            info = _edit_info(hd)
-            if info and (best_r is None or info["edited_epoch"] > best_r["edited_epoch"]):
-                best_r = {
+            _, info = entry
+            best_r = hooks_by_repo.get(rm["repo_id"])
+            if best_r is None or info["edited_epoch"] > best_r["edited_epoch"]:
+                hooks_by_repo[rm["repo_id"]] = {
                     **info,
                     "scope": "repo",
                     "repo_id": rm["repo_id"],
@@ -409,36 +586,31 @@ def discover_changepoints(skills_dirs=None, repo_paths=None):
                     "repo_path": rm["repo_path"],
                     "common_dir": rm["common_dir"],
                 }
-        if best_r is not None:
-            hooks_by_repo[rm["repo_id"]] = best_r
 
-    global_hooks_cp = None
-    for hd in _global_hook_roots():
-        if not os.path.isdir(hd):
-            continue
-        info = _edit_info(hd)
-        if info and (global_hooks_cp is None or info["edited_epoch"] > global_hooks_cp["edited_epoch"]):
-            global_hooks_cp = {**info, "scope": "global", "repo_id": None, "repo_name": None}
-
-    if not hooks_by_repo and global_hooks_cp is None and not repo_metas:
-        kit_hooks = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "hooks"))
-        if os.path.isdir(kit_hooks):
-            info = _edit_info(kit_hooks)
-            if info:
+        global_hooks_cp = None
+        for hd in global_hook_candidates:
+            info = resolved_global_hooks.get(hd)
+            if info and (global_hooks_cp is None or info["edited_epoch"] > global_hooks_cp["edited_epoch"]):
                 global_hooks_cp = {**info, "scope": "global", "repo_id": None, "repo_name": None}
 
-    hooks_cp = global_hooks_cp
-    for hinfo in hooks_by_repo.values():
-        if hooks_cp is None or hinfo["edited_epoch"] > hooks_cp["edited_epoch"]:
-            hooks_cp = hinfo
+        hooks_cp = global_hooks_cp
+        for hinfo in hooks_by_repo.values():
+            if hooks_cp is None or hinfo["edited_epoch"] > hooks_cp["edited_epoch"]:
+                hooks_cp = hinfo
 
-    return {
-        "skills": skills_cp,
-        "skills_by_repo": skills_by_repo,
-        "hooks": hooks_cp,
-        "hooks_by_repo": hooks_by_repo,
-        "global_hooks": global_hooks_cp,
-    }
+        return {
+            "skills": dict(sorted(skills_cp.items())),
+            "skills_by_repo": skills_by_repo,
+            "hooks": hooks_cp,
+            "hooks_by_repo": hooks_by_repo,
+            "global_hooks": global_hooks_cp,
+        }
+    finally:
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def latest_changepoint_epoch(changepoints, loaded_skills=None):

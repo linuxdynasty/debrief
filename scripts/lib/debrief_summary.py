@@ -71,7 +71,9 @@ def _fmt_delta_pct(entry):
     return f" ({sign}{pts}pp)"
 
 
-def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, snapshot_path=None):
+def format_terminal_summary(
+    agg, syn=None, report_path=None, latest_path=None, snapshot_path=None, snapshot_reused=False
+):
     """Build a concise, scannable plain-text summary of a debrief report."""
     agg = agg if isinstance(agg, dict) else {}
     syn = syn if isinstance(syn, dict) else {}
@@ -95,7 +97,8 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
     if latest_path and latest_path != report_path:
         lines.append(f"  Latest   : {latest_path}")
     if snapshot_path:
-        lines.append(f"  Snapshot : {snapshot_path}")
+        suffix = " (unchanged; reused)" if snapshot_reused else ""
+        lines.append(f"  Snapshot : {snapshot_path}{suffix}")
 
     total_s = safe_int(meta.get("total_sessions"), 0)
     top_s = safe_int(meta.get("top_level_sessions"), total_s)
