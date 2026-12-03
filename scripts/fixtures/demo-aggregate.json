@@ -226,12 +226,12 @@
         "title": "Make skill-nudge.sh fire less"
       },
       {
-        "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and fix stale links with check-md-links.sh.",
+        "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and keep doc/skill path references up to date.",
         "evidence": "12 File Not Found reads and 9 Edit Failed target mismatches.",
         "title": "Stop blind path guesses and stale edits"
       },
       {
-        "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and file papercuts (scripts/file-papercut.sh) for brittle scripts.",
+        "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and document or fix brittle repo scripts.",
         "evidence": "22 Command Failed exits and 4 tool timeouts (0 sessions hit 20+ errors).",
         "title": "Harden recurring shell commands and slow tests"
       }
@@ -243,7 +243,7 @@
         "title": "Split long threads before context bloats"
       },
       {
-        "action": "State the target files, exact test command, and 'done' bar in prompt #1 \u2014 then mine 10+ threads with replay-eval.sh mine --top-steered to see which rules agents keep missing.",
+        "action": "State the target files, exact test command, and 'done' bar in prompt #1 \u2014 then review your longest threads to codify the rules agents keep missing.",
         "evidence": "You stepped in 14 times to pull an agent back on goal and had 6 threads needing 10+ messages.",
         "title": "Front-load the finish line on complex tasks"
       }
@@ -971,6 +971,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 8,
         "harness": "muse",
         "has_side_effects": false,
@@ -1009,6 +1010,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 8,
         "harness": "claude",
         "has_side_effects": false,
@@ -1047,6 +1049,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 7,
         "harness": "muse",
         "has_side_effects": false,
@@ -1085,6 +1088,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 5,
         "harness": "agy",
         "has_side_effects": false,
@@ -1123,6 +1127,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 5,
         "harness": "claude",
         "has_side_effects": false,
@@ -1161,6 +1166,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 5,
         "harness": "muse",
         "has_side_effects": false,
@@ -1199,6 +1205,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 5,
         "harness": "muse",
         "has_side_effects": false,
@@ -1237,6 +1244,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 4,
         "harness": "agy",
         "has_side_effects": false,
@@ -1275,6 +1283,7 @@
         "escaped_p0": 0,
         "escaped_p1": 1,
         "escaped_p2": 1,
+        "escaped_pr_categories": {},
         "facets_count": 4,
         "harness": "agy",
         "has_side_effects": false,
@@ -1314,6 +1323,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 4,
         "harness": "claude",
         "has_side_effects": false,
@@ -1352,6 +1362,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 4,
         "harness": "agy",
         "has_side_effects": false,
@@ -1390,6 +1401,7 @@
         "escaped_p0": 0,
         "escaped_p1": 1,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 4,
         "harness": "claude",
         "has_side_effects": false,
@@ -1428,6 +1440,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 3,
         "harness": "claude",
         "has_side_effects": false,
@@ -1466,6 +1479,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 3,
         "harness": "agy",
         "has_side_effects": false,
@@ -1504,6 +1518,7 @@
         "escaped_p0": 0,
         "escaped_p1": 0,
         "escaped_p2": 0,
+        "escaped_pr_categories": {},
         "facets_count": 2,
         "harness": "muse",
         "has_side_effects": true,
@@ -1623,6 +1638,7 @@
         "model_tier": "fast",
         "priority": "P1",
         "reason": "2 atlas-mini session(s) in muse ran remote/non-temp irreversible side effects (git push \u00d72; sessions: demo-route-001, demo-route-002) with no verification checks recorded and no stronger-tier gate.",
+        "repo": "",
         "sample_sessions": [
           "demo-route-001",
           "demo-route-002"
@@ -1640,6 +1656,7 @@
           "check_failures": 0,
           "check_retry_loops": 0,
           "check_runs": 0,
+          "escaped_pr_categories": {},
           "higher_tier_available": true,
           "non_path_error_rate_pct": 30.0,
           "review_escapes": 2,
@@ -1666,6 +1683,7 @@
           "check_failures": 0,
           "check_retry_loops": 0,
           "check_runs": 0,
+          "escaped_pr_categories": {},
           "higher_tier_available": true,
           "non_path_error_rate_pct": 26.5,
           "review_escapes": 1,
@@ -1724,6 +1742,7 @@
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
+        "repo": "",
         "review_escapes": 0,
         "session_id": "demo-route-001",
         "side_effects": [
@@ -1743,6 +1762,7 @@
         "harness": "muse",
         "model": "atlas-mini",
         "model_tier": "fast",
+        "repo": "",
         "review_escapes": 0,
         "session_id": "demo-route-002",
         "side_effects": [

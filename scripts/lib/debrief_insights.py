@@ -105,7 +105,9 @@ def repo_stats(metas, children):
         "errors": 0,
         "tokens_total": 0,
         "unattributed_sessions": 0,
+        "unattributed_main_sessions": 0,
         "unattributed_errors": 0,
+        "unattributed_main_errors": 0,
         "unattributed_redirects": 0,
         "unattributed_debugging": 0,
         "interjections": 0,
@@ -145,6 +147,8 @@ def repo_stats(metas, children):
             row["unattributed_sessions"] += 1
             row["unattributed_errors"] += sess_errs
             if is_main:
+                row["unattributed_main_sessions"] += 1
+                row["unattributed_main_errors"] += sess_errs
                 row["unattributed_redirects"] += safe_int(ij_map.get("redirect_goal"), 0)
                 row["unattributed_debugging"] += safe_int(ij_map.get("debugging"), 0)
         for sk in skills:
@@ -167,7 +171,9 @@ def repo_stats(metas, children):
             "errors": r["errors"],
             "tokens_total": r["tokens_total"],
             "unattributed_sessions": r["unattributed_sessions"],
+            "unattributed_main_sessions": r["unattributed_main_sessions"],
             "unattributed_errors": r["unattributed_errors"],
+            "unattributed_main_errors": r["unattributed_main_errors"],
             "unattributed_redirects": r["unattributed_redirects"],
             "unattributed_debugging": r["unattributed_debugging"],
             "interjections": r["interjections"],
@@ -632,13 +638,18 @@ def build_skill_recommendations(
                 f"{timing_p1} CI-pending/sandbox P1(s) ({rep_timing} repeat-P1 PRs) fired before live CI completed.",
                 "Have your PR reviewer wait for required CI checks (or mark pending CI non-blocking) so real defects are not buried under timing noise.",
             )
-        for crow in (review_escapes.get("by_category") or [])[:3]:
+        emitted_cats = 0
+        for crow in (review_escapes.get("by_category") or []):
+            if emitted_cats >= 3:
+                break
+            cat = str(crow.get("category") or "general").strip() or "general"
+            if cat.lower() == "general":
+                continue
             p0 = safe_int(crow.get("p0"), 0)
             p1 = safe_int(crow.get("p1"), 0)
             p2 = safe_int(crow.get("p2"), 0)
             cnt = p0 + p1 + p2
             if cnt >= 2:
-                cat = crow.get("category") or "general"
                 prs_lbl = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0, {p1} P1, {p2} P2" if p0 > 0 else f"{p1} P1, {p2} P2"
                 add(
@@ -647,6 +658,7 @@ def build_skill_recommendations(
                     f"{cnt} post-push review catch(es) in '{cat}' ({sev_lbl}; PRs {prs_lbl}).",
                     str(crow.get("hint") or "Add a pre-push check targeting this defect class.").capitalize() + ".",
                 )
+                emitted_cats += 1
         unans_pct = review_escapes.get("unanswered_pct")
         unres_m = safe_int(review_escapes.get("threads_unresolved_on_merged"), 0)
         if (unans_pct is not None and safe_float(unans_pct, 0.0) >= 40.0 and safe_int(review_escapes.get("threads_total"), 0) >= 5) or unres_m >= 5:
@@ -657,14 +669,23 @@ def build_skill_recommendations(
                 "Block a second git push via hook when open P0/P1 threads remain unanswered, and arm a PR watcher after gh pr create.",
             )
 
-    # 2. CREATE: active repos with many skill-less sessions + unattributed-only friction.
+    # 2. CREATE: active repos with many skill-less MAIN sessions + unattributed friction (skip repos with established kits).
     for r in repos:
         repo = r["repo"]
         if repo in _SYNTHETIC_REPOS:
             continue
-        unattr = safe_int(r.get("unattributed_sessions"), 0)
-        has_unattr = any(k in r for k in ("unattributed_errors", "unattributed_redirects", "unattributed_debugging"))
-        if has_unattr:
+        has_main_unattr = "unattributed_main_sessions" in r
+        unattr = safe_int(r.get("unattributed_main_sessions"), 0) if has_main_unattr else safe_int(r.get("unattributed_sessions"), 0)
+        main_s = safe_int(r.get("main_sessions"), unattr)
+        # Skip repos that already have an active skill kit covering >=65% of main sessions.
+        if has_main_unattr and len(r.get("top_skills") or []) >= 3 and main_s > 0 and (float(unattr) / float(main_s)) < 0.35:
+            continue
+        has_unattr = any(k in r for k in ("unattributed_main_errors", "unattributed_errors", "unattributed_redirects", "unattributed_debugging"))
+        if has_main_unattr and "unattributed_main_errors" in r:
+            un_errs = safe_int(r.get("unattributed_main_errors"), 0)
+            red = safe_int(r.get("unattributed_redirects"), 0)
+            dbg = safe_int(r.get("unattributed_debugging"), 0)
+        elif has_unattr:
             un_errs = safe_int(r.get("unattributed_errors"), 0)
             red = safe_int(r.get("unattributed_redirects"), 0)
             dbg = safe_int(r.get("unattributed_debugging"), 0)
@@ -674,11 +695,12 @@ def build_skill_recommendations(
             dbg = safe_int((r.get("interjection_reasons") or {}).get("debugging"), 0)
         else:
             un_errs, red, dbg = 0, 0, 0
-        if unattr >= 10 and (un_errs >= 20 or (red + dbg) >= 5):
+        sess_lbl = "main sessions" if has_main_unattr else "sessions"
+        if unattr >= 10 and ((un_errs >= 20 and (float(un_errs) / float(unattr)) >= 0.5) or (red + dbg) >= 5):
             add(
                 "create",
                 f"{repo} workflow skill",
-                f"{unattr} sessions in {repo} ran with no skill loaded ({un_errs:,} tool errors, {red} goal-redirects, {dbg} debugging follow-ups).",
+                f"{unattr} {sess_lbl} in {repo} ran with no skill loaded ({un_errs:,} tool errors, {red} goal-redirects, {dbg} debugging follow-ups).",
                 f"Create a concise workflow skill or repo overlay for {repo} covering its build/test commands and common pitfalls.",
             )
     un_red = safe_float(unattributed_reasons.get("redirect_goal"), 0.0)
@@ -688,7 +710,7 @@ def build_skill_recommendations(
             "create",
             "guardrail rule / skill for unattributed goal-redirects",
             f"{un_red:g} goal-redirect follow-ups occurred without an active skill (in skill-free sessions or before any skill loaded).",
-            "Mine those sessions via scripts/replay-eval.sh mine --top-steered and codify the recurring checklist in AGENTS.md or a new skill.",
+            "Review those steered sessions and codify the recurring checklist in AGENTS.md or a new skill.",
         )
     elif un_dbg >= 15:
         add(

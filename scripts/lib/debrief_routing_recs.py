@@ -182,10 +182,13 @@ def _build_routing_recommendations(
                 f"irreversible side effects ({counts_str}{sess_suffix}) with {gap_str} and no stronger-tier gate."
             )
             suggestion = f"Add a pre-action check, verification command, or hook gate within {harness} before {model} executes {cmd_str}."
+        grp_repos = sorted({str(it.get("repo") or "").strip() for it in items if str(it.get("repo") or "").strip()})
+        rec_repo = grp_repos[0] if len(grp_repos) == 1 else ""
         recs.append({
             "action": "ADD_CHECK",
             "priority": "P1",
             "harness": harness,
+            "repo": rec_repo,
             "task_shape": "irreversible_side_effect",
             "model": model,
             "model_tier": "fast",
@@ -283,8 +286,25 @@ def _build_routing_recommendations(
 
             all_reasons = causal_reasons + obs_reasons
             if all_reasons:
+                raw_tf = list(row.get("top_failures") or [])
+                esc_cats = dict(row.get("escaped_pr_categories") or {})
+                unrec_tf = [
+                    f for f in raw_tf
+                    if isinstance(f, dict) and safe_int(f.get("recovered"), 0) < safe_int(f.get("count"), 0)
+                ]
+                # For observational INVESTIGATE, prefer unrecovered failures; when every tool failure was
+                # 100%-recovered noise and PR escapes triggered the row, let escaped_pr_categories lead.
+                if causal_reasons and alt:
+                    pkt_fails = raw_tf
+                elif unrec_tf:
+                    pkt_fails = unrec_tf + [f for f in raw_tf if f not in unrec_tf]
+                elif esc_cats:
+                    pkt_fails = []
+                else:
+                    pkt_fails = raw_tf
                 ev_packet = {
-                    "top_failures": list(row.get("top_failures") or []),
+                    "top_failures": pkt_fails,
+                    "escaped_pr_categories": esc_cats,
                     "check_runs": c_runs,
                     "check_failures": cf,
                     "check_retry_loops": c_loops,

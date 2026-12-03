@@ -205,14 +205,20 @@ def _merge_pr_escapes(target_map, pr_escapes_list):
         p1 = max(0, safe_int(pe.get("p1"), 0))
         p2 = max(0, safe_int(pe.get("p2"), 0))
         has_esc = bool(pe.get("has_escape")) or (p0 + p1 + p2 > 0)
+        pe_cats = pe.get("cats") if isinstance(pe.get("cats"), dict) else {}
         cur = target_map.get(pk)
         if cur is None:
-            target_map[pk] = {"p0": p0, "p1": p1, "p2": p2, "has_escape": has_esc}
+            target_map[pk] = {"p0": p0, "p1": p1, "p2": p2, "has_escape": has_esc, "cats": {k: safe_int(v, 0) for k, v in pe_cats.items() if safe_int(v, 0) > 0}}
         else:
             cur["p0"] = max(cur["p0"], p0)
             cur["p1"] = max(cur["p1"], p1)
             cur["p2"] = max(cur["p2"], p2)
             cur["has_escape"] = cur["has_escape"] or has_esc
+            cc = cur.setdefault("cats", {})
+            for ck, cv in pe_cats.items():
+                iv = safe_int(cv, 0)
+                if iv > 0:
+                    cc[ck] = max(cc.get(ck, 0), iv)
 
 
 def _summarize_escapes(pr_map, fb_prs, fb_p0, fb_p1, fb_p2):
@@ -497,6 +503,7 @@ def compute_routing_scorecard(
                     unchecked.append({
                         "session_id": sid,
                         "harness": harness,
+                        "repo": os.path.basename(str(m.get("project") or "").rstrip("/")),
                         "model": se_model,
                         "model_tier": "fast",
                         "tier_source": se_tier_src,
@@ -617,6 +624,11 @@ def compute_routing_scorecard(
             else ("heuristic" if ts_ctr.get("heuristic", 0) > 0 else "unknown")
         )
         top_fails = _top_non_fnf_failures(failure_evidence, harness, shape, model, limit=3)
+        esc_cat_ctr = Counter()
+        for pe_v in (b["pr_escapes"] or {}).values():
+            for ck, cv in (pe_v.get("cats") or {}).items():
+                if ck and ck != "general" and safe_int(cv, 0) > 0:
+                    esc_cat_ctr[ck] += safe_int(cv, 0)
         sample_sessions_by_key[(shape, harness, model, tier)] = list(b["sample_sessions"])
         row_out = {
             "task_shape": shape,
@@ -625,6 +637,7 @@ def compute_routing_scorecard(
             "model_tier": tier,
             "tier_source": row_tier_src,
             "sessions": n,
+            "escaped_pr_categories": dict(esc_cat_ctr.most_common(4)),
             "side_effect_sessions": b["side_effect_sessions"],
             "has_side_effects": b["side_effect_sessions"] > 0,
             "tokens": b["tokens"],

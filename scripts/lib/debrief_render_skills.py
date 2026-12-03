@@ -325,7 +325,7 @@ _FRICTION_REMEDIATIONS = {
     "File Not Found": (
         "File-not-found reads",
         "Agents tried to read paths that moved or do not exist.",
-        "Fix stale path links in skills/docs (run check-md-links.sh) and update repo layout pointers in AGENTS.md.",
+        "Fix stale path links in skills/docs and update repo layout pointers in AGENTS.md.",
     ),
     "Edit Failed": (
         "Patch/edit target mismatches",
@@ -366,7 +366,7 @@ def render_friction_cards(agg, syn):
         for key, cnt in top:
             title, why, fix = _FRICTION_REMEDIATIONS.get(
                 key,
-                (key.replace("_", " ").title(), f"Observed {cnt:,} times across this window.", "Inspect affected sessions, add a rule or skill clarification, and file a papercut with scripts/file-papercut.sh."),
+                (key.replace("_", " ").title(), f"Observed {cnt:,} times across this window.", "Inspect affected sessions and add a concise rule, test, or skill clarification."),
             )
             exs = []
             for f in facets:
