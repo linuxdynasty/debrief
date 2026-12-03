@@ -239,7 +239,7 @@
     "for_you": [
       {
         "action": "Start a fresh chat or run /compact when switching subtasks or around 20-30 turns so the agent stops re-reading old skills and drifting.",
-        "evidence": "1 sessions stacked 6+ skills and 0 burned 500M+ tokens (peak: 1.9M in one thread).",
+        "evidence": "1 sessions loaded 50+ KB (~12K+ tok) of skills and 0 burned 500M+ tokens (peak: 1.9M in one thread).",
         "title": "Split long threads before context bloats"
       },
       {
@@ -2478,6 +2478,49 @@
         "tokens_in": 2293200
       }
     },
+    "heaviest_loaded_skills": [
+      {
+        "bytes": 22400,
+        "est_tokens": 5600,
+        "kb": 21.9,
+        "loads": 4,
+        "skill": "break-the-cycle",
+        "total_kb": 87.5
+      },
+      {
+        "bytes": 17800,
+        "est_tokens": 4450,
+        "kb": 17.4,
+        "loads": 4,
+        "skill": "read-the-signal",
+        "total_kb": 69.5
+      },
+      {
+        "bytes": 17100,
+        "est_tokens": 4275,
+        "kb": 16.7,
+        "loads": 5,
+        "skill": "trim-the-noise",
+        "total_kb": 83.5
+      },
+      {
+        "bytes": 11120,
+        "est_tokens": 2780,
+        "kb": 10.9,
+        "loads": 5,
+        "skill": "stage-the-env",
+        "total_kb": 54.3
+      },
+      {
+        "bytes": 10700,
+        "est_tokens": 2675,
+        "kb": 10.4,
+        "loads": 1,
+        "skill": "watch-the-drift",
+        "total_kb": 10.4
+      }
+    ],
+    "heavy_footprint_sessions": 1,
     "high_error_sessions": 0,
     "mega_token_sessions": 0,
     "models": {
@@ -2489,16 +2532,94 @@
     "outliers": [
       {
         "duration_min": 214.0,
+        "error_categories": {
+          "Command Failed": 11,
+          "Edit Failed": 3
+        },
+        "error_tools": {
+          "Command Failed": 11,
+          "Edit Failed": 3
+        },
         "errors": 14,
+        "failure_samples": [],
         "flags": [
-          "7 skills stacked"
+          "7 skills (57.0 KB)"
         ],
+        "goal_summary": "",
         "harness": "muse",
+        "interjection_reasons": {},
+        "prompt_samples": [],
         "prompts": 34,
         "repo": "atlas-relay",
         "session_id": "demo-a1",
+        "skill_bytes": 58354,
+        "skill_sized_count": 7,
+        "skills_detail": [
+          {
+            "bytes": 17100,
+            "skill": "trim-the-noise"
+          },
+          {
+            "bytes": 9556,
+            "skill": "guard-the-contract"
+          },
+          {
+            "bytes": 8629,
+            "skill": "trace-the-regression"
+          },
+          {
+            "bytes": 7560,
+            "skill": "split-the-work"
+          },
+          {
+            "bytes": 7533,
+            "skill": "lock-the-interface"
+          },
+          {
+            "bytes": 4509,
+            "skill": "map-the-surface"
+          },
+          {
+            "bytes": 3467,
+            "skill": "prove-the-path"
+          }
+        ],
         "skills_loaded": 7,
         "tokens_total": 1940000
+      }
+    ],
+    "skill_footprint": [
+      {
+        "avg_kb": null,
+        "avg_skills": 0.0,
+        "bucket": "0 KB (no skills)",
+        "median_errors": 0.0,
+        "median_tokens": 134000,
+        "sessions": 13
+      },
+      {
+        "avg_kb": 6.7,
+        "avg_skills": 1.2,
+        "bucket": "< 15 KB (~<4K tok)",
+        "median_errors": 1.0,
+        "median_tokens": 180000,
+        "sessions": 23
+      },
+      {
+        "avg_kb": 24.1,
+        "avg_skills": 2.7,
+        "bucket": "15-50 KB (~4-12K tok)",
+        "median_errors": 2.0,
+        "median_tokens": 269333,
+        "sessions": 25
+      },
+      {
+        "avg_kb": 57.0,
+        "avg_skills": 7.0,
+        "bucket": "50+ KB (~12K+ tok)",
+        "median_errors": 14.0,
+        "median_tokens": 1940000,
+        "sessions": 1
       }
     ],
     "skill_stacking": {

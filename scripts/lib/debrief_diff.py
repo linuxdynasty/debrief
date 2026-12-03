@@ -168,6 +168,7 @@ def _extract_kpis(agg):
 def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
     out = {}
     trends = (agg.get("eval_trends") or {}).get("per_skill") or {}
+    cp_skills = (agg.get("changepoints") or {}).get("skills") or {}
     for row in agg.get("skill_table") or []:
         sk = row.get("skill")
         if not sk:
@@ -185,7 +186,7 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
                     if isinstance(entries, list) and entries:
                         sha = (entries[-1] or {}).get("skill_sha") or sha
         redirs = round(safe_float(row.get("redirect_interjections"), 0.0), 2)
-        out[sk] = {
+        entry = {
             "mined_loads": loads,
             "hook_loads": safe_int(row.get("hook_loads"), 0),
             "forced_pct": row.get("forced_pct"),
@@ -202,6 +203,19 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
             "skill_sha": sha,
             "skill_bytes": os.path.getsize(fp) if fp and os.path.isfile(fp) else None,
         }
+        cp = cp_skills.get(sk) if isinstance(cp_skills.get(sk), dict) else None
+        if cp:
+            pre, post = cp.get("pre") or {}, cp.get("post") or {}
+            entry["cp_post_loads"] = safe_int(post.get("loads"), 0)
+            entry["cp_pre_errors"] = pre.get("errors_per_session")
+            entry["cp_post_errors"] = post.get("errors_per_session")
+            entry["cp_pre_redirects"] = pre.get("redirects_per_session")
+            entry["cp_post_redirects"] = post.get("redirects_per_session")
+            entry["cp_pre_overhead"] = pre.get("overhead_per_load")
+            entry["cp_post_overhead"] = post.get("overhead_per_load")
+            entry["cp_pre_forced_pct"] = pre.get("forced_pct")
+            entry["cp_post_forced_pct"] = post.get("forced_pct")
+        out[sk] = entry
     return out
 
 
@@ -327,7 +341,9 @@ def _kpi_delta(prev_v, curr_v, direction):
     return {"prev": prev_v, "curr": curr_v, "delta": delta, "pct_change": pct, "improved": improved}
 
 
-def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_dirs=None, short_interval=False):
+def _verify_recommendation(
+    rec, prev_snap, curr_snap, repo_paths=None, skills_dirs=None, short_interval=False, curr_rec_ids=None
+):
     target = rec.get("target") or ""
     action = rec.get("action") or "modify"
     prev_sha = rec.get("target_sha")
@@ -401,6 +417,26 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
         noise = 0.0
 
     needs_sample_floor = mname not in _EVAL_METRICS
+    # When a skill was edited, prefer post-edit changepoint sessions over the diluted 30d window
+    # so recent post-fix sessions show the difference immediately without waiting for old runs to age out.
+    if changed and sk and isinstance(curr_sm, dict) and curr_sm.get("cp_post_loads") is not None:
+        cp_map = {
+            "errors_per_session": ("cp_pre_errors", "cp_post_errors"),
+            "redirect_rate_per_session": ("cp_pre_redirects", "cp_post_redirects"),
+            "overhead_per_load": ("cp_pre_overhead", "cp_post_overhead"),
+            "forced_pct": ("cp_pre_forced_pct", "cp_post_forced_pct"),
+        }
+        cp_pair = cp_map.get(mname)
+        post_n = safe_int(curr_sm.get("cp_post_loads"), 0)
+        if cp_pair:
+            cp_pre_v, cp_post_v = curr_sm.get(cp_pair[0]), curr_sm.get(cp_pair[1])
+            if post_n == 0:
+                sample_n = 0
+                evidence.append("0 post-edit sessions yet")
+            elif cp_pre_v is not None and cp_post_v is not None:
+                base_v, curr_v, sample_n = cp_pre_v, cp_post_v, post_n
+                evidence.append(f"post-edit ({post_n} recent session(s)): {cp_pre_v} -> {cp_post_v}")
+
     improved = None
     metric_delta = None
     if base_v is not None and curr_v is not None:
@@ -429,6 +465,10 @@ def _verify_recommendation(rec, prev_snap, curr_snap, repo_paths=None, skills_di
         if improved is True and (not needs_sample_floor or sample_n >= _MIN_VERIFY_SAMPLES):
             status = "resolved_externally"
             carry = 0
+        elif curr_rec_ids is not None and rec.get("rec_id") and rec.get("rec_id") not in curr_rec_ids:
+            status = "no_longer_flagged"
+            carry = 0
+            evidence.append("not recommended in current report")
         elif short_interval:
             status = "too_recent"
             carry = prev_carry
@@ -495,15 +535,26 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
     short_interval = bool(raw_elapsed is not None and 0.0 <= raw_elapsed < _MIN_CARRYOVER_HOURS)
     disp_elapsed = min(elapsed_hours, _MIN_CARRYOVER_HOURS - 0.1) if short_interval else elapsed_hours
     freshness_note = (
-        f"Previous snapshot was recorded {disp_elapsed:.1f}h ago (<24h); unchanged recommendations "
-        "are marked too recent rather than carried over as not done."
+        f"Previous snapshot was recorded {disp_elapsed:.1f}h ago (<24h); implemented fixes verify "
+        "immediately on recent sessions, while unchanged recommendations show No change yet instead of carrying over as not done."
         if short_interval
         else ""
     )
 
+    curr_rec_ids = (
+        {r.get("rec_id") for r in curr_snap["recommendations"] if isinstance(r, dict) and r.get("rec_id")}
+        if isinstance(curr_snap.get("recommendations"), list)
+        else None
+    )
     acct = [
         _verify_recommendation(
-            r, prev_snap, curr_snap, repo_paths=repo_paths, skills_dirs=skills_dirs, short_interval=short_interval
+            r,
+            prev_snap,
+            curr_snap,
+            repo_paths=repo_paths,
+            skills_dirs=skills_dirs,
+            short_interval=short_interval,
+            curr_rec_ids=curr_rec_ids,
         )
         for r in (prev_snap.get("recommendations") or [])
     ]

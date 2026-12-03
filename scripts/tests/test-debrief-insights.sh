@@ -185,7 +185,7 @@ for needle in (
     "Approving / Confirming",
     "eshu-agent-kit",
     "action-pill",
-    "Context Bloat (Skills Stacked Per Chat)",
+    "Skill Context Footprint",
     "Model Mix",
 ):
     assert needle in h, f"missing {needle!r} in rendered HTML!"

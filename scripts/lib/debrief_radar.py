@@ -473,7 +473,8 @@ def render_diff_accountability_card(agg):
         kd = (diff.get("kpi_deltas") or {}).get(key) or {}
         if kd.get("delta") is None:
             continue
-        col = "delta-up" if kd.get("improved") is True else ("delta-down" if kd.get("improved") is False else "delta-flat")
+        is_flat = abs(round(float(kd["delta"]), 2)) == 0.0
+        col = "delta-flat" if is_flat else ("delta-up" if kd.get("improved") is True else ("delta-down" if kd.get("improved") is False else "delta-flat"))
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">{_e(lbl)}</div>'
@@ -481,7 +482,8 @@ def render_diff_accountability_card(agg):
         )
     hv = diff.get("pareto_hv") or {}
     if hv.get("delta") is not None:
-        col = "delta-up" if hv["delta"] > 0 else ("delta-down" if hv["delta"] < 0 else "delta-flat")
+        hv_r = round(float(hv["delta"]), 3)
+        col = "delta-up" if hv_r > 0 else ("delta-down" if hv_r < 0 else "delta-flat")
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">Pareto Hypervolume</div>'
@@ -489,7 +491,8 @@ def render_diff_accountability_card(agg):
         )
     phv = diff.get("pareto_portfolio_hv") or {}
     if phv.get("delta") is not None:
-        col = "delta-up" if phv["delta"] > 0 else ("delta-down" if phv["delta"] < 0 else "delta-flat")
+        phv_r = round(float(phv["delta"]), 3)
+        col = "delta-up" if phv_r > 0 else ("delta-down" if phv_r < 0 else "delta-flat")
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">Portfolio Eval HV</div>'
@@ -502,7 +505,8 @@ def render_diff_accountability_card(agg):
         "implemented_ineffective": ("DONE + NO EFFECT", "status-bad"),
         "implemented_pending_data": ("DONE (PENDING DATA)", "status-neutral"),
         "not_done": ("NOT DONE", "status-warn"),
-        "too_recent": ("Too recent (<24h)", "status-neutral"),
+        "too_recent": ("No change yet", "status-neutral"),
+        "no_longer_flagged": ("No longer flagged", "status-neutral"),
         "resolved_externally": ("RESOLVED", "status-neutral"),
     }
     rows = []
@@ -527,8 +531,16 @@ def render_diff_accountability_card(agg):
         f'<tbody>{"".join(rows)}</tbody></table>'
     ) if rows else '<div class="card-hint">No open recommendations were tracked in the previous snapshot.</div>'
 
+    note_html = (
+        '<details class="note"><summary>How to read</summary><p>'
+        'Implemented edits are checked immediately against recent post-edit sessions (no 24h wait). '
+        '<strong>No change yet</strong> means no edit was detected since the last report (&lt;24h ago); '
+        '<strong>No longer flagged</strong> means the prior item is no longer recommended in this report; '
+        '<strong>NOT DONE</strong> means an open item stayed unchanged for 24h+.'
+        '</p></details>'
+    )
     return (
         '<div class="chart-card" id="section-diff">'
         f'<div class="chart-title">Diff vs Previous Report ({_e(diff.get("prev_snapshot_id"))}) &amp; Recommendation Accountability</div>'
-        f'{warn_html}{fresh_html}{pills_html}{table_html}</div>'
+        f'{warn_html}{fresh_html}{pills_html}{table_html}{note_html}</div>'
     )

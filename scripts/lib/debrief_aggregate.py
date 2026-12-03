@@ -397,7 +397,13 @@ def cmd_aggregate(args):
         skill_inventory=skill_inventory,
         failure_evidence=failure_evidence,
     )
-    sess_health = session_health_stats(metas.values(), skill_costs)
+    sess_health = session_health_stats(
+        metas.values(),
+        skill_costs,
+        skill_sizes=skill_sizes,
+        facets=facets,
+        digests_dir=os.path.join(cache_dir, "digests"),
+    )
     scope_meta = build_scope_meta(
         harnesses,
         args.project,

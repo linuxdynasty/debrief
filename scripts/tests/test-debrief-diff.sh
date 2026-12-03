@@ -208,7 +208,7 @@ assert by_t["gamma-skill"]["status"] == "too_recent", by_t["gamma-skill"]
 assert by_t["gamma-skill"]["carry_over_count"] == 0, by_t["gamma-skill"]
 PY
 bash "${DEBRIEF}" render --aggregate "${AGG_RECENT}" --synthesis "${SYN}" --out "${HTML_RECENT}" --no-snapshot >/dev/null
-grep -q 'Too recent (&lt;24h)' "${HTML_RECENT}"
-echo "ok - <24h rapid rerun marks unchanged recs too_recent with carry_over_count unchanged"
+grep -q 'No change yet' "${HTML_RECENT}"
+echo "ok - <24h rapid rerun marks unchanged recs too_recent (No change yet) with carry_over_count unchanged"
 
 echo "PASS debrief-diff: 6 checks green"
