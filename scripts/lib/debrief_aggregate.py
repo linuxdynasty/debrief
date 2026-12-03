@@ -615,7 +615,7 @@ def cmd_aggregate(args):
         "interjections": interjections,
         "facet_summaries": facet_summaries,
         "not_tracked": [
-            "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
+            "Raw prompt text, file contents, and secrets (telemetry logs, reports, and snapshots stay content-free by design).",
             *harness_hook_caveats(hooks_summary),
             "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],

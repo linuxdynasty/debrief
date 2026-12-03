@@ -331,6 +331,30 @@ assert 'id="section-hook-health"' in fric_html, fric_html
 assert tool_error_chart({"Hook Blocked": 500, "Hook Failed": 9, "Edit Failed": 3}) == {"Hook Failed": 9, "Edit Failed": 3}
 PY
 
+# --- 8. not_tracked reflects content-free privacy boundary, never stale 'Per-hook firing counts' claim ---
+(
+	TMP_NT="$(mktemp -d)"
+	trap 'rm -rf "${TMP_NT}"' EXIT
+	mkdir -p "${TMP_NT}/cache" "${TMP_NT}/skills"
+	: >"${TMP_NT}/hooks.jsonl"
+	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
+		bash "${KIT_DIR}/scripts/debrief.sh" aggregate --days 30 --cache-dir "${TMP_NT}/cache" --log "${TMP_NT}/hooks.jsonl" \
+		--skills-dir "${TMP_NT}/skills" --no-auto-repos --no-github-cache --out "${TMP_NT}/agg.json" >/dev/null
+	python3 -B - "${TMP_NT}/agg.json" "${LIB}" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[2])
+from debrief_demo_fixture import build_demo_aggregate
+
+agg = json.load(open(sys.argv[1], encoding="utf-8"))
+demo_agg = build_demo_aggregate()
+for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
+    nt = doc.get("not_tracked") or []
+    joined = " ".join(str(x) for x in nt)
+    assert "per-hook firing counts" not in joined.lower(), f"{label}: stale claim in {nt}"
+    assert "content-free" in joined.lower(), f"{label}: missing content-free privacy note in {nt}"
+PY
+) && ok "not_tracked omits stale per-hook firing claim and documents content-free privacy boundary" || no "not_tracked omits stale per-hook firing claim and documents content-free privacy boundary"
+
 echo ""
 echo "hook-health: ${pass} passed, ${fail} failed"
 [ "${fail}" -eq 0 ]

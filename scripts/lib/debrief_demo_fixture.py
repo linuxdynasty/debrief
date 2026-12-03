@@ -810,7 +810,7 @@ def build_demo_aggregate():
             "summary": [],
         },
         "not_tracked": [
-            "Per-hook firing counts (volume without signal; first-fire witnesses plus transcript joins cover compliance).",
+            "Raw prompt text, file contents, and secrets (telemetry logs, reports, and snapshots stay content-free by design).",
             "Codex and OpenCode hook nudge telemetry when their skill hooks are not installed.",
             "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],
