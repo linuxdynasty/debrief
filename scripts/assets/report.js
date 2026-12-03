@@ -264,6 +264,144 @@ function watchGroups() {
   window.addEventListener('resize', scheduleUpdate);
   updateFromScroll();
 }
+function initReviewRepoFilter() {
+  const card = document.getElementById('section-review-escapes');
+  const scriptEl = document.getElementById('debrief-review-slices');
+  if (!card || !scriptEl) return;
+  let slices = null;
+  try { slices = JSON.parse(scriptEl.textContent || '{}'); } catch (e) { return; }
+  if (!slices || typeof slices !== 'object') return;
+  const pills = Array.prototype.slice.call(card.querySelectorAll('.repo-pill[data-repo-filter]'));
+  if (!pills.length) return;
+
+  const kpisEl = card.querySelector('[data-review-kpis]');
+  const catsEl = card.querySelector('[data-review-cats]');
+  const skillsEl = card.querySelector('[data-review-skills]');
+
+  const mkEl = (tag, cls, txt) => {
+    const el = document.createElement(tag);
+    if (cls) { el.className = cls; }
+    if (txt !== undefined && txt !== null) { el.textContent = String(txt); }
+    return el;
+  };
+
+  const renderSlice = key => {
+    const sl = slices[key];
+    if (!sl) return;
+    if (kpisEl) {
+      kpisEl.textContent = '';
+      const bugsVal = sl.real_p0 > 0
+        ? (sl.real_p0 + ' P0 / ' + sl.real_p1 + ' P1 / ' + sl.real_p2 + ' P2')
+        : (sl.real_p1 + ' P1 / ' + sl.real_p2 + ' P2');
+      const tiles = [
+        [sl.escape_rate_str || 'n/a', 'PRs With Missed Bugs (' + sl.prs_with_real_escapes + '/' + sl.prs_reviewed + ')'],
+        [bugsVal, 'Bugs Caught After Push'],
+        [String(sl.timing_noise_p1), 'CI-Timing False Alarms'],
+        [sl.repeat_p1_rate_str || 'n/a', 'Repeat-Blocker Rate (' + sl.prs_with_repeat_p1 + '/' + sl.prs_multi_round + ' multi-round)'],
+        [sl.unanswered_str || 'n/a', 'Unanswered Comments (' + sl.threads_unanswered + '/' + sl.threads_total + '; ' + sl.threads_unresolved_on_merged + ' open at merge)'],
+      ];
+      tiles.forEach(pair => {
+        const st = mkEl('div', 'stat');
+        st.appendChild(mkEl('div', 'stat-value', pair[0]));
+        st.appendChild(mkEl('div', 'stat-label', pair[1]));
+        kpisEl.appendChild(st);
+      });
+    }
+    if (catsEl) {
+      catsEl.textContent = '';
+      const cats = Array.isArray(sl.by_category) ? sl.by_category : [];
+      if (cats.length) {
+        const hasP0 = cats.some(r => (r.p0 || 0) > 0);
+        const wrap = mkEl('div', 'table-scroll');
+        const tbl = document.createElement('table');
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        htr.appendChild(mkEl('th', '', 'Missed Bug Category'));
+        if (hasP0) { htr.appendChild(mkEl('th', 'num', 'Critical (P0)')); }
+        htr.appendChild(mkEl('th', 'num', 'Blocker (P1)'));
+        htr.appendChild(mkEl('th', 'num', 'Minor (P2)'));
+        htr.appendChild(mkEl('th', 'num', 'Repeats'));
+        htr.appendChild(mkEl('th', '', 'PRs'));
+        htr.appendChild(mkEl('th', '', 'Suggested Skill / Hook Fix'));
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        cats.forEach(row => {
+          const tr = document.createElement('tr');
+          const ctd = document.createElement('td');
+          ctd.appendChild(mkEl('code', '', row.category || ''));
+          tr.appendChild(ctd);
+          if (hasP0) { tr.appendChild(mkEl('td', 'num', row.p0 || 0)); }
+          tr.appendChild(mkEl('td', 'num', row.p1 || 0));
+          tr.appendChild(mkEl('td', 'num', row.p2 || 0));
+          tr.appendChild(mkEl('td', 'num', row.repeat || 0));
+          const ptd = mkEl('td', 'pr-badges-cell');
+          const refs = Array.isArray(row.pr_refs) ? row.pr_refs : [];
+          if (!refs.length) {
+            ptd.textContent = '—';
+          } else {
+            refs.forEach(ref => ptd.appendChild(mkEl('span', 'pr-badge', ref)));
+          }
+          tr.appendChild(ptd);
+          tr.appendChild(mkEl('td', '', row.hint || ''));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        catsEl.appendChild(wrap);
+      }
+    }
+    if (skillsEl) {
+      skillsEl.textContent = '';
+      const sks = Array.isArray(sl.per_skill) ? sl.per_skill : [];
+      if (sks.length) {
+        const hasP0 = sks.some(r => (r.real_p0 || 0) > 0);
+        skillsEl.appendChild(mkEl('div', 'review-subhead', 'Loaded Skills in Escaped PR Sessions (' + sl.joined_prs + ' PRs joined to local sessions)'));
+        const wrap = mkEl('div', 'table-scroll');
+        const tbl = document.createElement('table');
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        htr.appendChild(mkEl('th', '', 'Skill Loaded'));
+        htr.appendChild(mkEl('th', 'num', 'Joined PRs'));
+        if (hasP0) { htr.appendChild(mkEl('th', 'num', 'Escaped P0')); }
+        htr.appendChild(mkEl('th', 'num', 'Escaped P1'));
+        htr.appendChild(mkEl('th', 'num', 'Escaped P2'));
+        htr.appendChild(mkEl('th', '', 'Top Escaped Classes'));
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        sks.forEach(row => {
+          const tr = document.createElement('tr');
+          const std = document.createElement('td');
+          std.appendChild(mkEl('code', '', row.skill || ''));
+          tr.appendChild(std);
+          tr.appendChild(mkEl('td', 'num', row.prs || 0));
+          if (hasP0) { tr.appendChild(mkEl('td', 'num', row.real_p0 || 0)); }
+          tr.appendChild(mkEl('td', 'num', row.real_p1 || 0));
+          tr.appendChild(mkEl('td', 'num', row.real_p2 || 0));
+          tr.appendChild(mkEl('td', '', row.top_categories || '—'));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        skillsEl.appendChild(wrap);
+      }
+    }
+  };
+
+  pills.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-repo-filter') || '__all__';
+      if (!slices[target]) return;
+      pills.forEach(p => {
+        const active = p === btn;
+        p.classList.toggle('is-active', active);
+        p.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      renderSlice(target);
+    });
+  });
+}
 document.addEventListener('DOMContentLoaded', () => {
   let saved = 'auto';
   try { saved = localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) { saved = 'auto'; }
@@ -284,6 +422,7 @@ document.addEventListener('DOMContentLoaded', () => {
   syncExpandLabel();
   watchGroups();
   watchNoteTooltips();
+  initReviewRepoFilter();
   revealHash();
   const expandBtn = document.getElementById('expand-toggle');
   if (expandBtn) { expandBtn.addEventListener('click', toggleAllGroups); }

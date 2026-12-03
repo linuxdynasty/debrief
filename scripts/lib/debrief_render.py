@@ -26,6 +26,7 @@ from debrief_radar import render_diff_accountability_card, render_radar_card  # 
 from debrief_render_reviews import render_review_escapes_card  # noqa: E402
 from debrief_render_skills import render_friction_cards, render_harness_skill_section  # noqa: E402
 from debrief_render_trends import render_skill_trends_card  # noqa: E402
+from debrief_repos import repo_paths_from_aggregate  # noqa: E402
 from debrief_routing import render_model_routing_card  # noqa: E402
 from debrief_scope import render_single_session_banner  # noqa: E402
 from debrief_summary import format_terminal_summary, resolve_briefing  # noqa: E402
@@ -233,8 +234,15 @@ def render_html(agg, syn=None):
     lines_str = f"+{lines_added:,}/-{lines_del:,}" if repos else "—"
     repo_names = [str(r.get("name") or "").strip() for r in repos if str(r.get("name") or "").strip()]
     git_scope_lbl = ""
+    git_scope_title = ""
     if repo_names and not meta.get("project"):
-        git_scope_lbl = f" ({', '.join(repo_names[:2])})" if len(repo_names) <= 2 else f" ({len(repo_names)} repos)"
+        if len(repo_names) == 1:
+            git_scope_lbl = f" ({repo_names[0]})"
+        else:
+            git_scope_lbl = f" ({len(repo_names)} repos)"
+            git_scope_title = f' title="{_e(", ".join(repo_names))}"'
+    elif len(repo_names) > 1:
+        git_scope_title = f' title="{_e(", ".join(repo_names))}"'
 
     areas_html = "\n".join(
         f'<div class="project-area"><div class="area-header">'
@@ -318,6 +326,7 @@ def render_html(agg, syn=None):
     ov_pct = safe_int(ov.get("pct_of_messages"), 0)
     agent_brief_json = _safe_js_json(build_agent_brief(agg, syn))
     routing_card_html = render_model_routing_card(agg)
+    review_card_html = render_review_escapes_card(agg)
     coaching_html = render_coaching_playbook_card(agg)
     rules_html = _render_rules(syn.get("agents_md_additions"))
     features_html = _render_features(syn.get("features_to_try"))
@@ -403,8 +412,8 @@ def render_html(agg, syn=None):
       <div><dt>Prompts</dt><dd>{m_prompts:,}</dd></div>
       <div><dt>Tool calls</dt><dd>{m_tools:,}</dd></div>
       <div><dt>Sessions</dt><dd>{m_top:,}{session_sub}</dd></div>
-      <div><dt>Lines changed{_e(git_scope_lbl)}</dt><dd>{_e(lines_str)}</dd></div>
-      <div><dt>{"Merges" + _e(git_scope_lbl) if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
+      <div><dt{git_scope_title}>Lines changed{_e(git_scope_lbl)}</dt><dd>{_e(lines_str)}</dd></div>
+      <div><dt{git_scope_title}>{"Merges" + _e(git_scope_lbl) if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
       <div><dt>Active days</dt><dd>{m_days}d</dd></div>
     </dl>
   </header>
@@ -554,7 +563,7 @@ def render_html(agg, syn=None):
       <span class="group-hint">Load counts, cost, and the skills worth changing.</span>
     </summary>
     <div class="group-body">
-      {render_harness_skill_section(agg)}{("" if not render_review_escapes_card(agg) else "\n      " + render_review_escapes_card(agg))}
+      {render_harness_skill_section(agg)}{("" if not review_card_html else "\n      " + review_card_html)}
       {render_skill_trends_card(agg)}
       {render_trigger_card(agg)}
       {render_pareto_card(agg)}
@@ -641,12 +650,13 @@ def main(argv=None):
 
     doc = render_html(agg, syn)
     rdir = args.reports_dir or default_reports_dir()
+    eff_repos = repo_paths_from_aggregate(agg, explicit_repos=args.repo)
     snap_path = None
     if not args.no_snapshot:
-        snap = build_snapshot(agg, syn=syn, repo_paths=args.repo, skills_dirs=args.skills_dir)
+        snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
         snap_path = save_snapshot(snap, reports_dir=rdir, explicit_out=args.snapshot_out)
     elif args.snapshot_out:
-        snap = build_snapshot(agg, syn=syn, repo_paths=args.repo, skills_dirs=args.skills_dir)
+        snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
         os.makedirs(os.path.dirname(os.path.abspath(args.snapshot_out)), exist_ok=True)
         with open(args.snapshot_out, "w", encoding="utf-8") as fh:
             json.dump(snap, fh, indent=2, sort_keys=True)

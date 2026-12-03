@@ -10,6 +10,7 @@ import sys
 from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int, ts_to_epoch
 from debrief_format import extract_cache_pct
 from debrief_radar import compare_radar_profiles, compute_radar_profile
+from debrief_repos import canonical_repo_id, repo_paths_from_aggregate
 from debrief_skill_costs import classify_skill_path, default_skill_dirs
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -275,8 +276,9 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     """Build a compact content-free snapshot JSON from aggregate (+ optional synthesis)."""
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     sid = snapshot_id or ("snap-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S"))
+    eff_repos = repo_paths_from_aggregate(agg, explicit_repos=repo_paths)
     kpis = _extract_kpis(agg)
-    sm_map = _skill_metrics_map(agg, skills_dirs=skills_dirs, repo_paths=repo_paths)
+    sm_map = _skill_metrics_map(agg, skills_dirs=skills_dirs, repo_paths=eff_repos)
     radar = agg.get("radar_profile") or compute_radar_profile(agg)
     rev_obj = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else None
     review_cat_counts = (
@@ -289,10 +291,21 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         else None
     )
     repo_heads = {}
-    for rp in repo_paths or []:
+    for rp in eff_repos:
         head = _git_head(rp)
         if head:
-            repo_heads[os.path.basename(os.path.abspath(rp))] = head
+            cid = canonical_repo_id(rp) or os.path.basename(os.path.abspath(rp))
+            repo_heads[cid] = head
+
+    resolved_meta = (agg.get("meta") or {}).get("resolved_repos")
+    if isinstance(resolved_meta, list) and resolved_meta:
+        resolved_repo_ids = sorted({
+            str(r.get("canonical_id") or r.get("name") or "").strip()
+            for r in resolved_meta
+            if isinstance(r, dict) and str(r.get("canonical_id") or r.get("name") or "").strip()
+        })
+    else:
+        resolved_repo_ids = sorted(repo_heads.keys())
 
     # Carry forward carry_over_count / first_seen_at from prior accountability check if present
     prev_acct = {
@@ -308,10 +321,10 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         if rid in seen:
             return
         seen.add(rid)
-        fp, _ = _resolve_target_path(target, repo_paths=repo_paths, skills_dirs=skills_dirs)
+        fp, _ = _resolve_target_path(target, repo_paths=eff_repos, skills_dirs=skills_dirs)
         sk_bytes = os.path.getsize(fp) if (fp and os.path.isfile(fp)) else None
         if fp and not location:
-            loc_info = classify_skill_path(fp, repo_paths=repo_paths)
+            loc_info = classify_skill_path(fp, repo_paths=eff_repos)
             location = loc_info.get("label")
             location_path = loc_info.get("path")
         prev_r = prev_acct.get(rid) or {}
@@ -363,6 +376,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "recorded_at": now_iso,
         "scope": (agg.get("meta") or {}).get("scope") or {},
         "repo_heads": repo_heads,
+        "resolved_repo_ids": resolved_repo_ids,
         "kpis": kpis,
         "review_cat_counts": review_cat_counts,
         "radar": radar,
@@ -446,9 +460,12 @@ def _verify_recommendation(
                 changed = True
                 evidence.append(f"skill version updated ({prev_sm['skill_sha'][:7]} -> {curr_sm['skill_sha'][:7]})")
 
+    prev_heads = prev_snap.get("repo_heads") or {}
     for rp in repo_paths or []:
+        cid = canonical_repo_id(rp)
         rname = os.path.basename(os.path.abspath(rp))
-        prev_head = (prev_snap.get("repo_heads") or {}).get(rname)
+        short_cid = cid.split("/")[-1] if cid else ""
+        prev_head = prev_heads.get(cid) or prev_heads.get(rname) or (prev_heads.get(short_cid) if short_cid else None)
         check_rel = rel or target
         commits = _git_touched_since(rp, prev_head, check_rel)
         if commits:
@@ -630,6 +647,24 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         warnings.append(f"Harnesses differ: prev={p_sc.get('harnesses')} vs curr={c_sc.get('harnesses')}")
     if p_sc.get("project") != c_sc.get("project"):
         warnings.append(f"Project filter differs: prev={p_sc.get('project')} vs curr={c_sc.get('project')}")
+    prev_rids = prev_snap.get("resolved_repo_ids")
+    curr_rids = curr_snap.get("resolved_repo_ids")
+    if isinstance(prev_rids, list) and isinstance(curr_rids, list):
+        p_set, c_set = set(prev_rids), set(curr_rids)
+        if p_set != c_set:
+            added = sorted(c_set - p_set)
+            removed = sorted(p_set - c_set)
+            parts = []
+            if added:
+                parts.append(f"added={added}")
+            if removed:
+                parts.append(f"removed={removed}")
+            warnings.append(f"Resolved repos shifted: {', '.join(parts)}")
+    elif (prev_snap.get("repo_heads") or {}) and (curr_snap.get("repo_heads") or {}):
+        p_keys = {k.split("/")[-1] for k in (prev_snap.get("repo_heads") or {})}
+        c_keys = {k.split("/")[-1] for k in (curr_snap.get("repo_heads") or {})}
+        if p_keys != c_keys:
+            warnings.append(f"Resolved repos shifted: prev={sorted(p_keys)} vs curr={sorted(c_keys)}")
 
     pk, ck = prev_snap.get("kpis") or {}, curr_snap.get("kpis") or {}
     kpi_specs = (

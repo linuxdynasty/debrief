@@ -174,15 +174,22 @@ def build_agent_brief(agg, syn=None):
             p0, p1, p2 = safe_int(crow.get("p0"), 0), safe_int(crow.get("p1"), 0), safe_int(crow.get("p2"), 0)
             if p0 > 0 or p1 > 0 or p2 >= 2:
                 emitted_escape_targets.add(f"pre-push guard ({cat})")
-                prs = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
+                pr_refs = [str(r).strip() for r in (crow.get("pr_refs") or []) if str(r).strip()]
+                prs = ", ".join(pr_refs[:4]) if pr_refs else ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0 / {p1} P1 / {p2} P2" if p0 > 0 else f"{p1} P1 / {p2} P2"
+                cat_repos = [str(r).strip() for r in (crow.get("repos") or []) if str(r).strip()]
+                cat_repo_lbl = (
+                    ", ".join(cat_repos)
+                    if (cat_repos and len(cat_repos) <= 2)
+                    else (f"{len(cat_repos)} repos" if cat_repos else rev_repo_lbl)
+                )
                 _add_action(
                     "P0" if p0 > 0 else ("P1" if p1 > 0 else "P2"),
                     "review_escape_guard",
                     f"pre-push check ({cat})",
                     f"{sev_lbl} real post-push catches across {prs or 'recent PRs'}.",
                     crow.get("hint") or "Add a pre-push check targeting this defect class.",
-                    repo=rev_repo_lbl,
+                    repo=cat_repo_lbl,
                 )
                 esc_added += 1
 
@@ -226,7 +233,9 @@ def build_agent_brief(agg, syn=None):
             proof = _format_failure_proof(rec.get("evidence_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
-            rec_repo = rev_repo_lbl if tgt.startswith("pre-push ") else (tgt[:-len(" workflow skill")] if tgt.endswith(" workflow skill") else "")
+            rec_repo = str(rec.get("repo") or "").strip() or (
+                rev_repo_lbl if tgt.startswith("pre-push ") else (tgt[:-len(" workflow skill")] if tgt.endswith(" workflow skill") else "")
+            )
             _add_action("P2", f"skill_{str(rec.get('action') or 'modify').lower()}", tgt, ev_txt, rec.get("suggestion") or "", repo=rec_repo)
 
     briefing = resolve_briefing(agg, syn)

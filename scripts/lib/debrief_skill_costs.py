@@ -152,17 +152,23 @@ def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collision
 
     sizes = {}
     first_paths = {}
+    seen_real_by_sk = {}
 
     def _record(sk, md_path):
         if not sk:
             return
+        real_md = os.path.realpath(md_path)
         if sk in sizes:
+            if real_md in seen_real_by_sk.get(sk, ()):
+                return
+            seen_real_by_sk.setdefault(sk, set()).add(real_md)
             if isinstance(collisions_out, dict):
                 collisions_out.setdefault(sk, [first_paths[sk]]).append(md_path)
             return
         try:
             sizes[sk] = os.path.getsize(md_path)
             first_paths[sk] = md_path
+            seen_real_by_sk[sk] = {real_md}
             if isinstance(locations_out, dict):
                 locations_out[sk] = classify_skill_path(md_path, repo_paths=repo_paths)
         except OSError:
@@ -197,6 +203,29 @@ def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collision
                 if os.path.isfile(md):
                     _record(canon_skill(sname), md)
     return sizes
+
+
+def summarize_skill_collisions(collisions, repo_paths=None):
+    """Format skill name collisions with home-redacted repo/scope provenance."""
+    if not isinstance(collisions, dict) or not collisions:
+        return {}
+    out = {}
+    for sk, raw_paths in sorted(collisions.items()):
+        if not sk or not isinstance(raw_paths, (list, tuple)) or len(raw_paths) < 2:
+            continue
+        classified = [classify_skill_path(p, repo_paths=repo_paths) for p in raw_paths]
+        proj_repos = sorted({
+            str(c.get("project") or "").strip()
+            for c in classified
+            if c.get("scope") == "project" and str(c.get("project") or "").strip()
+        })
+        out[sk] = {
+            "winner": classified[0],
+            "shadowed": classified[1:],
+            "repos": proj_repos,
+            "cross_repo": len(proj_repos) >= 2,
+        }
+    return out
 
 
 def _meta_errors(meta):

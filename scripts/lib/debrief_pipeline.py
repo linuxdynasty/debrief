@@ -25,7 +25,16 @@ from debrief_diff import (  # noqa: E402
     build_snapshot,
     diff_snapshots,
 )
-from debrief_github import cmd_sync_github, discover_cached_github_files  # noqa: E402
+from debrief_github import (  # noqa: E402
+    cmd_sync_github,
+    discover_cached_github_files_for_resolved,
+)
+from debrief_repos import (  # noqa: E402
+    DEFAULT_MAX_REPOS,
+    DEFAULT_MIN_REPO_SESSIONS,
+    repo_paths_from_aggregate,
+    resolve_repos,
+)
 from debrief_meta_index import (  # noqa: E402
     SourceSniffCache,
     compute_cache_config_hash,
@@ -583,9 +592,10 @@ def cmd_diff(args):
     if not isinstance(curr_obj, dict):
         sys.stderr.write(f"debrief diff: invalid or missing --curr JSON: {args.curr}\n")
         raise SystemExit(2)
-    prev_snap = prev_obj if prev_obj.get("schema_version") and "kpis" in prev_obj else build_snapshot(prev_obj, repo_paths=args.repo, skills_dirs=args.skills_dir)
-    curr_snap = curr_obj if curr_obj.get("schema_version") and "kpis" in curr_obj else build_snapshot(curr_obj, repo_paths=args.repo, skills_dirs=args.skills_dir)
-    res = diff_snapshots(prev_snap, curr_snap, repo_paths=args.repo, skills_dirs=args.skills_dir)
+    eff_repos = repo_paths_from_aggregate(curr_obj, explicit_repos=args.repo)
+    prev_snap = prev_obj if prev_obj.get("schema_version") and "kpis" in prev_obj else build_snapshot(prev_obj, repo_paths=repo_paths_from_aggregate(prev_obj, explicit_repos=args.repo), skills_dirs=args.skills_dir)
+    curr_snap = curr_obj if curr_obj.get("schema_version") and "kpis" in curr_obj else build_snapshot(curr_obj, repo_paths=eff_repos, skills_dirs=args.skills_dir)
+    res = diff_snapshots(prev_snap, curr_snap, repo_paths=eff_repos, skills_dirs=args.skills_dir)
     if args.out:
         atomic_write_json(args.out, res)
     sys.stdout.write(json.dumps(res, indent=2, sort_keys=True) + "\n")
@@ -621,7 +631,15 @@ def cmd_sample_routing(args):
             f = read_json(os.path.join(facets_dir, k + ".json"))
             if f:
                 facets[k] = f
-    cached_rev, _ = ([], []) if args.no_github_cache else discover_cached_github_files(args.repo or [], cache_dir=cache_dir)
+    repo_res = resolve_repos(
+        metas=metas,
+        explicit_repos=args.repo or [],
+        no_auto_repos=bool(getattr(args, "no_auto_repos", False)),
+        min_repo_sessions=getattr(args, "min_repo_sessions", DEFAULT_MIN_REPO_SESSIONS),
+        max_repos=getattr(args, "max_repos", DEFAULT_MAX_REPOS),
+        project_filter=args.project or "",
+    )
+    cached_rev, _ = ([], []) if args.no_github_cache else discover_cached_github_files_for_resolved(repo_res, cache_dir=cache_dir)
     rev_paths = list(dict.fromkeys([p for p in (args.pr_reviews or []) if p] + cached_rev))
     review_escapes = review_escape_stats(rev_paths, metas=metas, since_epoch=since_ep)
     samples = sample_clean_cheap_sessions(
@@ -646,6 +664,26 @@ def cmd_sample_routing(args):
     if args.out:
         atomic_write_json(args.out, out)
     sys.stdout.write(json.dumps(out, indent=2, sort_keys=True) + "\n")
+
+
+def _add_repo_args(parser):
+    parser.add_argument(
+        "--no-auto-repos",
+        action="store_true",
+        help="Disable auto-discovery of active repos from in-window sessions",
+    )
+    parser.add_argument(
+        "--min-repo-sessions",
+        type=int,
+        default=DEFAULT_MIN_REPO_SESSIONS,
+        help="Minimum in-window sessions for auto-discovered repos (default: 2; falls back to 1 if none qualify)",
+    )
+    parser.add_argument(
+        "--max-repos",
+        type=int,
+        default=DEFAULT_MAX_REPOS,
+        help="Maximum number of auto-discovered repos (default: 10)",
+    )
 
 
 def _add_scope_args(parser):
@@ -689,14 +727,16 @@ def main(argv=None):
     p_prep.add_argument("--aliases", default="", help="Optional TSV skill alias map (default: kit overlay or none)")
 
     p_gh = sub.add_parser("sync-github")
-    p_gh.add_argument("--repo", action="append", default=[], help="Local git repo checkout (resolves GitHub origin)")
-    p_gh.add_argument("--gh-repo", action="append", default=[], help="Explicit GitHub owner/name slug (repeatable)")
-    p_gh.add_argument("--days", type=int, default=30, help="Sync PRs updated in the last N days (default: 30)")
+    _add_scope_args(p_gh)
+    _add_repo_args(p_gh)
+    p_gh.add_argument("--repo", action="append", default=[], help="Local git repo checkout (resolves GitHub origin; strictly overrides auto-discovery)")
+    p_gh.add_argument("--gh-repo", action="append", default=[], help="Explicit GitHub owner/name slug (repeatable; strictly overrides auto-discovery)")
     p_gh.add_argument("--limit", type=int, default=100, help="Max PRs to fetch per repo (default: 100)")
     p_gh.add_argument("--cache-dir", default="")
     p_gh.add_argument("--out-reviews", default="", help="Optional explicit output path for reviews JSON (single repo)")
     p_gh.add_argument("--out-papercuts", default="", help="Optional explicit output path for papercuts JSON (single repo)")
-    p_gh.add_argument("--best-effort", action="store_true", help="Exit 0 with skipped=true if gh is absent, unauth, or offline")
+    p_gh.add_argument("--force", action="store_true", help="Bypass the 15-minute freshness TTL and force remote fetch")
+    p_gh.add_argument("--best-effort", action="store_true", help="Exit 0 with skipped=true if gh is absent, unauth, or offline; isolate per-repo errors")
 
     p_cw = sub.add_parser("cache-write")
     p_cw.add_argument("--cache-dir", default="")
@@ -704,6 +744,7 @@ def main(argv=None):
 
     p_agg = sub.add_parser("aggregate")
     _add_scope_args(p_agg)
+    _add_repo_args(p_agg)
     p_agg.add_argument("--cache-dir", default="")
     p_agg.add_argument("--log", action="append", default=[])
     p_agg.add_argument("--repo", action="append", default=[])
@@ -733,6 +774,7 @@ def main(argv=None):
     p_agg.add_argument("--out", default="")
 
     p_sr = sub.add_parser("sample-routing")
+    _add_repo_args(p_sr)
     p_sr.add_argument("--since", default="")
     p_sr.add_argument("--days", type=int, default=None)
     p_sr.add_argument("--all-time", action="store_true")

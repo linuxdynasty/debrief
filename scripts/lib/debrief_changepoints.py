@@ -12,6 +12,7 @@ import subprocess
 from debrief_common import canon_skill, safe_float, safe_int, ts_to_epoch
 from debrief_format import html_escape as _e
 from debrief_hook_health import session_hook_problems
+from debrief_repos import resolve_git_repo, session_repo_identity
 
 MIN_CHANGEPOINT_LOADS = 5
 
@@ -236,59 +237,208 @@ def _edit_info(path, skill_md_path=None):
     return None
 
 
+def _repo_meta_for_path(rp):
+    """Build canonical repo descriptor for scoping repo-level changepoints."""
+    real = os.path.realpath(os.path.expanduser(str(rp or "").strip()))
+    ginfo = resolve_git_repo(real) if os.path.isdir(real) else None
+    if isinstance(ginfo, dict):
+        return {
+            "repo_id": ginfo["canonical_id"],
+            "repo_name": ginfo["name"],
+            "repo_path": ginfo["path"],
+            "common_dir": ginfo["common_dir"],
+        }
+    return {
+        "repo_id": real,
+        "repo_name": os.path.basename(real.rstrip(os.sep)) or real,
+        "repo_path": real,
+        "common_dir": "",
+    }
+
+
+def _global_skill_roots():
+    xdg_cfg = (os.environ.get("XDG_CONFIG_HOME") or "").strip() or os.path.expanduser("~/.config")
+    return [
+        os.path.expanduser("~/.claude/skills"),
+        os.path.expanduser("~/.codex/skills"),
+        os.path.join(os.path.expanduser(xdg_cfg), "opencode", "skill"),
+        os.path.expanduser("~/.gemini/config/skills"),
+        os.path.expanduser("~/.agents/skills"),
+        os.path.expanduser("~/.cursor/skills"),
+        os.path.expanduser("~/.pi/agent/skills"),
+    ]
+
+
+def _global_hook_roots():
+    return [
+        os.path.expanduser("~/.claude/hooks"),
+        os.path.expanduser("~/.codex/hooks"),
+        os.path.expanduser("~/.gemini/hooks"),
+        os.path.expanduser("~/.cursor/hooks"),
+        os.path.expanduser("~/.agents/hooks"),
+    ]
+
+
+def _walk_skill_root(root):
+    """Yield (canonical_skill_name, skill_md_path) under root in sorted deterministic order."""
+    if not root or not os.path.isdir(root):
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        if "SKILL.md" not in filenames:
+            continue
+        sk_name = canon_skill(os.path.basename(dirpath))
+        if sk_name:
+            yield sk_name, os.path.join(dirpath, "SKILL.md")
+
+
 def _scan_skill_files(skills_dirs, repo_paths):
-    """Discover canonical skill -> SKILL.md path across explicit skills_dirs and repos."""
-    found = {}
-    roots = list(skills_dirs or [])
-    env_dirs = os.environ.get("DEBRIEF_SKILLS_DIRS", "")
-    if env_dirs and not roots:
-        roots.extend(p for p in env_dirs.split(os.pathsep) if p)
+    """Discover canonical skill -> SKILL.md entries with explicit global vs repo provenance."""
+    found_global = {}
+    found_by_repo = {}
+    repo_metas = []
+    seen_repo_ids = set()
+
     for rp in repo_paths or []:
-        if rp and os.path.isdir(os.path.join(rp, "skills")):
-            roots.append(os.path.join(rp, "skills"))
-    if not roots:
+        if not rp or not os.path.isdir(rp):
+            continue
+        rm = _repo_meta_for_path(rp)
+        if rm["repo_id"] in seen_repo_ids:
+            continue
+        seen_repo_ids.add(rm["repo_id"])
+        repo_metas.append(rm)
+        r_entries = {}
+        for rel in (".claude/skills", ".agents/skills", ".cursor/skills", "skills"):
+            sdir = os.path.join(rm["repo_path"], rel)
+            if not os.path.isdir(sdir):
+                continue
+            for sk_name, fp in _walk_skill_root(sdir):
+                if sk_name not in r_entries:
+                    r_entries[sk_name] = fp
+        if r_entries:
+            found_by_repo[rm["repo_id"]] = (rm, r_entries)
+
+    explicit_roots = [os.path.expanduser(str(d)) for d in (skills_dirs or []) if str(d or "").strip()]
+    if not explicit_roots:
+        env_dirs = os.environ.get("DEBRIEF_SKILLS_DIRS", "")
+        if env_dirs:
+            explicit_roots = [os.path.expanduser(p) for p in env_dirs.split(os.pathsep) if p.strip()]
+
+    global_roots = list(explicit_roots) if explicit_roots else _global_skill_roots()
+    if not explicit_roots and not repo_metas:
         kit_skills = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "skills"))
         if os.path.isdir(kit_skills):
-            roots.append(kit_skills)
+            global_roots.append(kit_skills)
 
-    for root in roots:
-        if not os.path.isdir(root):
+    seen_real_roots = set()
+    for root in global_roots:
+        if not root or not os.path.isdir(root):
             continue
-        for dirpath, _, filenames in os.walk(root):
-            if "SKILL.md" not in filenames:
+        real_r = os.path.realpath(root)
+        if real_r in seen_real_roots:
+            continue
+        seen_real_roots.add(real_r)
+        # Skip if this global root is actually inside one of the scanned repos
+        owner_rm = None
+        for rm in repo_metas:
+            try:
+                if os.path.commonpath([real_r, rm["repo_path"]]) == rm["repo_path"]:
+                    owner_rm = rm
+                    break
+            except ValueError:
                 continue
-            sk_name = canon_skill(os.path.basename(dirpath))
-            if sk_name and sk_name not in found:
-                found[sk_name] = os.path.join(dirpath, "SKILL.md")
-    return found
+        for sk_name, fp in _walk_skill_root(root):
+            if owner_rm is not None:
+                _, r_entries = found_by_repo.setdefault(owner_rm["repo_id"], (owner_rm, {}))
+                if sk_name not in r_entries:
+                    r_entries[sk_name] = fp
+            elif sk_name not in found_global:
+                found_global[sk_name] = fp
+
+    return found_global, found_by_repo, repo_metas
 
 
 def discover_changepoints(skills_dirs=None, repo_paths=None):
-    """Discover last-edit timestamps/SHAs for each skill directory and for hooks/."""
-    skill_files = _scan_skill_files(skills_dirs, repo_paths)
+    """Discover last-edit timestamps/SHAs for repo-local and user-global skills and hooks/."""
+    found_global, found_by_repo, repo_metas = _scan_skill_files(skills_dirs, repo_paths)
     skills_cp = {}
-    for sk, fp in sorted(skill_files.items()):
-        skill_dir = os.path.dirname(fp)
-        info = _edit_info(skill_dir, skill_md_path=fp)
-        if info:
-            skills_cp[sk] = info
+    skills_by_repo = {}
 
-    hooks_cp = None
-    hook_candidates = []
-    for rp in repo_paths or []:
-        hd = os.path.join(rp, "hooks")
-        if os.path.isdir(hd):
-            hook_candidates.append(hd)
-    if not hook_candidates:
+    for rid, (rm, entries) in sorted(found_by_repo.items()):
+        r_cp = {}
+        for sk, fp in sorted(entries.items()):
+            info = _edit_info(os.path.dirname(fp), skill_md_path=fp)
+            if info:
+                tagged = {
+                    **info,
+                    "scope": "repo",
+                    "repo_id": rm["repo_id"],
+                    "repo_name": rm["repo_name"],
+                    "repo_path": rm["repo_path"],
+                    "common_dir": rm["common_dir"],
+                }
+                r_cp[sk] = tagged
+                if sk not in skills_cp:
+                    skills_cp[sk] = tagged
+        if r_cp:
+            skills_by_repo[rid] = r_cp
+
+    for sk, fp in sorted(found_global.items()):
+        info = _edit_info(os.path.dirname(fp), skill_md_path=fp)
+        if info:
+            tagged = {**info, "scope": "global", "repo_id": None, "repo_name": None}
+            if sk not in skills_cp:
+                skills_cp[sk] = tagged
+            else:
+                skills_cp[sk] = tagged  # keep global entry accessible alongside skills_by_repo
+
+    hooks_by_repo = {}
+    for rm in repo_metas:
+        best_r = None
+        for rel in ("hooks", ".claude/hooks"):
+            hd = os.path.join(rm["repo_path"], rel)
+            if not os.path.isdir(hd):
+                continue
+            info = _edit_info(hd)
+            if info and (best_r is None or info["edited_epoch"] > best_r["edited_epoch"]):
+                best_r = {
+                    **info,
+                    "scope": "repo",
+                    "repo_id": rm["repo_id"],
+                    "repo_name": rm["repo_name"],
+                    "repo_path": rm["repo_path"],
+                    "common_dir": rm["common_dir"],
+                }
+        if best_r is not None:
+            hooks_by_repo[rm["repo_id"]] = best_r
+
+    global_hooks_cp = None
+    for hd in _global_hook_roots():
+        if not os.path.isdir(hd):
+            continue
+        info = _edit_info(hd)
+        if info and (global_hooks_cp is None or info["edited_epoch"] > global_hooks_cp["edited_epoch"]):
+            global_hooks_cp = {**info, "scope": "global", "repo_id": None, "repo_name": None}
+
+    if not hooks_by_repo and global_hooks_cp is None and not repo_metas:
         kit_hooks = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "hooks"))
         if os.path.isdir(kit_hooks):
-            hook_candidates.append(kit_hooks)
-    for hd in hook_candidates:
-        info = _edit_info(hd)
-        if info and (hooks_cp is None or info["edited_epoch"] > hooks_cp["edited_epoch"]):
-            hooks_cp = info
+            info = _edit_info(kit_hooks)
+            if info:
+                global_hooks_cp = {**info, "scope": "global", "repo_id": None, "repo_name": None}
 
-    return {"skills": skills_cp, "hooks": hooks_cp}
+    hooks_cp = global_hooks_cp
+    for hinfo in hooks_by_repo.values():
+        if hooks_cp is None or hinfo["edited_epoch"] > hooks_cp["edited_epoch"]:
+            hooks_cp = hinfo
+
+    return {
+        "skills": skills_cp,
+        "skills_by_repo": skills_by_repo,
+        "hooks": hooks_cp,
+        "hooks_by_repo": hooks_by_repo,
+        "global_hooks": global_hooks_cp,
+    }
 
 
 def latest_changepoint_epoch(changepoints, loaded_skills=None):
@@ -296,14 +446,24 @@ def latest_changepoint_epoch(changepoints, loaded_skills=None):
     if not isinstance(changepoints, dict):
         return None
     skills_map = changepoints.get("skills") or {}
+    eps = []
     if loaded_skills is not None:
         relevant = {canon_skill(s) for s in loaded_skills if canon_skill(s)}
-        eps = [v["edited_epoch"] for sk, v in skills_map.items() if sk in relevant and v.get("edited_epoch")]
+        eps.extend(v["edited_epoch"] for sk, v in skills_map.items() if sk in relevant and v.get("edited_epoch"))
+        for rmap in (changepoints.get("skills_by_repo") or {}).values():
+            if isinstance(rmap, dict):
+                eps.extend(v["edited_epoch"] for sk, v in rmap.items() if sk in relevant and v.get("edited_epoch"))
     else:
-        eps = [v["edited_epoch"] for v in skills_map.values() if v.get("edited_epoch")]
+        eps.extend(v["edited_epoch"] for v in skills_map.values() if v.get("edited_epoch"))
+        for rmap in (changepoints.get("skills_by_repo") or {}).values():
+            if isinstance(rmap, dict):
+                eps.extend(v["edited_epoch"] for v in rmap.values() if v.get("edited_epoch"))
     hc = changepoints.get("hooks")
     if isinstance(hc, dict) and hc.get("edited_epoch"):
         eps.append(hc["edited_epoch"])
+    for r_hc in (changepoints.get("hooks_by_repo") or {}).values():
+        if isinstance(r_hc, dict) and r_hc.get("edited_epoch"):
+            eps.append(r_hc["edited_epoch"])
     return max(eps) if eps else None
 
 
@@ -411,33 +571,140 @@ def _classify_verdict(pre, post, pre_samples=None, post_samples=None):
     return "unchanged"
 
 
+def _meta_matches_cp_repo_strict(ident, cp):
+    """Strict repo match between a session's repo identity and a repo-scoped changepoint."""
+    cp_cdir = str(cp.get("common_dir") or "").strip()
+    if cp_cdir and ident["common_dir"] and cp_cdir == ident["common_dir"]:
+        return True
+    cp_rpath = str(cp.get("repo_path") or "").strip()
+    if cp_rpath:
+        for raw_p in ident["raw_paths"]:
+            if not raw_p or "/" not in raw_p:
+                continue
+            try:
+                rp = os.path.realpath(raw_p)
+            except OSError:
+                continue
+            if rp == cp_rpath or rp.startswith(cp_rpath + os.sep):
+                return True
+    cp_rid = str(cp.get("repo_id") or "").strip().lower()
+    if cp_rid and ident["canonical_id"] and cp_rid == ident["canonical_id"].lower():
+        return True
+    cp_rname = str(cp.get("repo_name") or "").strip().lower()
+    if (
+        not ident["is_synthetic"]
+        and not ident["common_dir"]
+        and cp_rname
+        and ident["short_name"]
+        and cp_rname == ident["short_name"].lower()
+    ):
+        return True
+    return False
+
+
+def _filter_metas_for_cp(metas_with_ident, cp, all_repo_ids, all_sessions_synthetic):
+    """Scope sessions to cp's repository when cp is repo-scoped; global CPs see all sessions."""
+    if cp.get("scope") != "repo":
+        return [m for m, _ in metas_with_ident]
+    matched = [m for m, ident in metas_with_ident if _meta_matches_cp_repo_strict(ident, cp)]
+    if matched:
+        return matched
+    # Legacy single-repo fixture compatibility (all sessions have synthetic paths like /tmp/p).
+    if len(all_repo_ids) <= 1 and all_sessions_synthetic:
+        return [m for m, _ in metas_with_ident]
+    return []
+
+
+def _eval_hooks_cp(hcp, scoped_metas, min_ep, max_ep):
+    if not isinstance(hcp, dict) or not hcp.get("edited_epoch") or not scoped_metas:
+        return None
+    hed = hcp["edited_epoch"]
+    pre_m = [m for m in scoped_metas if _session_epoch(m) < hed]
+    post_m = [m for m in scoped_metas if _session_epoch(m) >= hed]
+    if not pre_m or not (hed >= min_ep and hed <= max_ep + 86400):
+        return None
+    pre_harnesses = {str(m.get("harness") or "").strip() for m in pre_m if str(m.get("harness") or "").strip()}
+    post_harnesses = {str(m.get("harness") or "").strip() for m in post_m if str(m.get("harness") or "").strip()}
+    if pre_harnesses and post_harnesses:
+        shared_harnesses = pre_harnesses & post_harnesses
+        pre_matched = [m for m in pre_m if str(m.get("harness") or "").strip() in shared_harnesses]
+        post_matched = [m for m in post_m if str(m.get("harness") or "").strip() in shared_harnesses]
+        matched_harnesses = sorted(shared_harnesses)
+    else:
+        pre_matched = list(pre_m)
+        post_matched = list(post_m)
+        matched_harnesses = sorted(post_harnesses) if post_harnesses else None
+    pre_vals = [float(session_hook_problems(m)) for m in pre_matched]
+    post_vals = [float(session_hook_problems(m)) for m in post_matched]
+    pre_hb = round(sum(pre_vals) / len(pre_vals), 3) if pre_vals else None
+    post_hb = round(sum(post_vals) / len(post_vals), 3) if post_vals else None
+    if len(post_m) < MIN_CHANGEPOINT_LOADS:
+        h_verdict = "awaiting_data"
+    elif len(pre_matched) < MIN_CHANGEPOINT_LOADS:
+        h_verdict = "insufficient_baseline"
+    elif len(post_matched) < MIN_CHANGEPOINT_LOADS:
+        h_verdict = "awaiting_data"
+    elif pre_hb == 0.0 and post_hb == 0.0:
+        h_verdict = "unchanged"
+    else:
+        hsig = _welch_significant(pre_vals, post_vals, 0.1)
+        h_verdict = "improved" if hsig > 0 else ("regressed" if hsig < 0 else "unchanged")
+    out = {
+        "edited_epoch": hed,
+        "edited_at": hcp.get("edited_at"),
+        "edited_sha": hcp.get("edited_sha"),
+        "harnesses": matched_harnesses,
+        "pre": {"sessions": len(pre_matched), "hook_problems_per_session": pre_hb},
+        "post": {"sessions": len(post_matched), "hook_problems_per_session": post_hb},
+        "verdict": h_verdict,
+    }
+    if hcp.get("scope") == "repo" and hcp.get("repo_name"):
+        out["scope"] = "repo"
+        out["repo"] = hcp.get("repo_name")
+        if hcp.get("repo_id"):
+            out["repo_id"] = hcp.get("repo_id")
+    elif hcp.get("scope"):
+        out["scope"] = hcp.get("scope")
+    return out
+
+
 def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoints, since_epoch=0.0):
-    """Split each edited skill (and hooks/) into pre-edit vs post-edit buckets."""
+    """Split each edited skill (and hooks/) into pre-edit vs post-edit buckets with strict repo scoping."""
     metas_list = list(metas_values or [])
     if not metas_list or not isinstance(changepoints, dict):
         return {
             "skills": {},
             "hooks": None,
+            "hooks_by_repo": {},
             "summary": {
                 "skills_edited_in_window": 0, "improved": 0, "awaiting_data": 0,
                 "insufficient_baseline": 0, "unchanged": 0, "regressed": 0,
             },
         }
 
+    metas_with_ident = [(m, session_repo_identity(m)) for m in metas_list]
+    all_sessions_synthetic = all(ident["is_synthetic"] for _, ident in metas_with_ident)
+    all_cp_repo_ids = set()
+    for rmap in (changepoints.get("skills_by_repo") or {}).values():
+        if isinstance(rmap, dict):
+            for v in rmap.values():
+                if isinstance(v, dict) and v.get("repo_id"):
+                    all_cp_repo_ids.add(v["repo_id"])
+    for rid in (changepoints.get("hooks_by_repo") or {}):
+        if rid:
+            all_cp_repo_ids.add(rid)
+    for v in (changepoints.get("skills") or {}).values():
+        if isinstance(v, dict) and v.get("scope") == "repo" and v.get("repo_id"):
+            all_cp_repo_ids.add(v["repo_id"])
+    hc0 = changepoints.get("hooks")
+    if isinstance(hc0, dict) and hc0.get("scope") == "repo" and hc0.get("repo_id"):
+        all_cp_repo_ids.add(hc0["repo_id"])
+
     epochs = [_session_epoch(m) for m in metas_list if _session_epoch(m) > 0]
     min_ep = min(epochs) if epochs else 0.0
     max_ep = max(epochs) if epochs else 0.0
 
-    # Group sessions & hook events per canonical skill
-    by_skill = {}
-    for m in metas_list:
-        ep = _session_epoch(m)
-        for raw_sk in set(m.get("skill_loads") or []):
-            sk = canon_skill(raw_sk)
-            if sk:
-                by_skill.setdefault(sk, []).append((ep, m))
-
-    # Index hook skill-load & nudge-block by skill + timestamp
+    # Index hook skill-load & nudge-block by skill + (session_id, timestamp, forced)
     hook_by_skill = {}
     blocked_by_sess_sk = {}
     for ev in hook_events or []:
@@ -454,29 +721,38 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             sk = canon_skill(det.get("skill") or "")
             if sk:
                 forced = any(b <= ts_ep for b in blocked_by_sess_sk.get((sid, sk), []))
-                hook_by_skill.setdefault(sk, []).append((ts_ep, forced))
+                hook_by_skill.setdefault(sk, []).append((sid, ts_ep, forced))
 
-    skills_out = {}
-    counts = {"improved": 0, "awaiting_data": 0, "insufficient_baseline": 0, "unchanged": 0, "regressed": 0}
-    for sk, cp in sorted((changepoints.get("skills") or {}).items()):
+    def _eval_skill_cp(sk, cp, scoped_metas):
         ed = cp.get("edited_epoch") or 0.0
-        sess_pairs = by_skill.get(sk) or []
+        sess_pairs = []
+        allowed_sids = set()
+        for m in scoped_metas:
+            loads = {canon_skill(raw_sk) for raw_sk in (m.get("skill_loads") or []) if canon_skill(raw_sk)}
+            if sk in loads:
+                sess_pairs.append((_session_epoch(m), m))
+                msid = str(m.get("id") or "")
+                if msid:
+                    allowed_sids.add(msid)
+                    allowed_sids.add(msid[:12])
         if not sess_pairs:
-            continue
+            return None
         has_pre = any(ep > 0 and ep < ed for ep, _ in sess_pairs)
         has_post = any(ep >= ed for ep, _ in sess_pairs)
         in_window = (ed >= min_ep and ed <= max_ep + 86400) or (since_epoch and ed >= since_epoch)
         if cp.get("source") != "git" and not has_post:
-            continue
+            return None
         if not (has_pre and in_window):
-            continue
+            return None
         pre_s = [m for ep, m in sess_pairs if ep < ed]
         post_s = [m for ep, m in sess_pairs if ep >= ed]
         h_ev = hook_by_skill.get(sk) or []
-        pre_hl = sum(1 for t, _ in h_ev if t < ed)
-        pre_hf = sum(1 for t, f in h_ev if t < ed and f)
-        post_hl = sum(1 for t, _ in h_ev if t >= ed)
-        post_hf = sum(1 for t, f in h_ev if t >= ed and f)
+        if cp.get("scope") == "repo" and allowed_sids:
+            h_ev = [(sid, t, f) for sid, t, f in h_ev if (sid in allowed_sids or sid[:12] in allowed_sids)]
+        pre_hl = sum(1 for _, t, _ in h_ev if t < ed)
+        pre_hf = sum(1 for _, t, f in h_ev if t < ed and f)
+        post_hl = sum(1 for _, t, _ in h_ev if t >= ed)
+        post_hf = sum(1 for _, t, f in h_ev if t >= ed and f)
         post_sz = safe_int((skill_sizes or {}).get(sk), 0)
         pre_raw = cp.get("pre_edit_bytes")
         pre_sz = safe_int(pre_raw, 0) if pre_raw is not None else post_sz
@@ -495,8 +771,7 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             "hook_forced": post_hf,
         }
         verdict = _classify_verdict(pre_st, post_st, pre_samples=pre_samples, post_samples=post_samples)
-        counts[verdict] = counts.get(verdict, 0) + 1
-        skills_out[sk] = {
+        entry = {
             "edited_epoch": ed,
             "edited_at": cp.get("edited_at"),
             "edited_sha": cp.get("edited_sha"),
@@ -507,53 +782,82 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             "post": post_st,
             "verdict": verdict,
         }
+        if cp.get("scope") == "repo" and cp.get("repo_name"):
+            entry["scope"] = "repo"
+            entry["repo"] = cp.get("repo_name")
+            if cp.get("repo_id"):
+                entry["repo_id"] = cp.get("repo_id")
+        elif cp.get("scope"):
+            entry["scope"] = cp.get("scope")
+        return entry
+
+    skills_out = {}
+    counts = {"improved": 0, "awaiting_data": 0, "insufficient_baseline": 0, "unchanged": 0, "regressed": 0}
+    skills_by_repo_raw = changepoints.get("skills_by_repo") if isinstance(changepoints.get("skills_by_repo"), dict) else {}
+
+    # Evaluate repo-local skills strictly within their owning repository's sessions.
+    repo_results_by_sk = {}
+    for rid, rmap in sorted(skills_by_repo_raw.items()):
+        if not isinstance(rmap, dict):
+            continue
+        for sk, cp in sorted(rmap.items()):
+            scoped = _filter_metas_for_cp(metas_with_ident, cp, all_cp_repo_ids, all_sessions_synthetic)
+            res = _eval_skill_cp(sk, cp, scoped)
+            if res is not None:
+                repo_results_by_sk.setdefault(sk, []).append(res)
+
+    for sk, res_list in sorted(repo_results_by_sk.items()):
+        if len(res_list) == 1:
+            skills_out[sk] = res_list[0]
+            counts[res_list[0]["verdict"]] = counts.get(res_list[0]["verdict"], 0) + 1
+        else:
+            for res in res_list:
+                rlabel = res.get("repo") or res.get("repo_id") or "repo"
+                key = f"{sk} ({rlabel})"
+                skills_out[key] = res
+                counts[res["verdict"]] = counts.get(res["verdict"], 0) + 1
+
+    # Evaluate global skills (and legacy flat changepoints["skills"] inputs without skills_by_repo).
+    for sk, cp in sorted((changepoints.get("skills") or {}).items()):
+        if sk in repo_results_by_sk and cp.get("scope") == "repo":
+            continue
+        if sk in skills_out:
+            continue
+        scoped = _filter_metas_for_cp(metas_with_ident, cp, all_cp_repo_ids, all_sessions_synthetic)
+        res = _eval_skill_cp(sk, cp, scoped)
+        if res is not None:
+            skills_out[sk] = res
+            counts[res["verdict"]] = counts.get(res["verdict"], 0) + 1
+
+    hooks_by_repo_out = {}
+    hooks_by_repo_raw = changepoints.get("hooks_by_repo") if isinstance(changepoints.get("hooks_by_repo"), dict) else {}
+    for rid, hcp in sorted(hooks_by_repo_raw.items()):
+        scoped = _filter_metas_for_cp(metas_with_ident, hcp, all_cp_repo_ids, all_sessions_synthetic)
+        res = _eval_hooks_cp(hcp, scoped, min_ep, max_ep)
+        if res is not None:
+            hkey = str(hcp.get("repo_name") or rid)
+            if hkey in hooks_by_repo_out:
+                hkey = str(rid)
+            hooks_by_repo_out[hkey] = res
+
+    global_hcp = changepoints.get("global_hooks")
+    global_hooks_out = _eval_hooks_cp(global_hcp, metas_list, min_ep, max_ep) if isinstance(global_hcp, dict) else None
 
     hooks_out = None
-    hcp = changepoints.get("hooks")
-    if isinstance(hcp, dict) and hcp.get("edited_epoch"):
-        hed = hcp["edited_epoch"]
-        pre_m = [m for m in metas_list if _session_epoch(m) < hed]
-        post_m = [m for m in metas_list if _session_epoch(m) >= hed]
-        if pre_m and (hed >= min_ep and hed <= max_ep + 86400):
-            pre_harnesses = {str(m.get("harness") or "").strip() for m in pre_m if str(m.get("harness") or "").strip()}
-            post_harnesses = {str(m.get("harness") or "").strip() for m in post_m if str(m.get("harness") or "").strip()}
-            if pre_harnesses and post_harnesses:
-                shared_harnesses = pre_harnesses & post_harnesses
-                pre_matched = [m for m in pre_m if str(m.get("harness") or "").strip() in shared_harnesses]
-                post_matched = [m for m in post_m if str(m.get("harness") or "").strip() in shared_harnesses]
-                matched_harnesses = sorted(shared_harnesses)
-            else:
-                pre_matched = list(pre_m)
-                post_matched = list(post_m)
-                matched_harnesses = sorted(post_harnesses) if post_harnesses else None
-            pre_vals = [float(session_hook_problems(m)) for m in pre_matched]
-            post_vals = [float(session_hook_problems(m)) for m in post_matched]
-            pre_hb = round(sum(pre_vals) / len(pre_vals), 3) if pre_vals else None
-            post_hb = round(sum(post_vals) / len(post_vals), 3) if post_vals else None
-            if len(post_m) < MIN_CHANGEPOINT_LOADS:
-                h_verdict = "awaiting_data"
-            elif len(pre_matched) < MIN_CHANGEPOINT_LOADS:
-                h_verdict = "insufficient_baseline"
-            elif len(post_matched) < MIN_CHANGEPOINT_LOADS:
-                h_verdict = "awaiting_data"
-            elif pre_hb == 0.0 and post_hb == 0.0:
-                h_verdict = "unchanged"
-            else:
-                hsig = _welch_significant(pre_vals, post_vals, 0.1)
-                h_verdict = "improved" if hsig > 0 else ("regressed" if hsig < 0 else "unchanged")
-            hooks_out = {
-                "edited_epoch": hed,
-                "edited_at": hcp.get("edited_at"),
-                "edited_sha": hcp.get("edited_sha"),
-                "harnesses": matched_harnesses,
-                "pre": {"sessions": len(pre_matched), "hook_problems_per_session": pre_hb},
-                "post": {"sessions": len(post_matched), "hook_problems_per_session": post_hb},
-                "verdict": h_verdict,
-            }
+    if hooks_by_repo_out:
+        best_h = max(hooks_by_repo_out.values(), key=lambda x: (x.get("edited_epoch") or 0.0, str(x.get("repo") or "")))
+        hooks_out = best_h
+    elif global_hooks_out is not None:
+        hooks_out = global_hooks_out
+    elif isinstance(changepoints.get("hooks"), dict) and not hooks_by_repo_raw:
+        legacy_hcp = changepoints["hooks"]
+        scoped = _filter_metas_for_cp(metas_with_ident, legacy_hcp, all_cp_repo_ids, all_sessions_synthetic)
+        hooks_out = _eval_hooks_cp(legacy_hcp, scoped, min_ep, max_ep)
 
     return {
         "skills": skills_out,
         "hooks": hooks_out,
+        "hooks_by_repo": hooks_by_repo_out,
         "summary": {
             "skills_edited_in_window": len(skills_out),
             "improved": counts["improved"],
@@ -572,7 +876,8 @@ def render_changepoint_card(agg):
         return ""
     skills = cp.get("skills") or {}
     hooks = cp.get("hooks")
-    if not skills and not hooks:
+    hooks_by_repo = cp.get("hooks_by_repo") if isinstance(cp.get("hooks_by_repo"), dict) else {}
+    if not skills and not hooks and not hooks_by_repo:
         return ""
     # Verdicts are mono uppercase text with a colour, never a filled pill.
     badges = {
@@ -583,22 +888,24 @@ def render_changepoint_card(agg):
         "regressed": ("REGRESSED", "var(--adverse-ink)"),
     }
     rows = []
-    if hooks:
-        lbl, fg = badges.get(hooks["verdict"], (hooks["verdict"].upper(), "var(--ink)"))
-        sha = hooks.get("edited_sha") or "mtime"
-        dt = str(hooks.get("edited_at") or "")[:10]
+    all_harnesses = {str(h) for h in (agg.get("by_harness") or {}) if str(h).strip()}
+
+    def _append_hook_row(hinfo, show_repo=False):
+        lbl, fg = badges.get(hinfo["verdict"], (hinfo["verdict"].upper(), "var(--ink)"))
+        sha = hinfo.get("edited_sha") or "mtime"
+        dt = str(hinfo.get("edited_at") or "")[:10]
         # "prob/s" = hook failures + timeouts + retry loops per session; guard blocks are not counted.
-        pre_blk = hooks["pre"].get("hook_problems_per_session")
-        post_blk = hooks["post"].get("hook_problems_per_session")
-        pre_s = f'{hooks["pre"]["sessions"]:,} sessions · {pre_blk} hook issues/sess' if pre_blk is not None else f'{hooks["pre"]["sessions"]:,} sessions'
-        post_s = f'{hooks["post"]["sessions"]:,} sessions · {post_blk} hook issues/sess' if post_blk is not None else f'{hooks["post"]["sessions"]:,} sessions (none yet)'
-        h_harnesses = [str(h) for h in (hooks.get("harnesses") or []) if str(h).strip()]
-        all_harnesses = {str(h) for h in (agg.get("by_harness") or {}) if str(h).strip()}
-        h_scope = (
-            f' <span class="meta-sub">({_e(", ".join(h_harnesses))} only)</span>'
-            if h_harnesses and (not all_harnesses or set(h_harnesses) < all_harnesses)
-            else ""
-        )
+        pre_blk = hinfo["pre"].get("hook_problems_per_session")
+        post_blk = hinfo["post"].get("hook_problems_per_session")
+        pre_s = f'{hinfo["pre"]["sessions"]:,} sessions · {pre_blk} hook issues/sess' if pre_blk is not None else f'{hinfo["pre"]["sessions"]:,} sessions'
+        post_s = f'{hinfo["post"]["sessions"]:,} sessions · {post_blk} hook issues/sess' if post_blk is not None else f'{hinfo["post"]["sessions"]:,} sessions (none yet)'
+        h_harnesses = [str(h) for h in (hinfo.get("harnesses") or []) if str(h).strip()]
+        scope_bits = []
+        if h_harnesses and (not all_harnesses or set(h_harnesses) < all_harnesses):
+            scope_bits.append(f'{", ".join(h_harnesses)} only')
+        if show_repo and hinfo.get("repo"):
+            scope_bits.append(str(hinfo["repo"]))
+        h_scope = f' <span class="meta-sub">({_e(" · ".join(scope_bits))})</span>' if scope_bits else ""
         rows.append(
             f'<tr><td><strong>hooks/</strong>{h_scope}</td>'
             f'<td><code>{_e(sha)}</code> ({_e(dt)})</td>'
@@ -606,6 +913,12 @@ def render_changepoint_card(agg):
             f'<td class="mono">{_e(post_s)}</td>'
             f'<td><span class="verdict" style="color:{fg}">{_e(lbl)}</span></td></tr>'
         )
+
+    if len(hooks_by_repo) > 1:
+        for rname in sorted(hooks_by_repo):
+            _append_hook_row(hooks_by_repo[rname], show_repo=True)
+    elif hooks:
+        _append_hook_row(hooks, show_repo=False)
     for sk, info in sorted(skills.items()):
         lbl, fg = badges.get(info["verdict"], (info["verdict"].upper(), "var(--ink)"))
         sha = info.get("edited_sha") or "mtime"

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 from debrief_common import (  # noqa: E402
     canon_skill,
@@ -19,6 +20,7 @@ from debrief_common import (  # noqa: E402
     safe_key,
     ts_to_epoch,
 )
+from debrief_repos import resolve_git_repo  # noqa: E402
 
 
 def _iter_hook_log_paths(log_paths):
@@ -429,19 +431,34 @@ def papercut_stats(path):
     }
 
 
-def _collect_git_stats(path, since_str):
-    if not os.path.isdir(os.path.join(path, ".git")):
-        return {"path": path, "name": os.path.basename(os.path.normpath(path)) or path, "unreadable": True}
+def _collect_git_stats(path, since_str, timeout=20):
+    fallback_name = os.path.basename(os.path.normpath(path)) or path
+    if not path or not os.path.isdir(path):
+        return {"path": path, "name": fallback_name, "unreadable": True}
+    try:
+        wt_chk = subprocess.run(
+            ["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {"path": path, "name": fallback_name, "unreadable": True}
+    if wt_chk.returncode != 0 or wt_chk.stdout.strip().lower() != "true":
+        return {"path": path, "name": fallback_name, "unreadable": True}
+
+    ginfo = resolve_git_repo(path)
+    repo_name = (ginfo.get("name") if isinstance(ginfo, dict) else "") or fallback_name
     cmd = ["git", "-C", path, "log", "--pretty=%H %P %s", "--numstat"]
     if since_str:
         w = since_str + "T00:00:00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since_str) else since_str
         cmd += ["--since=" + w]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {"path": path, "name": os.path.basename(os.path.normpath(path)) or path, "unreadable": True}
+        return {"path": path, "name": repo_name, "unreadable": True}
     if out.returncode != 0:
-        return {"path": path, "name": os.path.basename(os.path.normpath(path)) or path, "unreadable": True}
+        return {"path": path, "name": repo_name, "unreadable": True}
     commits = merges = reverts = files = added = deleted = 0
     for line in out.stdout.splitlines():
         parts = line.split("\t")
@@ -458,9 +475,9 @@ def _collect_git_stats(path, since_str):
                 merges += 1
             if m.group(2).lower().startswith("revert"):
                 reverts += 1
-    return {
+    row = {
         "path": path,
-        "name": os.path.basename(os.path.normpath(path)) or path,
+        "name": repo_name,
         "commits": commits,
         "merges": merges,
         "reverts": reverts,
@@ -468,6 +485,43 @@ def _collect_git_stats(path, since_str):
         "added": added,
         "deleted": deleted,
     }
+    if isinstance(ginfo, dict):
+        if ginfo.get("canonical_id"):
+            row["canonical_id"] = ginfo["canonical_id"]
+        if ginfo.get("github_slug"):
+            row["github_slug"] = ginfo["github_slug"]
+    return row
+
+
+def collect_git_stats_batch(repo_paths, since_str, max_workers=6, timeout=20):
+    """Deduplicate repos by git common dir and collect git stats concurrently in deterministic order."""
+    deduped = []
+    seen_common = set()
+    seen_unreadable = set()
+    for raw in repo_paths or []:
+        p = str(raw or "").strip()
+        if not p:
+            continue
+        ginfo = resolve_git_repo(p) if os.path.isdir(p) else None
+        if ginfo and ginfo.get("common_dir"):
+            cdir = ginfo["common_dir"]
+            if cdir in seen_common:
+                continue
+            seen_common.add(cdir)
+            deduped.append(p)
+        else:
+            key = os.path.abspath(p)
+            if key in seen_unreadable:
+                continue
+            seen_unreadable.add(key)
+            deduped.append(p)
+    if not deduped:
+        return []
+    if len(deduped) == 1:
+        return [_collect_git_stats(deduped[0], since_str, timeout=timeout)]
+    workers = max(1, min(int(max_workers or 1), len(deduped)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda rp: _collect_git_stats(rp, since_str, timeout=timeout), deduped))
 
 
 def _compute_overlap(metas):

@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 
 from debrief_common import canon_skill, safe_int, truncate_text
 from debrief_side_effects import _split_shell_segments
-from debrief_skill_costs import default_skill_dirs
+from debrief_skill_costs import classify_skill_path, default_skill_dirs
 
 SHELL_TOOLS = frozenset({
     "bash", "run_command", "shell", "shell_command", "exec",
@@ -449,28 +449,60 @@ def _collect_hook_demands(hook_health):
     return guards
 
 
-def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_health=None):
-    """Discover SKILL.md files in canonical order and enrich with frontmatter + guard-hook info."""
+def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_health=None, collisions_out=None):
+    """Discover SKILL.md files in canonical order and enrich with frontmatter, provenance, collisions, and guard-hook info."""
     raw_roots = skills_dirs or [d for d in (os.environ.get("DEBRIEF_SKILLS_DIRS") or "").split(os.pathsep) if d.strip()]
     roots = [os.path.expanduser(str(d)) for d in raw_roots if str(d).strip()] or default_skill_dirs(repo_paths=repo_paths, kit_root=kit_root)
     skill_guards, inv = _collect_hook_demands(hook_health), {}
+    first_paths, seen_real = {}, {}
 
     def _record(sk, md_path):
-        if not sk or sk in inv:
+        if not sk:
+            return
+        real_md = os.path.realpath(md_path)
+        if sk in inv:
+            if real_md in seen_real.get(sk, ()):
+                return
+            seen_real.setdefault(sk, set()).add(real_md)
+            if isinstance(collisions_out, dict):
+                collisions_out.setdefault(sk, [first_paths[sk]]).append(md_path)
+            shadow_loc = classify_skill_path(md_path, repo_paths=repo_paths)
+            colls = inv[sk].setdefault("collisions", [])
+            colls.append({
+                "scope": shadow_loc.get("scope"),
+                "label": shadow_loc.get("label"),
+                "path": shadow_loc.get("path"),
+                "repo": shadow_loc.get("project"),
+            })
+            repos_set = set(inv[sk].get("collision_repos") or [])
+            if inv[sk].get("repo"):
+                repos_set.add(inv[sk]["repo"])
+            if shadow_loc.get("project"):
+                repos_set.add(shadow_loc["project"])
+            if len(repos_set) >= 2:
+                inv[sk]["cross_repo_collision"] = True
+                inv[sk]["collision_repos"] = sorted(repos_set)
             return
         try:
             sz = os.path.getsize(md_path)
         except OSError:
             return
         fm = parse_skill_frontmatter(md_path)
+        loc = classify_skill_path(md_path, repo_paths=repo_paths)
         guards = skill_guards.get(sk) or {}
         guard_hooks = sorted(h for h in guards if h)
-        inv[sk] = {
+        first_paths[sk] = md_path
+        seen_real[sk] = {real_md}
+        entry = {
             "bytes": sz, "has_frontmatter": fm["has_frontmatter"], "description": fm["description"],
             "description_words": fm["description_words"], "has_trigger_cues": fm["has_trigger_cues"],
             "frontmatter_quality": fm["frontmatter_quality"], "has_guard_hook": bool(guard_hooks),
             "guard_hooks": guard_hooks, "hook_demand_blocks": sum(guards.values()),
+            "scope": loc.get("scope"), "location": loc.get("label"), "location_path": loc.get("path"),
         }
+        if loc.get("project"):
+            entry["repo"] = loc["project"]
+        inv[sk] = entry
 
     def _listdir(path):
         try:
