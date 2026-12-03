@@ -1378,6 +1378,206 @@ else
 	no "outlier drill-downs, Skill Context Footprint, and Diff upgrades"
 fi
 
+# 15. Skill scope/location (Global vs Project vs .system excluded from REMOVE), plain-English PR-review recs
+#     with repo/files, and domain-accurate Diff metrics (review_cat:*, review_unanswered_pct, skill_on_disk_bytes).
+if python3 -B - "${LIB}" <<'PY'
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from debrief_diff import build_snapshot, diff_snapshots
+from debrief_insights import build_skill_recommendations, render_skill_recommendations_card
+from debrief_radar import render_diff_accountability_card
+from debrief_reviews import review_escape_stats
+from debrief_skill_costs import classify_skill_path, load_skill_sizes
+
+with tempfile.TemporaryDirectory() as td:
+    fake_home = os.path.join(td, "home")
+    codex_sys = os.path.join(fake_home, ".codex", "skills", ".system", "create-statusline")
+    claude_glob = os.path.join(fake_home, ".claude", "skills", "unused-global")
+    proj_repo = os.path.join(td, "my-app")
+    proj_sk = os.path.join(proj_repo, "skills", "unused-proj")
+    for d in (codex_sys, claude_glob, proj_sk):
+        os.makedirs(d, exist_ok=True)
+    with open(os.path.join(codex_sys, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# system skill\n" + ("x" * 1024))
+    with open(os.path.join(claude_glob, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# global skill\n" + ("y" * 2048))
+    with open(os.path.join(proj_sk, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# proj skill\n" + ("z" * 1024))
+
+    sdirs = [os.path.join(proj_repo, "skills"), os.path.join(fake_home, ".claude", "skills"), os.path.join(fake_home, ".codex", "skills")]
+    locs = {}
+    sizes = load_skill_sizes(skills_dirs=sdirs, repo_paths=[proj_repo], locations_out=locs)
+    assert locs["create-statusline"]["is_system"] is True and locs["create-statusline"]["scope"] == "system", locs["create-statusline"]
+    assert locs["unused-global"]["scope"] == "global" and locs["unused-global"]["label"] == "Global (claude)", locs["unused-global"]
+    assert locs["unused-proj"]["scope"] == "project" and locs["unused-proj"]["label"] == "Project (my-app)", locs["unused-proj"]
+    # Home-path redaction, symlinked repo, and /builtin/skills/ system classification
+    c_mac = classify_skill_path("/Users/alice/.claude/skills/foo/SKILL.md")
+    assert c_mac["path"] == "~/.claude/skills/foo/SKILL.md" and "/Users/alice" not in c_mac["path"], c_mac
+    c_builtin = classify_skill_path("/Users/alice/.gemini/antigravity-cli/builtin/skills/foo/SKILL.md")
+    assert c_builtin["is_system"] is True and c_builtin["scope"] == "system", c_builtin
+    link_repo = os.path.join(td, "link-app")
+    os.symlink(proj_repo, link_repo)
+    c_sym = classify_skill_path(os.path.join(proj_sk, "SKILL.md"), repo_paths=[link_repo])
+    assert c_sym["scope"] == "project" and c_sym["label"] == "Project (link-app)", c_sym
+
+    # Review escape stats emit files + repos + plain-English hint.
+    rev_file = os.path.join(td, "rev.json")
+    with open(rev_file, "w", encoding="utf-8") as fh:
+        json.dump({
+            "repo": "org/demo-repo",
+            "prs": [
+                {
+                    "number": 17, "state": "MERGED",
+                    "reviews": [{"author": "reviewd", "state": "COMMENTED"}],
+                    "threads": [
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "README.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "scripts/lib/foo.py", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "README.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "SKILL.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "missing-coverage", "path": "a.py", "reply_count": 0, "is_resolved": False},
+                    ],
+                },
+            ],
+        }, fh)
+    rev = review_escape_stats([rev_file])
+    ev_row = next(c for c in rev["by_category"] if c["category"] == "evidence-overclaim")
+    assert ev_row["repos"] == ["org/demo-repo"] and "README.md" in ev_row["files"], ev_row
+    assert "overstated" in ev_row["hint"], ev_row
+
+    recs = build_skill_recommendations([], [], sizes, {}, days_active=30, review_escapes=rev, skill_locations=locs)
+    by_tgt = {r["target"]: r for r in recs}
+    # .system skill MUST NOT be recommended for REMOVE!
+    assert "create-statusline" not in by_tgt, by_tgt
+    assert "unused-global" in by_tgt and by_tgt["unused-global"]["location"] == "Global (claude)", by_tgt["unused-global"]
+    assert "unused-proj" in by_tgt and by_tgt["unused-proj"]["location"] == "Project (my-app)", by_tgt["unused-proj"]
+    eo_rec = by_tgt["pre-push guard (evidence-overclaim)"]
+    assert "org/demo-repo" in eo_rec["reason"] and "README.md" in eo_rec["reason"] and "PRs #17" in eo_rec["reason"], eo_rec
+    assert eo_rec["location"] == "Repo: org/demo-repo", eo_rec
+    rec_card = render_skill_recommendations_card({"skill_recommendations": recs})
+    assert "Global (claude)" in rec_card and "Project (my-app)" in rec_card and "Repo: org/demo-repo" in rec_card, rec_card
+
+    # Diff snapshots track real metrics per rec type + detect global skill deletion immediately.
+    agg1 = {
+        "meta": {"total_sessions": 20, "top_level_sessions": 20, "scope": {"mode": "window", "harnesses": ["claude"], "project": None}},
+        "by_harness": {"claude": {"sessions": 20, "errors": 40}},
+        "review_escapes": rev,
+        "skill_table": [],
+        "skill_recommendations": recs,
+    }
+    prev_env = os.environ.get("DEBRIEF_SKILLS_DIRS")
+    try:
+        os.environ["DEBRIEF_SKILLS_DIRS"] = os.pathsep.join(sdirs)
+        s1 = build_snapshot(agg1, repo_paths=[proj_repo], snapshot_id="s-prev")
+        s1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        r1 = {r["target"]: r for r in s1["recommendations"]}
+        assert r1["pre-push guard (evidence-overclaim)"]["target_metric"]["name"] == "review_cat_rate:evidence-overclaim", r1
+        assert r1["pre-push unanswered-thread guard"]["target_metric"]["name"] == "review_unanswered_pct", r1
+        assert r1["unused-global"]["target_metric"]["name"] == "skill_on_disk_bytes", r1
+        assert "PRs #17" in r1["pre-push guard (evidence-overclaim)"]["summary"], r1["pre-push guard (evidence-overclaim)"]
+
+        # Delete unused-global from disk and drop evidence-overclaim rate to 0.0 across 5 reviewed PRs (even only 1h later!).
+        os.remove(os.path.join(claude_glob, "SKILL.md"))
+        agg2 = {
+            "meta": {"total_sessions": 20, "top_level_sessions": 20, "scope": {"mode": "window", "harnesses": ["claude"], "project": None}},
+            "by_harness": {"claude": {"sessions": 20, "errors": 40}},
+            "review_escapes": {"prs_reviewed": 5, "unanswered_pct": 100.0, "threads_unresolved_on_merged": 5, "by_category": []},
+            "skill_table": [],
+            "skill_recommendations": [by_tgt["pre-push unanswered-thread guard"], by_tgt["unused-proj"]],
+        }
+        s2 = build_snapshot(agg2, repo_paths=[proj_repo], snapshot_id="s-curr")
+        s2["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d = diff_snapshots(s1, s2, repo_paths=[proj_repo])
+        acc = {r["target"]: r for r in d["accountability"]}
+        assert acc["unused-global"]["status"] == "implemented_verified" and acc["unused-global"]["metric"]["curr"] == 0, acc["unused-global"]
+        assert acc["pre-push guard (evidence-overclaim)"]["status"] == "resolved_externally", acc["pre-push guard (evidence-overclaim)"]
+        assert acc["pre-push unanswered-thread guard"]["evidence"] == ["tracked via PR review threads"], acc["pre-push unanswered-thread guard"]
+        d_html = render_diff_accountability_card({"diff_from_prev": d})
+        assert "evidence-overclaim catches/PR: 4.00 -&gt; 0.00" in d_html, d_html
+        assert "unanswered threads: 100.0% -&gt; 100.0%" in d_html, d_html
+        assert "on disk: 2.0 KB -&gt; removed" in d_html, d_html
+        assert "Global (claude)" in d_html and "Project (my-app)" in d_html, d_html
+
+        # Volume-shrink guard: fewer raw catches across fewer PRs (20 PRs/4 catches=0.20/PR -> 2 PRs/1 catch=0.50/PR
+        # or 2 PRs/0 catches below the 5-PR sample floor) must NOT falsely verify resolved_externally!
+        s_vol1 = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 20, "unanswered_pct": 50.0, "by_category": [{"category": "evidence-overclaim", "p0": 0, "p1": 0, "p2": 4}]},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv1",
+        )
+        s_vol1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        s_vol2_worse = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 2, "unanswered_pct": 50.0, "by_category": [{"category": "evidence-overclaim", "p0": 0, "p1": 0, "p2": 1}]},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv2w",
+        )
+        s_vol2_worse["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_vw = diff_snapshots(s_vol1, s_vol2_worse, repo_paths=[proj_repo])
+        assert d_vw["accountability"][0]["status"] == "not_done" and d_vw["accountability"][0]["metric"]["curr"] == 0.5, d_vw["accountability"]
+        s_vol2_small = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 2, "unanswered_pct": 50.0, "by_category": []},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv2s",
+        )
+        s_vol2_small["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_vs = diff_snapshots(s_vol1, s_vol2_small, repo_paths=[proj_repo])
+        assert d_vs["accountability"][0]["status"] == "not_done", d_vs["accountability"]
+
+        # --no-github-cache (review_escapes=None) must NOT falsely mark review_cat:* resolved_externally as 4 -> 0!
+        s2_norev = build_snapshot({**agg2, "review_escapes": None, "skill_recommendations": []}, repo_paths=[proj_repo], snapshot_id="s-norev")
+        s2_norev["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        assert s2_norev["review_cat_counts"] is None, s2_norev
+        d_norev = diff_snapshots(s1, s2_norev, repo_paths=[proj_repo])
+        acc_nr = {r["target"]: r for r in d_norev["accountability"]}
+        assert acc_nr["pre-push guard (evidence-overclaim)"]["status"] == "no_longer_flagged" and acc_nr["pre-push guard (evidence-overclaim)"]["metric"]["curr"] is None, acc_nr
+
+        # review_unanswered_pct improvement (100% -> 10%) verifies resolved_externally (kills wrong direction/margin).
+        s2_unans = build_snapshot(
+            {**agg2, "review_escapes": {"prs_reviewed": 5, "unanswered_pct": 10.0, "threads_unresolved_on_merged": 1, "by_category": []}, "skill_recommendations": []},
+            repo_paths=[proj_repo], snapshot_id="s-unans",
+        )
+        s2_unans["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d_unans = diff_snapshots(s1, s2_unans, repo_paths=[proj_repo])
+        acc_u = {r["target"]: r for r in d_unans["accountability"]}
+        assert acc_u["pre-push unanswered-thread guard"]["status"] == "resolved_externally", acc_u
+
+        # Deleting a REMOVE skill that still has historical skill_table loads marks implemented_verified (target skill removed),
+        # while a ghost skill never on disk (prev=None) stays curr=None (never "removed").
+        os.remove(os.path.join(proj_sk, "SKILL.md"))
+        s2_hist = build_snapshot(
+            {**agg2, "skill_table": [{"skill": "unused-proj", "mined_loads": 8, "hook_loads": 0}], "skill_recommendations": []},
+            repo_paths=[proj_repo], snapshot_id="s-hist",
+        )
+        s2_hist["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d_hist = diff_snapshots(s1, s2_hist, repo_paths=[proj_repo])
+        acc_h = {r["target"]: r for r in d_hist["accountability"]}
+        assert acc_h["unused-proj"]["status"] == "implemented_verified" and "target skill removed" in acc_h["unused-proj"]["evidence"], acc_h["unused-proj"]
+        s_g1 = build_snapshot({**agg1, "skill_recommendations": [{"action": "remove", "target": "ghost-skill", "reason": "0"}]}, repo_paths=[proj_repo], snapshot_id="sg1")
+        s_g1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        s_g2 = build_snapshot({**agg1, "skill_recommendations": [{"action": "remove", "target": "ghost-skill", "reason": "0"}]}, repo_paths=[proj_repo], snapshot_id="sg2")
+        s_g2["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_g = diff_snapshots(s_g1, s_g2, repo_paths=[proj_repo])
+        assert d_g["accountability"][0]["status"] == "not_done" and d_g["accountability"][0]["metric"]["curr"] is None, d_g["accountability"][0]
+    finally:
+        if prev_env is None:
+            os.environ.pop("DEBRIEF_SKILLS_DIRS", None)
+        else:
+            os.environ["DEBRIEF_SKILLS_DIRS"] = prev_env
+PY
+then
+	ok "skill scope/location, .system REMOVE exclusion, plain-English PR-review recs, and domain-accurate Diff metrics"
+else
+	no "skill scope/location, PR-review clarity, and Diff metrics"
+fi
+
 echo ""
 echo "debrief-report-accuracy: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

@@ -9,21 +9,21 @@ from debrief_common import canon_skill, read_json, safe_float, safe_int, safe_ke
 from debrief_github import extract_first_review_at, normalize_pr_node, parse_iso_epoch  # noqa: E402
 
 CATEGORY_HINTS = {
-    "evidence-overclaim": "tighten pre-push claim re-measurement and forbid unbacked PR proof statements",
-    "false-green-proof": "add mutation/negative-leg checks and verify assertions hit the real production path",
-    "runtime-proof-gap": "separate CI-pending review timing from true missing local proof; attach run evidence",
-    "missing-proof": "require executed focused/live proof receipts before opening or re-pushing a PR",
-    "generated-drift-risk": "add a sync/drift guard test or regenerate committed artifacts before push",
-    "contract-mismatch": "diff published contracts/schemas/docs against touched implementation paths before push",
-    "missing-coverage": "add direct coverage for every new branch and guard before handoff",
+    "evidence-overclaim": "PR descriptions or docs overstated what the code or tests actually proved — re-check every count, path, and test claim against HEAD before pushing",
+    "false-green-proof": "tests passed even when the fix was broken — add negative/mutation checks that fail if reverted and exercise the real production path",
+    "runtime-proof-gap": "separate CI-pending review timing from true missing local proof; attach executed local run output",
+    "missing-proof": "PR shipped without local execution evidence — run focused tests locally and attach exact pass counts before pushing",
+    "generated-drift-risk": "committed generated files drifted from their generators — add a sync/drift guard test and regenerate before pushing",
+    "contract-mismatch": "published docs, schemas, or CLI contracts drifted from the code — diff contract files against your implementation before pushing",
+    "missing-coverage": "new branches or edge cases shipped without tests — add a focused unit test for every new branch and guard before pushing",
     "rollback-risk": "verify backward-compatible deploy/rollback guards when changing schema or DDL",
     "wrong-aggregation": "pin multi-label/partition aggregation semantics with adversarial unit fixtures",
-    "scope-smuggling": "re-verify diff file list against PR description at final HEAD",
+    "scope-smuggling": "PR diff included files or changes missing from the PR summary — compare git diff --stat against the PR description at HEAD",
     "wording-loophole": "review rule/doc changes for silent skip or fail-open loopholes",
-    "redaction-bypass": "route all untrusted error/path text through the shared secret+path sanitizer before rollup or display, with regression tests for tokens, home paths, and structured dicts",
-    "misclassification": "pin classifier positive and negative edge-case fixtures in unit tests before push",
-    "security-bypass": "add negative security regression tests covering injection, path traversal, and secret redaction",
-    "correctness-boundary": "add explicit boundary-value tests around rounding, clock-skew, and threshold edges",
+    "redaction-bypass": "secrets, tokens, or local user paths bypassed sanitization — route all untrusted error/path text through the shared sanitizer and add regression tests",
+    "misclassification": "classifier mislabeled edge-case inputs — pin positive and negative boundary fixtures in unit tests before pushing",
+    "security-bypass": "injection, path-traversal, or secret-leak checks had a gap — add negative security tests covering untrusted inputs",
+    "correctness-boundary": "off-by-one, rounding, or clock-skew edge cases slipped through — add boundary-value unit tests around every threshold",
 }
 
 
@@ -218,7 +218,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
     joined_prs = unjoined_prs = unblamed_escape_prs = post_review_sessions_excluded = 0
 
     by_reviewer = Counter()
-    by_cat = defaultdict(lambda: {"p0": 0, "p1": 0, "p2": 0, "ungraded": 0, "repeat": 0, "prs": set()})
+    by_cat = defaultdict(lambda: {"p0": 0, "p1": 0, "p2": 0, "ungraded": 0, "repeat": 0, "prs": set(), "paths": Counter(), "repos": set()})
     by_timing_cat = Counter()
     by_harness_prs = defaultdict(dict)
     by_skill_prs = defaultdict(dict)
@@ -274,11 +274,16 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                     pr_rep_timing += 1
                 continue
 
+            t_path = os.path.basename(str(t.get("path") or "").strip().rstrip("/"))
             if sev == "P0":
                 real_p0 += 1
                 pr_real_p0 += 1
                 by_cat[cat]["p0"] += 1
                 by_cat[cat]["prs"].add(pr["number"])
+                if t_path:
+                    by_cat[cat]["paths"][t_path] += 1
+                if rslug:
+                    by_cat[cat]["repos"].add(rslug)
                 pr_real_cats[cat] += 1
                 if is_rep:
                     repeat_p1_real += 1
@@ -289,6 +294,10 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 pr_real_p1 += 1
                 by_cat[cat]["p1"] += 1
                 by_cat[cat]["prs"].add(pr["number"])
+                if t_path:
+                    by_cat[cat]["paths"][t_path] += 1
+                if rslug:
+                    by_cat[cat]["repos"].add(rslug)
                 pr_real_cats[cat] += 1
                 if is_rep:
                     repeat_p1_real += 1
@@ -299,6 +308,10 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 pr_real_p2 += 1
                 by_cat[cat]["p2"] += 1
                 by_cat[cat]["prs"].add(pr["number"])
+                if t_path:
+                    by_cat[cat]["paths"][t_path] += 1
+                if rslug:
+                    by_cat[cat]["repos"].add(rslug)
                 pr_real_cats[cat] += 1
                 if is_rep:
                     by_cat[cat]["repeat"] += 1
@@ -307,6 +320,10 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 pr_real_ungraded += 1
                 by_cat[cat]["ungraded"] += 1
                 by_cat[cat]["prs"].add(pr["number"])
+                if t_path:
+                    by_cat[cat]["paths"][t_path] += 1
+                if rslug:
+                    by_cat[cat]["repos"].add(rslug)
                 pr_real_cats[cat] += 1
                 if is_rep:
                     by_cat[cat]["repeat"] += 1
@@ -413,6 +430,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
             "p0": d["p0"], "p1": d["p1"], "p2": d["p2"],
             "ungraded": d["ungraded"], "repeat": d["repeat"],
             "prs": sorted(d["prs"])[:8],
+            "files": [p for p, _ in d["paths"].most_common(3)],
+            "repos": sorted(d["repos"]),
             "hint": CATEGORY_HINTS.get(cat, "add a pre-push check or skill rule targeting this defect class"),
         })
 

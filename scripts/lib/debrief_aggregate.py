@@ -281,7 +281,8 @@ def cmd_aggregate(args):
     ij_reasons, ij_by_skill, ij_unattr = interjection_reason_stats(top_metas, metas.values())
     interjections["reasons"] = ij_reasons
     interjections["unattributed_reasons"] = ij_unattr
-    skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths)
+    skill_locations = {}
+    skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths, locations_out=skill_locations)
     skill_costs = attribute_skill_costs(metas.values(), skill_sizes=skill_sizes)
     for h, c in (skill_costs.get("by_harness") or {}).items():
         if h in by_harness:
@@ -396,6 +397,7 @@ def cmd_aggregate(args):
         harness_filter=harness_filter,
         skill_inventory=skill_inventory,
         failure_evidence=failure_evidence,
+        skill_locations=skill_locations,
     )
     sess_health = session_health_stats(
         metas.values(),
