@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 from debrief_common import VALID_HARNESSES, canon_skill, safe_float, safe_int
 from debrief_format import fmt_tokens as _fmt_tok, html_escape as _e
+from debrief_repos import SYNTHETIC_REPOS as _SYNTHETIC_REPOS, normalize_repo_name, resolve_session_repo
 
 INTERJECTION_LABELS = {
     "redirect_goal": "Redirecting / Re-following Goal",
@@ -16,87 +17,31 @@ INTERJECTION_LABELS = {
     "clarification": "Clarifying / Giving Context",
 }
 
-_SYNTHETIC_REPOS = frozenset({
-    "(no repo recorded)",
-    "(workflow sandbox)",
-    "(scratch workspace)",
-    "(home directory)",
-    "(subagent sandbox)",
-})
 _REVIEW_DIAGNOSTIC_SKILLS = frozenset({"code-review", "diagnostic-rigor", "resolve-review-threads"}) | {
     canon_skill(x) for x in (os.environ.get("DEBRIEF_REVIEW_SKILLS") or "").split(",") if canon_skill(x)
 }
-_WF_RE = re.compile(r"^wf_[0-9a-f-]+$", re.IGNORECASE)
-_SUBAGENT_ID_RE = re.compile(
-    r"^(?:(?:subagent|agent|session|ses|conv)[-_](?:v\d+[-_])?[0-9a-f]{6,}[0-9a-f-]*|"
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
-    re.IGNORECASE,
-)
-_HOME_DIR_RE = re.compile(r"^(?:/(?:Users|home)/[^/]+|-(?:Users|home)-[^-]+)$", re.IGNORECASE)
-_TEMP_NAME_RE = re.compile(r"^tmp(?:\.[A-Za-z0-9_-]+)?$", re.IGNORECASE)
-_CLAUDE_PREFIX_RE = re.compile(
-    r"^-(?:Users|home|Volumes)-[^-]+-(?:(?:personal-repos|repos|projects|src|code|dev|work|workspace|git|Documents|Desktop)-)?",
-    re.IGNORECASE,
-)
-_SLASH_WT_DIR_RE = re.compile(
-    r"/(?:\.(?:claude|muse|codex|agy|opencode|pi|git|worktrees)|worktrees)(?:/.*)?$",
-    re.IGNORECASE,
-)
-_SLASH_SIBLING_WT_RE = re.compile(r"(?:-wt|-worktrees)/[^/]+.*$", re.IGNORECASE)
-_WT_SUFFIX_RE = re.compile(
-    r"(?:--?(?:claude|muse|codex|agy|opencode|pi)(?:-worktrees-.*)?|--?worktrees-.*|-wt-[A-Za-z0-9._-]+)$",
-    re.IGNORECASE,
-)
 
 
-def normalize_repo_name(raw):
-    """Collapse raw harness paths, worktree folders, temp dirs, and agent IDs into a clean repo name."""
-    s = str(raw or "").strip().rstrip("/")
-    if not s:
-        return "(no repo recorded)"
-    low = s.lower()
-    if _WF_RE.match(s):
-        return "(workflow sandbox)"
-    if (
-        "scratch-workspaces" in low
-        or low in ("/tmp", "/private/tmp")
-        or "/tmp/" in low
-        or "/var/folders/" in low
-        or low.startswith(("-private-tmp", "-tmp-", "-var-folders-", "-private-var-folders-"))
-    ):
-        return "(scratch workspace)"
-    if _HOME_DIR_RE.match(s):
-        return "(home directory)"
-    if "/" in s:
-        s = _SLASH_WT_DIR_RE.sub("", s)
-        s = _SLASH_SIBLING_WT_RE.sub("", s)
-        if _HOME_DIR_RE.match(s):
-            return "(home directory)"
-        base = os.path.basename(s.rstrip("/"))
-        base = _WT_SUFFIX_RE.sub("", base).strip("-_")
-        if not base:
-            return "(no repo recorded)"
-        if _TEMP_NAME_RE.match(base):
-            return "(scratch workspace)"
-        if _SUBAGENT_ID_RE.match(base):
-            return "(subagent sandbox)"
-        return base
-    cleaned = _WT_SUFFIX_RE.sub("", s)
-    if cleaned.startswith(("-Users-", "-home-", "-Volumes-")):
-        cleaned = _CLAUDE_PREFIX_RE.sub("", cleaned)
-        cleaned = _WT_SUFFIX_RE.sub("", cleaned)
-    cleaned = cleaned.strip("-_/")
-    if not cleaned:
-        return "(no repo recorded)"
-    if _TEMP_NAME_RE.match(cleaned):
-        return "(scratch workspace)"
-    if _SUBAGENT_ID_RE.match(cleaned):
-        return "(subagent sandbox)"
-    return cleaned
+def repo_stats(metas, children, resolved_repos=None):
+    """Aggregate session, prompt, tool, error, token, skill, and interjection stats per repository.
 
+    When ``resolved_repos`` contains >=2 distinct canonical repos sharing a short
+    name (e.g. ``org-a/api`` and ``org-b/api``), sessions belonging to those
+    colliding names are disambiguated by their canonical GitHub slug or ID.
+    """
+    short_to_cids = defaultdict(set)
+    for rr in (resolved_repos or ()):
+        if not isinstance(rr, dict):
+            continue
+        cid = str(rr.get("canonical_id") or rr.get("github_slug") or rr.get("path") or "").strip().lower()
+        if not cid:
+            continue
+        for s in (rr.get("name"), str(rr.get("github_slug") or "").split("/")[-1]):
+            sl = str(s or "").strip().lower()
+            if sl:
+                short_to_cids[sl].add(cid)
+    ambiguous_shorts = {s for s, cids in short_to_cids.items() if len(cids) > 1}
 
-def repo_stats(metas, children):
-    """Aggregate session, prompt, tool, error, token, skill, and interjection stats per repository."""
     acc = defaultdict(lambda: {
         "main_sessions": 0,
         "total_sessions": 0,
@@ -113,6 +58,8 @@ def repo_stats(metas, children):
         "interjections": 0,
         "reasons": Counter(),
         "skills": Counter(),
+        "canonical_id": "",
+        "github_slug": "",
     })
     by_key = {
         (str(m.get("harness") or ""), str(m.get("id"))): m
@@ -120,6 +67,7 @@ def repo_stats(metas, children):
         if m.get("id")
     }
     for k, m in metas.items():
+        repo_meta = m
         repo = normalize_repo_name(m.get("project") or "")
         pid = m.get("parent_session")
         if repo in ("(subagent sandbox)", "(no repo recorded)") and pid:
@@ -128,7 +76,23 @@ def repo_stats(metas, children):
                 parent_repo = normalize_repo_name(parent.get("project") or "")
                 if parent_repo not in _SYNTHETIC_REPOS:
                     repo = parent_repo
+                    repo_meta = parent
+        row_cid = ""
+        row_slug = ""
+        if ambiguous_shorts and repo.strip().lower() in ambiguous_shorts:
+            ginfo = resolve_session_repo(repo_meta, allow_excluded=True)
+            if ginfo:
+                row_cid = str(ginfo.get("canonical_id") or "").strip()
+                row_slug = str(ginfo.get("github_slug") or "").strip()
+                if row_slug:
+                    repo = row_slug
+                elif row_cid:
+                    repo = row_cid
         row = acc[repo]
+        if row_cid and not row["canonical_id"]:
+            row["canonical_id"] = row_cid
+        if row_slug and not row["github_slug"]:
+            row["github_slug"] = row_slug
         is_main = k not in children
         row["total_sessions"] += 1
         if is_main:
@@ -162,7 +126,7 @@ def repo_stats(metas, children):
     out = []
     for repo, r in acc.items():
         top_reason = r["reasons"].most_common(1)[0][0] if r["reasons"] else None
-        out.append({
+        item = {
             "repo": repo,
             "main_sessions": r["main_sessions"],
             "total_sessions": r["total_sessions"],
@@ -180,7 +144,12 @@ def repo_stats(metas, children):
             "interjection_reasons": dict(r["reasons"]),
             "top_interjection_reason": top_reason,
             "top_skills": [sk for sk, _ in r["skills"].most_common(3)],
-        })
+        }
+        if r["canonical_id"]:
+            item["canonical_id"] = r["canonical_id"]
+        if r["github_slug"]:
+            item["github_slug"] = r["github_slug"]
+        out.append(item)
     out.sort(key=lambda x: (-x["total_sessions"], -x["prompts"], x["repo"]))
     return out
 
@@ -659,7 +628,8 @@ def build_skill_recommendations(
             p2 = safe_int(crow.get("p2"), 0)
             cnt = p0 + p1 + p2
             if cnt >= 2:
-                prs_lbl = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
+                pr_refs = [str(r).strip() for r in (crow.get("pr_refs") or []) if str(r).strip()]
+                prs_lbl = ", ".join(pr_refs[:4]) if pr_refs else ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0, {p1} P1, {p2} P2" if p0 > 0 else f"{p1} P1, {p2} P2"
                 cat_repos = [str(r).strip() for r in (crow.get("repos") or []) if str(r).strip()] or rev_repos
                 repo_str = ", ".join(cat_repos[:2]) if cat_repos else ""
@@ -764,7 +734,7 @@ def build_skill_recommendations(
 
 
 def render_repo_activity_section(agg):
-    """Render the Activity by Repository card (bar chart + detailed table)."""
+    """Render the unified Activity by Repository card (sessions, errors, git churn, PR reviews, skills)."""
     repos = agg.get("repositories") or []
     if not repos:
         return ""
@@ -779,39 +749,186 @@ def render_repo_activity_section(agg):
             f'<div class="bar-track"><div class="bar-fill" style="width:{pct:.1f}%;background:var(--evidence)"></div></div>'
             f'<div class="bar-value">{r["total_sessions"]:,}</div></div>'
         )
+
+    meta = agg.get("meta") if isinstance(agg.get("meta"), dict) else {}
+
+    def _entry_ident(d):
+        return str(
+            d.get("github_slug") or d.get("canonical_id") or d.get("path") or d.get("name") or ""
+        ).strip().lower()
+
+    git_by_exact = {}
+    git_by_short = defaultdict(list)
+    git_short_seen = defaultdict(set)
+    short_to_slugs = defaultdict(set)
+    for g in (meta.get("repos") or []):
+        if not isinstance(g, dict) or g.get("unreadable"):
+            continue
+        g_slug = str(g.get("github_slug") or "").strip().lower()
+        g_cid = str(g.get("canonical_id") or "").strip().lower()
+        g_name = str(g.get("name") or "").strip().lower()
+        if g_slug:
+            git_by_exact.setdefault(g_slug, g)
+            short_to_slugs[g_slug.split("/")[-1].strip()].add(g_slug)
+        if g_cid and (g_cid != g_name or "/" in g_cid or ":" in g_cid):
+            git_by_exact.setdefault(g_cid, g)
+        if g_name:
+            ident = _entry_ident(g)
+            if ident not in git_short_seen[g_name]:
+                git_short_seen[g_name].add(ident)
+                git_by_short[g_name].append(g)
+
+    resolved_by_exact = {}
+    resolved_by_short = defaultdict(list)
+    res_short_seen = defaultdict(set)
+    for rr in (meta.get("resolved_repos") or []):
+        if not isinstance(rr, dict):
+            continue
+        r_slug = str(rr.get("github_slug") or "").strip().lower()
+        r_cid = str(rr.get("canonical_id") or "").strip().lower()
+        r_name = str(rr.get("name") or "").strip().lower()
+        if r_slug:
+            resolved_by_exact.setdefault(r_slug, rr)
+            short_to_slugs[r_slug.split("/")[-1].strip()].add(r_slug)
+        if r_cid and (r_cid != r_name or "/" in r_cid or ":" in r_cid):
+            resolved_by_exact.setdefault(r_cid, rr)
+        if r_name:
+            ident = _entry_ident(rr)
+            if ident not in res_short_seen[r_name]:
+                res_short_seen[r_name].add(ident)
+                resolved_by_short[r_name].append(rr)
+
+    rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
+    by_repo_rev = rev.get("by_repo") if isinstance(rev.get("by_repo"), dict) else {}
+    rev_by_slug = {str(k).strip().lower(): v for k, v in by_repo_rev.items() if isinstance(v, dict)}
+    short_to_revs = defaultdict(list)
+    for rslug, rv in by_repo_rev.items():
+        if isinstance(rv, dict):
+            rslug_low = str(rslug).strip().lower()
+            sname = str(rv.get("short_name") or rslug_low.split("/")[-1]).strip().lower()
+            if sname:
+                short_to_revs[sname].append(rv)
+                if rslug_low:
+                    short_to_slugs[sname].add(rslug_low)
+
+    cov = (
+        rev.get("coverage")
+        if isinstance(rev.get("coverage"), dict)
+        else (meta.get("github_coverage") if isinstance(meta.get("github_coverage"), dict) else {})
+    )
+    synced_slugs = {str(s).strip().lower() for s in (cov.get("synced_github_repos") or []) if str(s or "").strip()}
+    synced_slugs.update(str(s).strip().lower() for s in (rev.get("repos") or []) if str(s or "").strip())
+    for raw_s in list(synced_slugs) + [
+        str(x).strip().lower() for x in (cov.get("active_github_repos") or []) if str(x or "").strip()
+    ]:
+        sn = raw_s.split("/")[-1].strip()
+        if sn:
+            short_to_slugs[sn].add(raw_s)
+
+    ambiguous_shorts = {
+        sname
+        for sname in (set(git_by_short) | set(resolved_by_short) | set(short_to_revs) | set(short_to_slugs))
+        if (
+            len(git_by_short.get(sname, ())) > 1
+            or len(resolved_by_short.get(sname, ())) > 1
+            or len(short_to_revs.get(sname, ())) > 1
+            or len(short_to_slugs.get(sname, ())) > 1
+        )
+    }
+
     trows = []
     for r in repos[:12]:
-        skills_str = ", ".join(r["top_skills"]) if r["top_skills"] else "none"
-        top_r = INTERJECTION_LABELS.get(r.get("top_interjection_reason") or "", "—")
+        rname = str(r.get("repo") or "")
+        rlow = rname.strip().lower()
+        row_slug = str(r.get("github_slug") or "").strip().lower()
+        row_cid = str(r.get("canonical_id") or "").strip().lower()
+        is_ambiguous_short = rlow in ambiguous_shorts
+
+        res_info = (
+            (resolved_by_exact.get(row_slug) if row_slug else None)
+            or (resolved_by_exact.get(row_cid) if row_cid else None)
+            or resolved_by_exact.get(rlow)
+        )
+        if res_info is None and not is_ambiguous_short:
+            res_cands = resolved_by_short.get(rlow) or []
+            if len(res_cands) == 1:
+                res_info = res_cands[0]
+
+        gh_slug = str((res_info or {}).get("github_slug") or r.get("github_slug") or "").strip()
+        res_cid = str((res_info or {}).get("canonical_id") or row_cid or "").strip().lower()
+
+        git_info = (
+            (git_by_exact.get(gh_slug.lower()) if gh_slug else None)
+            or (git_by_exact.get(res_cid) if res_cid else None)
+            or git_by_exact.get(rlow)
+        )
+        if git_info is None and not is_ambiguous_short:
+            git_cands = git_by_short.get(rlow) or []
+            if len(git_cands) == 1:
+                git_info = git_cands[0]
+
+        if git_info is not None:
+            g_commits = safe_int(git_info.get("commits"), 0)
+            g_add = safe_int(git_info.get("added"), 0)
+            g_del = safe_int(git_info.get("deleted"), 0)
+            churn_cell = f"{g_commits:,} (+{g_add:,}/-{g_del:,})"
+        else:
+            churn_cell = "—"
+
+        rv_match = (rev_by_slug.get(gh_slug.lower()) if gh_slug else None) or rev_by_slug.get(rlow)
+        if rv_match is None and rlow not in _SYNTHETIC_REPOS and not is_ambiguous_short:
+            cands = short_to_revs.get(rlow) or []
+            if len(cands) == 1:
+                rv_match = cands[0]
+
+        if isinstance(rv_match, dict):
+            rk = rv_match.get("kpis") if isinstance(rv_match.get("kpis"), dict) else {}
+            r_prs = safe_int(rk.get("prs_reviewed"), 0)
+            r_esc = safe_int(rk.get("prs_with_real_escapes"), 0)
+            r_pct = rk.get("escape_rate_pct")
+            prs_rev_cell = f"{r_prs:,}"
+            prs_bug_cell = f"{r_esc:,} ({r_pct:.1f}%)" if r_pct is not None else f"{r_esc:,}"
+        elif gh_slug:
+            if gh_slug.lower() in synced_slugs:
+                prs_rev_cell = "0"
+                prs_bug_cell = "0"
+            else:
+                prs_rev_cell = '<span class="meta-sub">not synced yet</span>'
+                prs_bug_cell = "—"
+        else:
+            prs_rev_cell = "—"
+            prs_bug_cell = "—"
+
+        skills_str = ", ".join(r.get("top_skills") or []) if r.get("top_skills") else "none"
+        repo_title = f' title="{_e(gh_slug)}"' if gh_slug else ""
         trows.append(
-            f'<tr><td><code>{_e(r["repo"])}</code></td>'
-            f'<td class="num">{r["main_sessions"]:,} / {r["total_sessions"]:,}</td>'
-            f'<td class="num">{r["prompts"]:,}</td>'
-            f'<td class="num">{r["tool_calls"]:,}</td>'
-            f'<td class="num">{r["errors"]:,}</td>'
-            f'<td class="num">{_e(_fmt_tok(r["tokens_total"]))}</td>'
-            f'<td>{_e(skills_str)}</td>'
-            f'<td>{_e(top_r)}</td></tr>'
+            f'<tr><td><code{repo_title}>{_e(rname)}</code></td>'
+            f'<td class="num">{safe_int(r.get("main_sessions"), 0):,} / {safe_int(r.get("total_sessions"), 0):,}</td>'
+            f'<td class="num">{safe_int(r.get("errors"), 0):,}</td>'
+            f'<td class="num mono">{_e(churn_cell)}</td>'
+            f'<td class="num">{prs_rev_cell}</td>'
+            f'<td class="num">{_e(prs_bug_cell)}</td>'
+            f'<td>{_e(skills_str)}</td></tr>'
         )
     return (
-        '<div class="chart-card" style="overflow-x:auto">'
+        '<div class="chart-card" id="section-repo-activity" style="overflow-x:auto">'
         '<div class="chart-title">Activity by Repository</div>'
         '<details class="note"><summary>How to read</summary><p>'
-        'Where your sessions ran. Git worktrees and Claude worktree paths are grouped under their parent repo.'
+        'Unified per-repository view combining session volume, tool errors, git commits &amp; churn, '
+        'post-push PR review catches, and top skills. Git worktrees and Claude worktree paths are grouped under their parent repo.'
         '</p></details>'
         + "\n".join(bars)
-        + '<table style="margin-top:14px"><thead><tr>'
+        + '<div class="table-scroll"><table style="margin-top:14px"><thead><tr>'
         '<th>Repository</th>'
         '<th class="num" title="Main user chats / total chats including subagents">Sessions (Main / Total)</th>'
-        '<th class="num">User Prompts</th>'
-        '<th class="num">Tool Calls</th>'
         '<th class="num">Tool Errors</th>'
-        '<th class="num">Tokens Used</th>'
-        '<th>Top Skills Used</th>'
-        '<th>Top Reason You Stepped In</th>'
+        '<th class="num">Commits &amp; Churn</th>'
+        '<th class="num">PRs Reviewed</th>'
+        '<th class="num">PRs With Bugs Caught</th>'
+        '<th>Top Skills</th>'
         '</tr></thead><tbody>'
         + "".join(trows)
-        + '</tbody></table></div>'
+        + '</tbody></table></div></div>'
     )
 
 

@@ -25,14 +25,14 @@ Resolve the CLI in order:
 3. Otherwise if `~/.local/bin/debrief` or `~/.local/share/debrief/runtime/scripts/debrief.sh` exists, use it directly (`DEBRIEF="$HOME/.local/bin/debrief"` or `DEBRIEF="bash $HOME/.local/share/debrief/runtime/scripts/debrief.sh"`).
 4. Otherwise invoke `npx -y @linuxdynasty/debrief@latest` (always include `@latest` so `npx` does not reuse a stale `_npx` cache).
 
-Run Stage 1 extraction and batch preparation (and best-effort GitHub sync for PR reviews and papercut issues when `gh` is logged in — fails open with zero impact for offline or non-GitHub repos):
+Run Stage 1 extraction and batch preparation first so cached session metadata is fresh, then run best-effort GitHub sync (auto-discovers active repositories from in-window sessions with a 15-minute freshness TTL — fails open with zero impact for offline or non-GitHub repos):
 
 ```bash
-$DEBRIEF sync-github --repo "$PWD" --days 30 --best-effort
 $DEBRIEF prepare --days 30 --max-new 100 --batch-size 10
+$DEBRIEF sync-github --days 30 --best-effort
 ```
 
-Pass repeatable `--repo` (or `--gh-repo owner/name`) to `sync-github` when reviewing multiple repositories. `sync-github` caches content-free PR review metadata (universal across human reviewers, `reviewd`, ChatGPT/Codex, Claude, Cursor Bugbot, Copilot, and CodeRabbit) plus `papercut`-labeled issues under `$DEBRIEF_DATA_DIR/debrief-cache/github/`; `aggregate` auto-loads those local caches offline for every `--repo` (pass `--no-github-cache` to ignore them).
+`sync-github` accepts the same scoping flags as `prepare`/`aggregate` (`--since`, `--all-time`, `--harness`, `--project`, `--current`, `--session`, `--sessions-file`, `--no-children`) plus `--min-repo-sessions`, `--max-repos`, `--no-auto-repos`, and `--force` (to bypass the 15-minute cache TTL). Pass repeatable `--repo` or `--gh-repo owner/name` anytime to explicitly restrict/override auto-discovery. `sync-github` caches content-free PR review metadata (universal across human reviewers, `reviewd`, ChatGPT/Codex, Claude, Cursor Bugbot, Copilot, and CodeRabbit) plus `papercut`-labeled issues under `$DEBRIEF_DATA_DIR/debrief-cache/github/`; `aggregate` auto-loads those local caches offline for all active repositories (pass `--no-github-cache` to ignore them).
 
 Add `--since`, `--all-time`, `--project`, `--harness`, `--current`, `--session`, or `--sessions-file` if requested. `prepare`:
 - Extracts/caches Stage 1 metadata (`tools`, `error_categories`, `languages`, `response_gaps`, `message_hours`, `skill_loads`, `turns_after_skill_load`, `post_load_attribution`, `git_commits`, `subagents`, and token/cache usage across all 7 mining harnesses) incrementally by file `mtime`.
@@ -79,10 +79,10 @@ $DEBRIEF cache-write /path/to/batch-01-facets.json
 ### Step 3: Aggregate Across Harnesses, Hooks & Git
 
 ```bash
-$DEBRIEF aggregate --days 30 --repo "$PWD" --compare-prev --out "$WORK/aggregate.json"
+$DEBRIEF aggregate --days 30 --compare-prev --out "$WORK/aggregate.json"
 ```
 
-Pass `--log` for extra telemetry logs, repeatable `--repo` / `--skills-dir` flags for active repos and skill trees, and the same scoping flags used in Step 1.
+Active git repositories are auto-discovered from in-window sessions (default `--min-repo-sessions 2`, capped at `--max-repos 10`, with `--no-auto-repos` to disable). Pass repeatable `--repo` to explicitly restrict/override auto-discovery, `--log` for extra telemetry logs, `--skills-dir` for explicit skill trees, and the same scoping flags used in Step 1.
 
 `--transcript-root` is accepted by `sessions` and `prepare` but **not** by `aggregate`. If you used `--transcript-root` in Step 1, scope Step 3 by writing the prepare manifest's session IDs to a file and passing `--sessions-file PATH` (one ID per line), or use `--project` / `--harness` / `--all-time` if they isolate the same set.
 - **Report Diff & Accountability**: `--compare-prev` auto-matches the most recent saved snapshot for this scope (or `--compare SNAPSHOT.json`) to compute KPI deltas, overlaid 6-axis **Trajectory Radar** movement, Pareto hypervolume delta (`ΔHV`), and deterministic recommendation accountability (`implemented_verified`, `implemented_ineffective`, `implemented_pending_data`, `not_done` with `carry_over_count`, `resolved_externally`). Diff any two snapshots directly via `$DEBRIEF diff --prev A.json --curr B.json`.

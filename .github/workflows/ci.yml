@@ -57,6 +57,7 @@ jobs:
             "scripts/lib/debrief_meta_index.py"
             "scripts/lib/debrief_render.py"
             "scripts/lib/debrief_render_pareto.py"
+            "scripts/lib/debrief_repos.py"
             "scripts/lib/debrief_extract_cursor.py"
             "scripts/lib/debrief_extract_pi.py"
             "scripts/lib/debrief_topology.py"

@@ -8,6 +8,7 @@ import time
 
 from debrief_common import VALID_HARNESSES, resolve_since, safe_int
 from debrief_format import html_escape as _e
+from debrief_repos import canonical_repo_id
 from debrief_topology import build_session_tree, rollup_skills_for_root
 
 
@@ -268,8 +269,23 @@ def filter_hook_events_by_sessions(hook_events, metas_by_key):
     return out
 
 
-def build_scope_meta(harnesses, project, since_str, days, all_time, session_ids=None, missing_sessions=None):
-    """Build normalized scope metadata + deterministic scope_key for snapshot pairing."""
+def build_scope_meta(
+    harnesses,
+    project,
+    since_str,
+    days,
+    all_time,
+    session_ids=None,
+    missing_sessions=None,
+    explicit_repos=None,
+    no_auto_repos=False,
+):
+    """Build normalized scope metadata + deterministic scope_key for snapshot pairing.
+
+    Dynamic auto-discovered repo lists are intentionally excluded from ``scope_key``
+    so auto-discovery changes do not fracture snapshot history; only explicit
+    ``--repo`` overrides or ``--no-auto-repos`` alter ``scope_key``.
+    """
     sids = sorted(set(session_ids or []))
     if sids:
         mode = "session" if len(sids) == 1 else "sessions"
@@ -279,19 +295,26 @@ def build_scope_meta(harnesses, project, since_str, days, all_time, session_ids=
         mode = "harness"
     else:
         mode = "all"
-    key_payload = json.dumps(
-        {
-            "mode": mode,
-            "harnesses": sorted(harnesses),
-            "project": project or "",
-            "all_time": bool(all_time),
-            "days": None if (all_time or sids) else int(days),
-            "session_ids": sids if len(sids) <= 20 else [f"count:{len(sids)}"],
-        },
-        sort_keys=True,
-    )
+    exp_ids = sorted({
+        canonical_repo_id(str(r).strip())
+        for r in (explicit_repos or [])
+        if str(r or "").strip()
+    })
+    payload_obj = {
+        "mode": mode,
+        "harnesses": sorted(harnesses),
+        "project": project or "",
+        "all_time": bool(all_time),
+        "days": None if (all_time or sids) else int(days),
+        "session_ids": sids if len(sids) <= 20 else [f"count:{len(sids)}"],
+    }
+    if exp_ids:
+        payload_obj["explicit_repos"] = exp_ids
+    if no_auto_repos:
+        payload_obj["no_auto_repos"] = True
+    key_payload = json.dumps(payload_obj, sort_keys=True)
     scope_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:12]
-    return {
+    out = {
         "mode": mode,
         "scope_key": scope_key,
         "harnesses": list(harnesses),
@@ -302,6 +325,11 @@ def build_scope_meta(harnesses, project, since_str, days, all_time, session_ids=
         "session_ids": sids,
         "missing_sessions": list(missing_sessions or []),
     }
+    if exp_ids:
+        out["explicit_repos"] = exp_ids
+    if no_auto_repos:
+        out["no_auto_repos"] = True
+    return out
 
 
 def session_detail_rows(metas_by_key, children_keys, facets_by_key, limit=25):

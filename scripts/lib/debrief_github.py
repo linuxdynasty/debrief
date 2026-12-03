@@ -12,21 +12,39 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import (  # noqa: E402
+    VALID_HARNESSES,
     atomic_write_json,
     canon_skill,
     default_cache_dir,
+    read_json,
     resolve_since,
     safe_int,
 )
-PAPERCUT_SKILL_RE = re.compile(r"^\s*skill\s*:\s*[`'\"]?([A-Za-z0-9_.:-]+)", re.IGNORECASE | re.MULTILINE)
-
-GITHUB_REMOTE_RE = re.compile(
-    r"(?:github\.com[:/])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"
+from debrief_meta_index import load_metas_for_window  # noqa: E402
+from debrief_repos import (  # noqa: E402
+    DEFAULT_MAX_REPOS,
+    DEFAULT_MIN_REPO_SESSIONS,
+    GITHUB_REMOTE_RE,
+    match_deleted_checkout_caches,
+    resolve_github_slug as _resolve_github_slug,
+    resolve_repos,
 )
+from debrief_scope import (  # noqa: E402
+    filter_metas_by_sessions,
+    parse_harnesses_strict,
+    parse_session_specs,
+    resolve_current_session,
+    resolve_window,
+)
+from debrief_topology import build_session_tree  # noqa: E402
+
+FRESHNESS_TTL_S = 900.0
+PAPERCUT_SKILL_RE = re.compile(r"^\s*skill\s*:\s*[`'\"]?([A-Za-z0-9_.:-]+)", re.IGNORECASE | re.MULTILINE)
 REVIEWD_TAG_RE = re.compile(r"<!--\s*reviewd:head=([0-9a-f]{7,40})\s*-->", re.I)
 STRUCTURED_SEV_CAT_RE = re.compile(
     r"\*\*(P[0-3])\*\*\s*[·|:-]\s*([a-z0-9][a-z0-9_-]{1,40})", re.I
@@ -146,17 +164,7 @@ def parse_iso_epoch(ts):
 
 def resolve_github_slug(repo_path):
     """Return 'owner/name' for a git checkout whose origin is on GitHub, else ''."""
-    if not repo_path or not os.path.isdir(repo_path):
-        return ""
-    try:
-        out = subprocess.check_output(
-            ["git", "-C", repo_path, "remote", "get-url", "origin"],
-            stderr=subprocess.DEVNULL, text=True, timeout=5,
-        ).strip()
-    except Exception:
-        return ""
-    m = GITHUB_REMOTE_RE.search(out)
-    return f"{m.group(1)}/{m.group(2)}" if m else ""
+    return _resolve_github_slug(repo_path)
 
 
 def github_cache_dir(cache_dir=None):
@@ -187,6 +195,101 @@ def discover_cached_github_files(repo_paths, cache_dir=None):
         if os.path.isfile(pc_p):
             papercuts.append(pc_p)
     return reviews, papercuts
+
+
+def discover_cached_github_files_for_resolved(resolved, cache_dir=None):
+    """Find cached review & papercut files for resolved repos plus unambiguous deleted-checkout fallback."""
+    if not isinstance(resolved, dict):
+        return [], []
+    eff_cache = cache_dir or default_cache_dir()
+    reviews, papercuts = [], []
+    seen_slugs = set()
+    seen_shorts = set()
+    for rec in resolved.get("repos") or []:
+        if not isinstance(rec, dict):
+            continue
+        slug = str(rec.get("github_slug") or "").strip()
+        if not slug and rec.get("path"):
+            slug = resolve_github_slug(rec["path"])
+        if rec.get("name"):
+            seen_shorts.add(str(rec["name"]).strip().lower())
+        if not slug or slug.lower() in seen_slugs:
+            continue
+        seen_slugs.add(slug.lower())
+        seen_shorts.add(slug.split("/")[-1].strip().lower())
+        rev_p, pc_p = cache_paths_for_slug(slug, eff_cache)
+        if os.path.isfile(rev_p):
+            reviews.append(rev_p)
+        if os.path.isfile(pc_p):
+            papercuts.append(pc_p)
+
+    # Deleted-checkout cache fallback: strictly only in auto mode and only on unambiguous 1-match basenames.
+    if resolved.get("mode") == "auto":
+        unmatched = resolved.get("unmatched_in_window_names") or []
+        if unmatched:
+            fb_rev, fb_pc = match_deleted_checkout_caches(
+                unmatched,
+                cache_dir=eff_cache,
+                exclude_slugs=seen_slugs,
+                exclude_short_names=seen_shorts,
+            )
+            for p in fb_rev:
+                if p not in reviews:
+                    reviews.append(p)
+            for p in fb_pc:
+                if p not in papercuts:
+                    papercuts.append(p)
+    return reviews, papercuts
+
+
+def is_cache_fresh(rev_path, requested_days=30, all_time=False, since_str="", now_epoch=None, ttl_s=FRESHNESS_TTL_S):
+    """Return (is_fresh, cached_dict) when cache is <ttl_s old AND covers the requested window."""
+    if not rev_path or not os.path.isfile(rev_path):
+        return False, None
+    cached = read_json(rev_path)
+    if not isinstance(cached, dict):
+        return False, None
+    synced_ep = parse_iso_epoch(cached.get("synced_at"))
+    if synced_ep <= 0.0:
+        return False, None
+    now = float(now_epoch) if now_epoch is not None else time.time()
+    age = now - synced_ep
+    if age >= float(ttl_s) or age < -60.0:
+        return False, None
+
+    cached_all_time = bool(cached.get("all_time")) or (
+        cached.get("days") is None and not str(cached.get("since") or "").strip() and "all_time" in cached
+    )
+    if all_time:
+        return (True, cached) if cached_all_time else (False, None)
+    if cached_all_time:
+        return True, cached
+
+    req_since = str(since_str or "").strip()
+    req_days = max(1, safe_int(requested_days, 30))
+    cached_since = str(cached.get("since") or "").strip()
+    if cached_since:
+        if req_since:
+            eff_req_since = req_since
+        elif now_epoch is None:
+            eff_req_since, _ = resolve_since(since_str="", days=req_days)
+        else:
+            cutoff_dt = (
+                datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+                - datetime.timedelta(days=req_days)
+            ).replace(hour=0, minute=0, second=0, microsecond=0)
+            eff_req_since = cutoff_dt.date().isoformat()
+        if cached_since <= eff_req_since:
+            return True, cached
+        return False, None
+
+    if req_since:
+        return False, None
+
+    cached_days = safe_int(cached.get("days"), 0)
+    if cached_days >= req_days:
+        return True, cached
+    return False, None
 
 
 def detect_reviewer_source(author_login, body):
@@ -491,12 +594,31 @@ def normalize_papercut_issue(rec):
     }
 
 
-def sync_github_repo(repo_slug, days=30, limit=100, cache_dir=None, out_reviews="", out_papercuts=""):
+def sync_github_repo(
+    repo_slug,
+    days=30,
+    limit=100,
+    cache_dir=None,
+    out_reviews="",
+    out_papercuts="",
+    since_str="",
+    all_time=False,
+):
     """Fetch PR reviews + papercut issues via gh and cache structured JSON locally."""
     owner, _, name = repo_slug.partition("/")
     if not owner or not name:
         raise ValueError(f"invalid GitHub repo slug: {repo_slug!r}")
-    since_str, since_ep = resolve_since(days=days)
+    if all_time:
+        eff_since_str, since_ep, stored_days = "", 0.0, None
+    else:
+        raw_since = str(since_str or "").strip()
+        if raw_since:
+            eff_since_str, since_ep = resolve_since(since_str=raw_since, days=days)
+            stored_days = None
+        else:
+            eff_days = max(1, safe_int(days, 30))
+            eff_since_str, since_ep = resolve_since(since_str="", days=eff_days)
+            stored_days = eff_days
 
     prs, cursor = [], None
     page_size = min(40, max(1, limit))
@@ -552,8 +674,13 @@ def sync_github_repo(repo_slug, days=30, limit=100, cache_dir=None, out_reviews=
     rev_path, pc_path = out_reviews or default_rev, out_papercuts or default_pc
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     atomic_write_json(rev_path, {
-        "schema_version": 1, "repo": repo_slug, "synced_at": now_iso,
-        "since": since_str, "days": days, "prs": prs,
+        "schema_version": 1,
+        "repo": repo_slug,
+        "synced_at": now_iso,
+        "since": eff_since_str,
+        "days": stored_days,
+        "all_time": bool(all_time),
+        "prs": prs,
     })
     # Preserve existing papercut cache when fetching issues failed.
     if papercut_issues is not None:
@@ -562,56 +689,197 @@ def sync_github_repo(repo_slug, days=30, limit=100, cache_dir=None, out_reviews=
             "issues": papercut_issues,
         })
     return {
-        "repo": repo_slug, "prs_synced": len(prs),
+        "repo": repo_slug,
+        "status": "synced",
+        "prs_synced": len(prs),
         "papercuts_synced": len(papercut_issues) if papercut_issues is not None else None,
         "papercuts_preserved": papercut_issues is None and os.path.isfile(pc_path),
-        "reviews_path": rev_path, "papercuts_path": pc_path,
+        "reviews_path": rev_path,
+        "papercuts_path": pc_path,
     }
 
 
+def _inherit_parent_projects(metas_by_key):
+    parent_of = build_session_tree(metas_by_key)["parent_of"]
+    for k, m in metas_by_key.items():
+        if m.get("project") or m.get("workspaces"):
+            continue
+        cur_k = k
+        seen = set()
+        while cur_k in parent_of and cur_k not in seen:
+            seen.add(cur_k)
+            cur_k = parent_of[cur_k]
+            cur = metas_by_key.get(cur_k)
+            if cur and (cur.get("project") or cur.get("workspaces")):
+                if cur.get("project"):
+                    m["project"] = cur["project"]
+                if cur.get("workspaces"):
+                    m["workspaces"] = list(cur["workspaces"])
+                break
+
+
+def _project_match(meta, want):
+    if not want:
+        return True
+    w = want.lower()
+    proj = str(meta.get("project") or "").lower()
+    if proj and w in proj:
+        return True
+    for ws in meta.get("workspaces") or []:
+        if w in str(ws).lower():
+            return True
+    return False
+
+
 def cmd_sync_github(args):
-    """CLI handler for ``debrief sync-github``."""
+    """CLI handler for ``debrief sync-github`` with scoped auto-discovery and 15m TTL."""
     best_effort = bool(getattr(args, "best_effort", False))
-    slugs = [r.strip() for r in (getattr(args, "gh_repo", None) or []) if r and r.strip()]
-    for rp in getattr(args, "repo", None) or []:
-        slug = resolve_github_slug(rp.strip()) if rp and rp.strip() else ""
-        if slug:
-            slugs.append(slug)
-    if not slugs:
-        slug = resolve_github_slug(os.getcwd())
-        if slug:
-            slugs.append(slug)
-    slugs = list(dict.fromkeys(slugs))
+    force = bool(getattr(args, "force", False))
+    no_auto_repos = bool(getattr(args, "no_auto_repos", False))
+    min_repo_sessions = getattr(args, "min_repo_sessions", DEFAULT_MIN_REPO_SESSIONS)
+    max_repos = getattr(args, "max_repos", DEFAULT_MAX_REPOS)
+
+    harnesses = parse_harnesses_strict(getattr(args, "harness", "") or "")
+    specs = parse_session_specs(getattr(args, "session", None), getattr(args, "sessions_file", "") or "")
+    is_current = bool(getattr(args, "current", False))
+    all_time = bool(getattr(args, "all_time", False))
+    explicit_sessions = bool(is_current or specs)
+    raw_days = getattr(args, "days", None)
+    days_explicit = raw_days is not None
+    raw_since = str(getattr(args, "since", "") or "").strip()
+    since_str, since_ep = resolve_window(
+        raw_since,
+        raw_days,
+        all_time=all_time,
+        explicit_sessions=explicit_sessions,
+        days_explicit=days_explicit,
+    )
+    eff_days = max(1, safe_int(raw_days, 30)) if not all_time else None
+
+    cache_dir = getattr(args, "cache_dir", "") or default_cache_dir()
+    explicit_repos = [r.strip() for r in (getattr(args, "repo", None) or []) if r and r.strip()]
+    explicit_gh = [r.strip() for r in (getattr(args, "gh_repo", None) or []) if r and r.strip()]
+    project_filter = str(getattr(args, "project", "") or "").strip()
+
+    metas = {}
+    if not explicit_repos and not explicit_gh and not no_auto_repos:
+        metas = load_metas_for_window(cache_dir, harnesses, since_ep=since_ep)
+        _inherit_parent_projects(metas)
+        if project_filter:
+            metas = {k: m for k, m in metas.items() if _project_match(m, project_filter)}
+        if is_current:
+            specs = resolve_current_session(
+                metas, harnesses, cwd=getattr(args, "current_cwd", "") or None
+            ) + specs
+        if specs:
+            metas, _, _ = filter_metas_by_sessions(
+                metas, specs, include_children=not bool(getattr(args, "no_children", False))
+            )
+
+    has_narrowing_scope = bool(explicit_sessions or len(harnesses) < len(VALID_HARNESSES))
+    repo_res = resolve_repos(
+        metas=metas,
+        explicit_repos=explicit_repos,
+        explicit_gh_repos=explicit_gh,
+        no_auto_repos=no_auto_repos,
+        min_repo_sessions=min_repo_sessions,
+        max_repos=max_repos,
+        cwd=getattr(args, "current_cwd", "") or None,
+        has_narrowing_scope=has_narrowing_scope,
+        project_filter=project_filter,
+    )
+    slugs = list(dict.fromkeys(repo_res.get("gh_slugs") or []))
 
     if not slugs:
-        sys.stdout.write(json.dumps({"skipped": True, "reason": "no GitHub repo resolved"}, indent=2) + "\n")
+        sys.stdout.write(json.dumps({
+            "skipped": True,
+            "reason": "no GitHub repo resolved",
+            "repos": [],
+            "synced": [],
+            "errors": [],
+        }, indent=2) + "\n")
         if best_effort:
             return
         raise SystemExit(2)
 
-    ok, reason = _check_gh_ready()
-    if not ok:
-        sys.stdout.write(json.dumps({"skipped": True, "reason": reason, "repos": slugs}, indent=2) + "\n")
-        if best_effort:
-            return
-        raise SystemExit(1)
-
-    days = getattr(args, "days", 30) or 30
     limit = getattr(args, "limit", 100) or 100
-    cache_dir = getattr(args, "cache_dir", "") or None
     out_rev = getattr(args, "out_reviews", "") or ""
     out_pc = getattr(args, "out_papercuts", "") or ""
-    results, errors = [], []
+
+    status_by_slug = {}
+    to_fetch = []
     for slug in slugs:
-        try:
-            results.append(sync_github_repo(
-                slug, days=days, limit=limit, cache_dir=cache_dir,
-                out_reviews=out_rev if len(slugs) == 1 else "",
-                out_papercuts=out_pc if len(slugs) == 1 else "",
-            ))
-        except Exception as exc:
-            errors.append({"repo": slug, "error": str(exc)})
-            if not best_effort:
-                sys.stderr.write(f"debrief sync-github: {slug}: {exc}\n")
+        default_rev, default_pc = cache_paths_for_slug(slug, cache_dir)
+        rev_p = out_rev if (len(slugs) == 1 and out_rev) else default_rev
+        pc_p = out_pc if (len(slugs) == 1 and out_pc) else default_pc
+        if not force and not out_rev and not out_pc:
+            fresh, cached = is_cache_fresh(
+                rev_p,
+                requested_days=eff_days or 30,
+                all_time=all_time,
+                since_str=raw_since,
+            )
+            if fresh and isinstance(cached, dict):
+                status_by_slug[slug] = {
+                    "repo": slug,
+                    "status": "cached_fresh",
+                    "prs_synced": len(cached.get("prs") or []),
+                    "synced_at": cached.get("synced_at"),
+                    "reviews_path": rev_p,
+                    "papercuts_path": pc_p,
+                }
+                continue
+        to_fetch.append((slug, rev_p, pc_p))
+
+    errors = []
+    if to_fetch:
+        ok, reason = _check_gh_ready()
+        if not ok:
+            if not status_by_slug:
+                sys.stdout.write(json.dumps({
+                    "skipped": True,
+                    "reason": reason,
+                    "repos": [{"repo": s, "status": "failed", "error": reason} for s in slugs],
+                    "synced": [],
+                    "errors": [{"repo": s, "status": "failed", "error": reason} for s in slugs],
+                }, indent=2) + "\n")
+                if best_effort:
+                    return
                 raise SystemExit(1)
-    sys.stdout.write(json.dumps({"skipped": False, "synced": results, "errors": errors}, indent=2) + "\n")
+            for slug, _, _ in to_fetch:
+                err_item = {"repo": slug, "status": "failed", "error": reason}
+                status_by_slug[slug] = err_item
+                errors.append(err_item)
+            if not best_effort:
+                sys.stderr.write(f"debrief sync-github: {reason}\n")
+                raise SystemExit(1)
+        else:
+            for slug, rev_p, pc_p in to_fetch:
+                try:
+                    res = sync_github_repo(
+                        slug,
+                        days=eff_days or 30,
+                        limit=limit,
+                        cache_dir=cache_dir,
+                        out_reviews=rev_p if (len(slugs) == 1 and out_rev) else "",
+                        out_papercuts=pc_p if (len(slugs) == 1 and out_pc) else "",
+                        since_str=raw_since,
+                        all_time=all_time,
+                    )
+                    status_by_slug[slug] = res
+                except Exception as exc:
+                    err_item = {"repo": slug, "status": "failed", "error": str(exc)}
+                    status_by_slug[slug] = err_item
+                    errors.append(err_item)
+                    if not best_effort:
+                        sys.stderr.write(f"debrief sync-github: {slug}: {exc}\n")
+                        raise SystemExit(1)
+
+    repos_out = [status_by_slug[s] for s in slugs if s in status_by_slug]
+    synced_out = [r for r in repos_out if r.get("status") in ("synced", "cached_fresh")]
+    sys.stdout.write(json.dumps({
+        "skipped": False,
+        "repos": repos_out,
+        "synced": synced_out,
+        "errors": errors,
+    }, indent=2) + "\n")

@@ -26,6 +26,7 @@ from debrief_evals import (  # noqa: E402,F401
 from debrief_hooks import (  # noqa: E402
     _aggregate_hooks,
     agy_hook_caveats,
+    collect_git_stats_batch,
     harness_hook_caveats,
     _collect_git_stats,
     _compute_overlap,
@@ -41,7 +42,12 @@ from debrief_insights import (  # noqa: E402
     interjection_reason_stats,
     repo_stats,
 )
-from debrief_skill_costs import attribute_skill_costs, gap_stats, load_skill_sizes  # noqa: E402
+from debrief_skill_costs import (  # noqa: E402
+    attribute_skill_costs,
+    gap_stats,
+    load_skill_sizes,
+    summarize_skill_collisions,
+)
 from debrief_diff import build_snapshot, diff_snapshots, find_previous_snapshot  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compute_radar_profile  # noqa: E402
@@ -55,8 +61,13 @@ from debrief_scope import (  # noqa: E402
     resolve_window,
     session_detail_rows,
 )
-from debrief_github import discover_cached_github_files  # noqa: E402
+from debrief_github import discover_cached_github_files_for_resolved  # noqa: E402
 from debrief_meta_index import load_metas_for_window  # noqa: E402
+from debrief_repos import (  # noqa: E402
+    DEFAULT_MAX_REPOS,
+    DEFAULT_MIN_REPO_SESSIONS,
+    resolve_repos,
+)
 from debrief_reviews import review_escape_stats  # noqa: E402
 from debrief_routing import compute_routing_scorecard  # noqa: E402
 from debrief_routing_audit import load_routing_evals  # noqa: E402
@@ -199,7 +210,22 @@ def cmd_aggregate(args):
         )
         matched_sids = [metas[k]["id"] for k in matched_keys]
 
-    repo_paths = [r for r in (args.repo or []) if r.strip()]
+    explicit_repos = [r.strip() for r in (args.repo or []) if r and r.strip()]
+    no_auto_repos = bool(getattr(args, "no_auto_repos", False))
+    min_repo_sessions = getattr(args, "min_repo_sessions", DEFAULT_MIN_REPO_SESSIONS)
+    max_repos = getattr(args, "max_repos", DEFAULT_MAX_REPOS)
+    has_narrowing_scope = bool(explicit_sessions or len(harnesses) < len(VALID_HARNESSES))
+    repo_res = resolve_repos(
+        metas=metas,
+        explicit_repos=explicit_repos,
+        no_auto_repos=no_auto_repos,
+        min_repo_sessions=min_repo_sessions,
+        max_repos=max_repos,
+        cwd=getattr(args, "current_cwd", "") or None,
+        has_narrowing_scope=has_narrowing_scope,
+        project_filter=args.project or "",
+    )
+    repo_paths = list(repo_res.get("repo_paths") or [])
     skills_dirs = getattr(args, "skills_dir", None) or None
     cp_raw = discover_changepoints(skills_dirs=skills_dirs, repo_paths=repo_paths)
     if bool(getattr(args, "since_last_edit", False)):
@@ -282,14 +308,23 @@ def cmd_aggregate(args):
     interjections["reasons"] = ij_reasons
     interjections["unattributed_reasons"] = ij_unattr
     skill_locations = {}
-    skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths, locations_out=skill_locations)
+    skill_collisions_raw = {}
+    skill_sizes = load_skill_sizes(
+        skills_dirs=skills_dirs,
+        repo_paths=repo_paths,
+        collisions_out=skill_collisions_raw,
+        locations_out=skill_locations,
+    )
     skill_costs = attribute_skill_costs(metas.values(), skill_sizes=skill_sizes)
+    skill_collisions = summarize_skill_collisions(skill_collisions_raw, repo_paths=repo_paths)
+    if skill_collisions:
+        skill_costs["skill_collisions"] = skill_collisions
     for h, c in (skill_costs.get("by_harness") or {}).items():
         if h in by_harness:
             by_harness[h]["attributed_tokens_in"] = c.get("attributed_tokens_in", 0.0)
             by_harness[h]["attributed_tokens_out"] = c.get("attributed_tokens_out", 0.0)
     mined_skills = Counter(skill_costs["mined_skills"])
-    repositories = repo_stats(metas, children)
+    repositories = repo_stats(metas, children, resolved_repos=repo_res.get("repos"))
 
     goal_cats = Counter()
     session_types = Counter()
@@ -337,15 +372,37 @@ def cmd_aggregate(args):
 
     hook_health = aggregate_hook_health(metas.values())
     failure_evidence = rollup_failure_evidence(metas.values())
-    skill_inventory = load_skill_inventory(skills_dirs=skills_dirs, repo_paths=repo_paths, hook_health=hook_health)
+    inv_collisions_raw = {}
+    skill_inventory = load_skill_inventory(
+        skills_dirs=skills_dirs,
+        repo_paths=repo_paths,
+        hook_health=hook_health,
+        collisions_out=inv_collisions_raw,
+    )
 
     no_gh_cache = bool(getattr(args, "no_github_cache", False))
-    cached_rev, cached_pc = ([], []) if no_gh_cache else discover_cached_github_files(args.repo or [], cache_dir=cache_dir)
+    cached_rev, cached_pc = ([], []) if no_gh_cache else discover_cached_github_files_for_resolved(repo_res, cache_dir=cache_dir)
     pc_src = (getattr(args, "papercuts", "") or "") or (cached_pc if cached_pc else "")
     papercuts = papercut_stats(pc_src)
     filed_by_skill = papercuts["per_skill"] if papercuts else {}
     rev_paths = list(dict.fromkeys([p for p in (getattr(args, "pr_reviews", None) or []) if p] + cached_rev))
-    review_escapes = review_escape_stats(rev_paths, metas=metas, since_epoch=since_ep)
+    active_gh_repos = list(repo_res.get("gh_slugs") or [])
+    review_escapes = review_escape_stats(
+        rev_paths,
+        metas=metas,
+        since_epoch=since_ep,
+        active_github_repos=active_gh_repos if active_gh_repos else None,
+    )
+    if isinstance(review_escapes, dict) and isinstance(review_escapes.get("coverage"), dict):
+        github_coverage = review_escapes["coverage"]
+    else:
+        github_coverage = {
+            "active_github_repos": sorted(set(active_gh_repos)),
+            "synced_github_repos": [],
+            "missing_github_repos": sorted(set(active_gh_repos)),
+            "synced_count": 0,
+            "active_count": len(set(active_gh_repos)),
+        }
     routing_evals = load_routing_evals(getattr(args, "routing_evals", None) or [])
     model_routing = compute_routing_scorecard(
         metas, facets, review_escapes, children, routing_evals=routing_evals, failure_evidence=failure_evidence
@@ -381,7 +438,7 @@ def cmd_aggregate(args):
             max(sk_ij.items(), key=lambda kv: (kv[1], kv[0]))[0] if sk_ij else None
         )
 
-    repos = [_collect_git_stats(r, since_str) for r in (args.repo or []) if r.strip()]
+    repos = collect_git_stats_batch(repo_paths, since_str)
     today_iso = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     span_from = min(dates) if dates else since_str
     span_to = max(dates) if dates else today_iso
@@ -414,6 +471,8 @@ def cmd_aggregate(args):
         all_time,
         session_ids=matched_sids,
         missing_sessions=missing_specs,
+        explicit_repos=explicit_repos,
+        no_auto_repos=no_auto_repos,
     )
     sess_details = session_detail_rows(metas, children, facets, limit=25) if (explicit_sessions or len(top_metas) == 1) else []
 
@@ -437,6 +496,9 @@ def cmd_aggregate(args):
             "git_pushes_in_transcripts": total_pushes,
             "fixtures_excluded": fixtures_dropped,
             "repos": repos,
+            "resolved_repos": repo_res.get("repos") or [],
+            "repo_discovery_mode": repo_res.get("mode") or "auto",
+            "github_coverage": github_coverage,
         },
         "sessions_detail": sess_details,
         "by_harness": dict(by_harness),
@@ -503,7 +565,6 @@ def cmd_aggregate(args):
                 scope_key=scope_meta.get("scope_key"),
             )
         if prev_snap:
-            repo_paths = [r for r in (args.repo or []) if r.strip()]
             skills_dirs = getattr(args, "skills_dir", None) or None
             curr_snap = build_snapshot(agg, repo_paths=repo_paths, skills_dirs=skills_dirs)
             agg["diff_from_prev"] = diff_snapshots(

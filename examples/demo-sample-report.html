@@ -1725,6 +1725,64 @@ svg .is-dominated { fill: var(--muted); }
 .skill-chip span { color: var(--muted); margin-left: 4px; }
 .footprint-sub { margin-top: var(--s3); padding-top: var(--s2); border-top: 1px solid var(--line); font-size: var(--fs-6); }
 .footprint-sub-title { font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; margin-bottom: 6px; }
+.repo-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: var(--s1);
+  margin: 0 0 var(--s3);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.repo-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-6);
+  font-weight: 500;
+  line-height: 1.3;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.repo-pill:hover {
+  background: var(--surface);
+  border-color: var(--line);
+}
+.repo-pill:focus-visible {
+  outline: 2px solid var(--direction);
+  outline-offset: 1px;
+}
+.repo-pill.is-active,
+.repo-pill[aria-pressed="true"] {
+  background: var(--direction);
+  color: #FFFFFF;
+  border-color: var(--direction);
+  font-weight: 600;
+}
+.review-subhead {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+  color: var(--ink);
+}
+.review-repo-table { margin-bottom: 14px; }
+.pr-badges-cell { white-space: nowrap; }
+.pr-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  margin: 1px 3px 1px 0;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink);
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -1803,8 +1861,8 @@ svg .is-dominated { fill: var(--muted); }
       <div><dt>Prompts</dt><dd>538</dd></div>
       <div><dt>Tool calls</dt><dd>1,555</dd></div>
       <div><dt>Sessions</dt><dd>62</dd></div>
-      <div><dt>Lines changed (4 repos)</dt><dd>+3,490/-1,155</dd></div>
-      <div><dt>Merges (4 repos)</dt><dd>10</dd></div>
+      <div><dt title="atlas-relay, quarry-cli, signal-desk, atlas-relay-docs">Lines changed (4 repos)</dt><dd>+3,490/-1,155</dd></div>
+      <div><dt title="atlas-relay, quarry-cli, signal-desk, atlas-relay-docs">Merges (4 repos)</dt><dd>10</dd></div>
       <div><dt>Active days</dt><dd>11d</dd></div>
     </dl>
   </header>
@@ -1941,11 +1999,11 @@ Work concentrates in two repositories, and the tool-error count follows command 
 <div class="project-area"><div class="area-header"><span class="area-name">quarry-cli</span><span class="area-count">15 sessions</span></div><div class="area-desc">Command surface, argument parsing, and the schema guard.</div></div>
 <div class="project-area"><div class="area-header"><span class="area-name">signal-desk</span><span class="area-count">10 sessions</span></div><div class="area-desc">Alert routing and the digest writer.</div></div>
 <div class="project-area"><div class="area-header"><span class="area-name">atlas-relay-docs</span><span class="area-count">8 sessions</span></div><div class="area-desc">Reference pages and the migration guide.</div></div></div>
-      <div class="chart-card" style="overflow-x:auto"><div class="chart-title">Activity by Repository</div><details class="note"><summary>How to read</summary><p>Where your sessions ran. Git worktrees and Claude worktree paths are grouped under their parent repo.</p></details><div class="bar-head"><span>Repository</span><span>Sessions</span></div>
+      <div class="chart-card" id="section-repo-activity" style="overflow-x:auto"><div class="chart-title">Activity by Repository</div><details class="note"><summary>How to read</summary><p>Unified per-repository view combining session volume, tool errors, git commits &amp; churn, post-push PR review catches, and top skills. Git worktrees and Claude worktree paths are grouped under their parent repo.</p></details><div class="bar-head"><span>Repository</span><span>Sessions</span></div>
 <div class="bar-row"><div class="bar-label" title="atlas-relay">atlas-relay</div><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:var(--evidence)"></div></div><div class="bar-value">29</div></div>
 <div class="bar-row"><div class="bar-label" title="quarry-cli">quarry-cli</div><div class="bar-track"><div class="bar-fill" style="width:51.7%;background:var(--evidence)"></div></div><div class="bar-value">15</div></div>
 <div class="bar-row"><div class="bar-label" title="signal-desk">signal-desk</div><div class="bar-track"><div class="bar-fill" style="width:34.5%;background:var(--evidence)"></div></div><div class="bar-value">10</div></div>
-<div class="bar-row"><div class="bar-label" title="atlas-relay-docs">atlas-relay-docs</div><div class="bar-track"><div class="bar-fill" style="width:27.6%;background:var(--evidence)"></div></div><div class="bar-value">8</div></div><table style="margin-top:14px"><thead><tr><th>Repository</th><th class="num" title="Main user chats / total chats including subagents">Sessions (Main / Total)</th><th class="num">User Prompts</th><th class="num">Tool Calls</th><th class="num">Tool Errors</th><th class="num">Tokens Used</th><th>Top Skills Used</th><th>Top Reason You Stepped In</th></tr></thead><tbody><tr><td><code>atlas-relay</code></td><td class="num">29 / 29</td><td class="num">268</td><td class="num">752</td><td class="num">55</td><td class="num">7.8M</td><td>prove-the-path, draft-the-note, close-the-loop</td><td>Approving / Confirming</td></tr><tr><td><code>quarry-cli</code></td><td class="num">15 / 15</td><td class="num">147</td><td class="num">428</td><td class="num">56</td><td class="num">4.1M</td><td>prove-the-path, name-the-boundary, stage-the-env</td><td>Approving / Confirming</td></tr><tr><td><code>signal-desk</code></td><td class="num">10 / 10</td><td class="num">70</td><td class="num">216</td><td class="num">10</td><td class="num">1.9M</td><td>break-the-cycle, seed-the-fixture, draft-the-note</td><td>Approving / Confirming</td></tr><tr><td><code>atlas-relay-docs</code></td><td class="num">8 / 8</td><td class="num">53</td><td class="num">159</td><td class="num">13</td><td class="num">1.5M</td><td>draft-the-note, break-the-cycle, close-the-loop</td><td>Approving / Confirming</td></tr></tbody></table></div>
+<div class="bar-row"><div class="bar-label" title="atlas-relay-docs">atlas-relay-docs</div><div class="bar-track"><div class="bar-fill" style="width:27.6%;background:var(--evidence)"></div></div><div class="bar-value">8</div></div><div class="table-scroll"><table style="margin-top:14px"><thead><tr><th>Repository</th><th class="num" title="Main user chats / total chats including subagents">Sessions (Main / Total)</th><th class="num">Tool Errors</th><th class="num">Commits &amp; Churn</th><th class="num">PRs Reviewed</th><th class="num">PRs With Bugs Caught</th><th>Top Skills</th></tr></thead><tbody><tr><td><code>atlas-relay</code></td><td class="num">29 / 29</td><td class="num">55</td><td class="num mono">0 (+2,140/-780)</td><td class="num">—</td><td class="num">—</td><td>prove-the-path, draft-the-note, close-the-loop</td></tr><tr><td><code>quarry-cli</code></td><td class="num">15 / 15</td><td class="num">56</td><td class="num mono">0 (+680/-240)</td><td class="num">—</td><td class="num">—</td><td>prove-the-path, name-the-boundary, stage-the-env</td></tr><tr><td><code>signal-desk</code></td><td class="num">10 / 10</td><td class="num">10</td><td class="num mono">0 (+410/-95)</td><td class="num">—</td><td class="num">—</td><td>break-the-cycle, seed-the-fixture, draft-the-note</td></tr><tr><td><code>atlas-relay-docs</code></td><td class="num">8 / 8</td><td class="num">13</td><td class="num mono">0 (+260/-40)</td><td class="num">—</td><td class="num">—</td><td>draft-the-note, break-the-cycle, close-the-loop</td></tr></tbody></table></div></div>
       <div class="charts-row">
         <div class="chart-card"><div class="chart-title">What You Wanted</div><div class="bar-head"><span>Goal</span><span>Occurrences</span></div>
 <div class="bar-row"><div class="bar-label" title="Ship a fix">Ship a fix</div><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:var(--evidence)"></div></div><div class="bar-value">24</div></div>
@@ -2054,7 +2112,7 @@ Work concentrates in two repositories, and the tool-error count follows command 
     </summary>
     <div class="group-body">
       <h2 id="section-harnesses">Harnesses &amp; Skill Effectiveness</h2><div class="chart-card"><div class="chart-title">Skill Quality Flywheel</div><div class="overlap-stats"><div><div class="overlap-num">36.5M</div><div class="stat-label">Skill-Attributed Tokens</div></div><div><div class="overlap-num">trim-the-noise (34.2k)</div><div class="stat-label">Biggest Skill Overhead</div></div><div><div class="overlap-num">8 open / 6 fixed</div><div class="stat-label">Papercut Issues</div></div><div><div class="overlap-num">9</div><div class="stat-label">Eval-Covered Skills</div></div></div></div><div class="chart-card"><div class="chart-title">Per-Harness Activity</div><div class="table-scroll"><table><thead><tr><th>Harness</th><th class="num" title="Main user chats / total chats including subagents">Sessions (Main / Total)</th><th class="num" title="Sessions reviewed for goal, outcome, and friction">Sessions Reviewed</th><th class="num" title="User prompts sent">User Prompts</th><th class="num" title="Tool invocations executed">Tool Calls</th><th class="num" title="Tool calls that returned an error">Tool Errors</th><th class="num" title="Total input and output tokens across all sessions for this harness, with share attributed to skills">Tokens Used (In / Out)</th></tr></thead><tbody><tr><td><code>agy</code></td><td class="num">20 / 20</td><td class="num">20</td><td class="num">191</td><td class="num">537</td><td class="num">53</td><td class="num">1.7M in / 592.1k out <span class="meta-sub">(78% attr)</span></td></tr><tr><td><code>claude</code></td><td class="num">12 / 12</td><td class="num">12</td><td class="num">95</td><td class="num">281</td><td class="num">15</td><td class="num">864.5k in / 294.5k out <span class="meta-sub">(78% attr)</span></td></tr><tr><td><code>muse</code></td><td class="num">30 / 30</td><td class="num">30</td><td class="num">252</td><td class="num">737</td><td class="num">66</td><td class="num">2.3M in / 781.2k out <span class="meta-sub">(78% attr)</span></td></tr></tbody></table></div><details class="note"><summary>How to read</summary><p>Total tokens across all sessions mined from Claude (deduplicated assistant usage + cache), agy (PLANNER_RESPONSE input/output/cache_read/cache_write), Muse (model_completed or subagent runtime_observed fallback), Codex (merged token_usage_record / token_count), OpenCode (v2 session_message + v1 step-finish), Pi (inclusive input + cacheRead + cacheWrite), and Cursor (provider-aware OpenAI/Anthropic usage). (% attr) shows the share spent in sessions after skills were loaded. Older sessions without usage fields report 0. Per-harness rollups are never ranked.</p></details></div><div class="chart-card" style="overflow-x:auto"><div class="chart-title">Top Skills (Flywheel Scorecard)</div><div class="table-scroll"><table><thead><tr><th>Skill</th><th class="num" title="Chats that loaded this skill in transcripts (main / subagent split shown when subagents loaded it)">Sessions Used</th><th class="num" title="Loads captured by live hooks">Hook Loads</th><th class="num" title="Percent of hook loads forced after a nudge block (lower is better)">Nudged %</th><th class="num" title="Equal share of total session tokens">Total Tokens</th><th class="num" title="Estimated extra tokens spent keeping SKILL.md in context across turns">Overhead (tok)</th><th class="num" title="Median wait between replies (s) / median session length (m)">Gap / Length</th><th class="num" title="Attributed tool errors and average errors per session">Errors (avg/sess)</th><th class="num" title="Open vs fixed papercut issues linked to this skill">Issues (O / F)</th><th class="num" title="Blind A/B with-skill win rate and A/A judge noise band">Win rate (&plusmn;noise)</th></tr></thead><tbody><tr><td><code>map-the-surface</code></td><td class="num" title="7 main / 4 subagent">11 <span class="meta-sub">(7 main / 4 sub)</span></td><td class="num">9</td><td class="num">22.2% (2/9)</td><td class="num">4.8M</td><td class="num">12.4k</td><td class="num">74.0s / 41.0m</td><td class="num">6 (0.55/sess)</td><td class="num">1/2</td><td class="num">62% (±11%)</td></tr><tr><td><code>split-the-work</code></td><td class="num" title="6 main / 4 subagent">10 <span class="meta-sub">(6 main / 4 sub)</span></td><td class="num">8</td><td class="num">12.5% (1/8)</td><td class="num">4.1M</td><td class="num">18.9k</td><td class="num">61.0s / 52.0m</td><td class="num">9 (0.90/sess)</td><td class="num">0/3</td><td class="num">71% (±9%)</td></tr><tr><td><code>guard-the-contract</code></td><td class="num" title="5 main / 4 subagent">9 <span class="meta-sub">(5 main / 4 sub)</span></td><td class="num">7</td><td class="num">0.0% (0/7)</td><td class="num">3.8M</td><td class="num">21.5k</td><td class="num">88.0s / 47.0m</td><td class="num">4 (0.44/sess)</td><td class="num">2/1</td><td class="num">58% (±12%)</td></tr><tr><td><code>prove-the-path</code></td><td class="num" title="4 main / 5 subagent">9 <span class="meta-sub">(4 main / 5 sub)</span></td><td class="num">9</td><td class="num">33.3% (3/9)</td><td class="num">3.1M</td><td class="num">7.8k</td><td class="num">52.0s / 33.0m</td><td class="num">12 (1.33/sess)</td><td class="num">3/1</td><td class="num">66% (±10%)</td></tr><tr><td><code>trim-the-noise</code></td><td class="num" title="8 main / 0 subagent">8</td><td class="num">6</td><td class="num">33.3% (2/6)</td><td class="num">2.9M</td><td class="num">34.2k</td><td class="num">95.0s / 58.0m</td><td class="num">5 (0.62/sess)</td><td class="num">0/0</td><td class="num">49% (±13%)</td></tr><tr><td><code>seed-the-fixture</code></td><td class="num" title="2 main / 5 subagent">7 <span class="meta-sub">(2 main / 5 sub)</span></td><td class="num">7</td><td class="num">14.3% (1/7)</td><td class="num">2.6M</td><td class="num">9.6k</td><td class="num">68.0s / 29.0m</td><td class="num">3 (0.43/sess)</td><td class="num">1/1</td><td class="num">74% (±8%)</td></tr><tr><td><code>trace-the-regression</code></td><td class="num" title="2 main / 5 subagent">7 <span class="meta-sub">(2 main / 5 sub)</span></td><td class="num">5</td><td class="num">40.0% (2/5)</td><td class="num">2.5M</td><td class="num">15.1k</td><td class="num">112.0s / 63.0m</td><td class="num">14 (2.00/sess)</td><td class="num">2/0</td><td class="num">44% (±14%)</td></tr><tr><td><code>lock-the-interface</code></td><td class="num" title="4 main / 2 subagent">6 <span class="meta-sub">(4 main / 2 sub)</span></td><td class="num">6</td><td class="num">0.0% (0/6)</td><td class="num">2.1M</td><td class="num">11.3k</td><td class="num">57.0s / 36.0m</td><td class="num">2 (0.33/sess)</td><td class="num">0/2</td><td class="num">69% (±10%)</td></tr><tr><td><code>ship-the-slice</code></td><td class="num" title="6 main / 0 subagent">6</td><td class="num">4</td><td class="num">25.0% (1/4)</td><td class="num">2.0M</td><td class="num">8.2k</td><td class="num">81.0s / 44.0m</td><td class="num">7 (1.17/sess)</td><td class="num">1/0</td><td class="num">53% (±11%)</td></tr><tr><td><code>draft-the-note</code></td><td class="num" title="5 main / 0 subagent">5</td><td class="num">4</td><td class="num">0.0% (0/4)</td><td class="num">1.6M</td><td class="num">6.4k</td><td class="num">134.0s / 22.0m</td><td class="num">1 (0.20/sess)</td><td class="num">0/1</td><td class="num">61% (±12%)</td></tr><tr><td><code>stage-the-env</code></td><td class="num" title="1 main / 4 subagent">5 <span class="meta-sub">(1 main / 4 sub)</span></td><td class="num">5</td><td class="num">40.0% (2/5)</td><td class="num">1.5M</td><td class="num">13.9k</td><td class="num">76.0s / 31.0m</td><td class="num">11 (2.20/sess)</td><td class="num">2/0</td><td class="num">47% (±13%)</td></tr><tr><td><code>watch-the-drift</code></td><td class="num" title="4 main / 0 subagent">4</td><td class="num">3</td><td class="num">33.3% (1/3)</td><td class="num">1.3M</td><td class="num">10.7k</td><td class="num">118.0s / 55.0m</td><td class="num">6 (1.50/sess)</td><td class="num">0/0</td><td class="num">51% (±12%)</td></tr><tr><td><code>name-the-boundary</code></td><td class="num" title="2 main / 2 subagent">4 <span class="meta-sub">(2 main / 2 sub)</span></td><td class="num">4</td><td class="num">0.0% (0/4)</td><td class="num">1.1M</td><td class="num">5.9k</td><td class="num">64.0s / 27.0m</td><td class="num">2 (0.50/sess)</td><td class="num">0/1</td><td class="num">72% (±9%)</td></tr><tr><td><code>break-the-cycle</code></td><td class="num" title="3 main / 0 subagent">3</td><td class="num">2</td><td class="num">50.0% (1/2)</td><td class="num">940.0k</td><td class="num">16.8k</td><td class="num">143.0s / 71.0m</td><td class="num">9 (3.00/sess)</td><td class="num">1/0</td><td class="num">41% (±15%)</td></tr><tr><td><code>score-the-run</code></td><td class="num" title="3 main / 0 subagent">3</td><td class="num">3</td><td class="num">0.0% (0/3)</td><td class="num">810.0k</td><td class="num">4.7k</td><td class="num">58.0s / 24.0m</td><td class="num">1 (0.33/sess)</td><td class="num">0/0</td><td class="num">67% (±11%)</td></tr></tbody></table></div><details class="col-guide note"><summary>How to read this scorecard</summary><ul><li><strong>Sessions Used</strong>: Chats that loaded this skill in transcripts, with a <code>(main / sub)</code> split when subagents loaded it (higher = more impact if you improve it).</li><li><strong>Hook Loads / Nudged %</strong>: Loads caught by live hooks, and how often a hook had to remind the agent to load it (lower Nudged % is better; high % means the skill description is not triggering naturally).</li><li><strong>Total Tokens</strong>: This skill's equal share of all tokens spent in sessions that loaded it.</li><li><strong>Skill Overhead (tok)</strong>: Estimated extra tokens spent keeping the <code>SKILL.md</code> text in context across turns (high overhead = good candidate to trim or split into <code>references/</code>).</li><li><strong>Reply Gap / Session Len</strong>: Typical wait between your replies (seconds) / typical total session duration (minutes).</li><li><strong>Errors (Avg / Session)</strong>: Total tool errors attributed to sessions using this skill, and average errors per session (high avg/sess = check <em>Where Things Go Wrong</em> or file a papercut).</li><li><strong>Issues (Open / Fixed)</strong>: Open vs fixed papercut issues tied to this skill (populated when <code>--papercuts</code> is passed).</li><li><strong>A/B Win Rate (&plusmn;Noise)</strong>: How often the skill beat a stripped no-skill run in blind replay evals, plus the A/A judge noise band (win rate clearly above noise = proven lift; inside noise = inconclusive or noisy judge).</li></ul></details></div>
-      <div class="chart-card" id="section-review-escapes" style="overflow-x:auto"><div class="chart-title">Post-Push PR Review Catches &amp; Escape Rate</div><div class="stats-row" style="margin-bottom:12px"><div class="stat"><div class="stat-value">28.6%</div><div class="stat-label">PRs With Missed Bugs (4/14)</div></div><div class="stat"><div class="stat-value">4 P1 / 5 P2</div><div class="stat-label">Bugs Caught After Push</div></div><div class="stat"><div class="stat-value">2</div><div class="stat-label">CI-Timing False Alarms</div></div><div class="stat"><div class="stat-value">20.0%</div><div class="stat-label">Repeat-Blocker Rate (1/5 multi-round)</div></div><div class="stat"><div class="stat-value">16.7%</div><div class="stat-label">Unanswered Comments (3/18; 1 open at merge)</div></div></div><div class="table-scroll"><table><thead><tr><th>Missed Bug Category</th><th class="num">Blocker (P1)</th><th class="num">Minor (P2)</th><th class="num">Repeats</th><th>PRs</th><th>Suggested Skill / Hook Fix</th></tr></thead><tbody><tr><td><code>missing-edge-test</code></td><td class="num">2</td><td class="num">2</td><td class="num">1</td><td>#142, #148, #151</td><td>Require a failing boundary test in prove-the-path before pushing.</td></tr><tr><td><code>schema-drift</code></td><td class="num">2</td><td class="num">1</td><td class="num">0</td><td>#144, #149</td><td>Run contract diff check in guard-the-contract pre-push hook.</td></tr><tr><td><code>stale-doc-link</code></td><td class="num">0</td><td class="num">2</td><td class="num">0</td><td>#145, #150</td><td>Verify moved paths against AGENTS.md before opening a PR.</td></tr></tbody></table></div><div style="font-size:13px;font-weight:600;margin:14px 0 6px">Loaded Skills in Escaped PR Sessions (11 PRs joined to local sessions)</div><table><thead><tr><th>Skill Loaded</th><th class="num">Joined PRs</th><th class="num">Escaped P1</th><th class="num">Escaped P2</th><th>Top Escaped Classes</th></tr></thead><tbody><tr><td><code>trace-the-regression</code></td><td class="num">4</td><td class="num">2</td><td class="num">2</td><td>missing-edge-test (3)</td></tr><tr><td><code>guard-the-contract</code></td><td class="num">3</td><td class="num">2</td><td class="num">1</td><td>schema-drift (2)</td></tr><tr><td><code>ship-the-slice</code></td><td class="num">4</td><td class="num">0</td><td class="num">2</td><td>stale-doc-link (2)</td></tr></tbody></table><div class="chart-foot">Reviewers observed: human: 6, codex: 4, claude: 2, coderabbit: 2 &middot; Joined to local sessions: 11/14 PRs (by branch or commit SHA). CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.</div></div>
+      <div class="chart-card" id="section-review-escapes" style="overflow-x:auto"><div class="chart-title">Post-Push PR Review Catches &amp; Escape Rate</div><div class="stats-row" data-review-kpis style="margin-bottom:12px"><div class="stat"><div class="stat-value">28.6%</div><div class="stat-label">PRs With Missed Bugs (4/14)</div></div><div class="stat"><div class="stat-value">4 P1 / 5 P2</div><div class="stat-label">Bugs Caught After Push</div></div><div class="stat"><div class="stat-value">2</div><div class="stat-label">CI-Timing False Alarms</div></div><div class="stat"><div class="stat-value">20.0%</div><div class="stat-label">Repeat-Blocker Rate (1/5 multi-round)</div></div><div class="stat"><div class="stat-value">16.7%</div><div class="stat-label">Unanswered Comments (3/18; 1 open at merge)</div></div></div><div data-review-cats><div class="table-scroll"><table><thead><tr><th>Missed Bug Category</th><th class="num">Blocker (P1)</th><th class="num">Minor (P2)</th><th class="num">Repeats</th><th>PRs</th><th>Suggested Skill / Hook Fix</th></tr></thead><tbody><tr><td><code>missing-edge-test</code></td><td class="num">2</td><td class="num">2</td><td class="num">1</td><td class="pr-badges-cell"><span class="pr-badge">#142</span> <span class="pr-badge">#148</span> <span class="pr-badge">#151</span></td><td>Require a failing boundary test in prove-the-path before pushing.</td></tr><tr><td><code>schema-drift</code></td><td class="num">2</td><td class="num">1</td><td class="num">0</td><td class="pr-badges-cell"><span class="pr-badge">#144</span> <span class="pr-badge">#149</span></td><td>Run contract diff check in guard-the-contract pre-push hook.</td></tr><tr><td><code>stale-doc-link</code></td><td class="num">0</td><td class="num">2</td><td class="num">0</td><td class="pr-badges-cell"><span class="pr-badge">#145</span> <span class="pr-badge">#150</span></td><td>Verify moved paths against AGENTS.md before opening a PR.</td></tr></tbody></table></div></div><div data-review-skills><div class="review-subhead">Loaded Skills in Escaped PR Sessions (11 PRs joined to local sessions)</div><div class="table-scroll"><table><thead><tr><th>Skill Loaded</th><th class="num">Joined PRs</th><th class="num">Escaped P1</th><th class="num">Escaped P2</th><th>Top Escaped Classes</th></tr></thead><tbody><tr><td><code>trace-the-regression</code></td><td class="num">4</td><td class="num">2</td><td class="num">2</td><td>missing-edge-test (3)</td></tr><tr><td><code>guard-the-contract</code></td><td class="num">3</td><td class="num">2</td><td class="num">1</td><td>schema-drift (2)</td></tr><tr><td><code>ship-the-slice</code></td><td class="num">4</td><td class="num">0</td><td class="num">2</td><td>stale-doc-link (2)</td></tr></tbody></table></div></div><div class="chart-foot" data-review-foot><span data-review-foot-main>Reviewers observed: human: 6, codex: 4, claude: 2, coderabbit: 2 &middot; Joined to local sessions: 11/14 PRs (by branch or commit SHA). CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.</span></div></div>
       <div class="chart-card" style="overflow-x:auto"><div class="chart-title">Skill Quality Trends (Version History)</div><table><thead><tr><th>Skill</th><th>Harness</th><th title="First 8 hex of the SKILL.md sha256 captured at replay time">Version (sha8)</th><th>Recorded</th><th class="num" title="Runs folded into this version">Runs</th><th class="num" title="Blind A/B with-skill win rate and A/A noise band">Win Rate (&plusmn;Noise)</th><th class="num">Pass Rate</th><th class="num" title="Mean with-skill minus stripped tool calls">Tool Calls &Delta;</th><th class="num" title="Mean with-skill minus stripped tool errors">Tool Errors &Delta;</th><th class="num" title="Mean with-skill minus stripped tokens, in / out">Tokens &Delta; in/out</th><th title="Win-rate change vs the prior version on the same harness">vs Previous</th></tr></thead><tbody><tr><td><code>split-the-work</code></td><td>muse</td><td title="a1b2c3d4e5"><code>a1b2c3d</code></td><td class="date">2026-02-04</td><td class="num">12</td><td class="num">52% (±10%)</td><td class="num">61%</td><td class="num">-1.2</td><td class="num">-0.4</td><td class="num">-3200 / -900</td><td>baseline</td></tr><tr><td><code>split-the-work</code></td><td>muse</td><td title="d4e5f6a7b8"><code>d4e5f6a</code></td><td class="date">2026-02-11</td><td class="num">14</td><td class="num">71% (±9%)</td><td class="num">74%</td><td class="num">-2.6</td><td class="num">-1.1</td><td class="num">-8100 / -2400</td><td>+19 pts</td></tr><tr><td><code>trace-the-regression</code></td><td>agy</td><td title="9f8e7d6c5b"><code>9f8e7d6</code></td><td class="date">2026-02-06</td><td class="num">10</td><td class="num">55% (±13%)</td><td class="num">50%</td><td class="num">+0.8</td><td class="num">+0.6</td><td class="num">+1400 / +600</td><td>baseline</td></tr><tr><td><code>trace-the-regression</code></td><td>agy</td><td title="3c2b1a09f8"><code>3c2b1a0</code></td><td class="date">2026-02-13</td><td class="num">11</td><td class="num">44% (±14%)</td><td class="num">41%</td><td class="num">+1.9</td><td class="num">+1.4</td><td class="num">+5200 / +2100</td><td>within noise</td></tr></tbody></table><div class="chart-foot">Each row is the newest run of one SKILL.md version (never averaged); a win-rate change inside the noise band is not a signal. Newest 5 versions per harness.</div></div>
       <div class="chart-card" style="overflow-x:auto"><div class="chart-title">Trigger Precision / Recall</div><table><thead><tr><th>Skill</th><th title="Which decider produced these numbers">Decider</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">F1</th><th class="num" title="False positives / false negatives">FP / FN</th><th class="num" title="Percent of hook loads forced after a nudge (live usage)">Nudged %</th></tr></thead><tbody><tr><td><code>guard-the-contract</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">0.0%</td></tr><tr><td><code>lock-the-interface</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">0.0%</td></tr><tr><td><code>map-the-surface</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">22.2%</td></tr><tr><td><code>prove-the-path</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">33.3%</td></tr><tr><td><code>seed-the-fixture</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">14.3%</td></tr><tr><td><code>ship-the-slice</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">25.0%</td></tr><tr><td><code>split-the-work</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">12.5%</td></tr><tr><td><code>trace-the-regression</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">40.0%</td></tr><tr><td><code>trim-the-noise</code></td><td><code>rubric</code></td><td class="num">0.80</td><td class="num">0.73</td><td class="num">0.76</td><td class="num">2 / 3</td><td class="num">33.3%</td></tr></tbody></table><div class="chart-foot">Scored from skill names and descriptions only. rubric = offline lexical overlap between the prompt and name+description (a proxy). Lowest F1 first.</div></div>
       <div class="chart-card" id="section-pareto"><div class="chart-title">Multi-Objective Pareto Front (Quality vs. Overhead vs. Friction)</div><div class="card-hint" style="margin-bottom:10px">Plots controlled-eval skills across <strong>quality</strong>, <strong>context tokens burned</strong>, and <strong>friction</strong> (errors, redirects, nudges, or latency) with noise-band margins. The <strong>Pareto frontier</strong> (green line) marks your best trade-off skills — no peer matches them on every metric while beating them above noise on at least one. Red dots are outperformed by a peer and worth trimming or tuning; when a HEAD regression is flagged below, revert or fix that commit.</div><div class="notice notice-bad"><strong>Pareto HEAD Regression Alert (1):</strong><ul><li><strong>trace-the-regression (agy)</strong>: latest commit <code>3c2b1a0</code> performed no better on the metrics recorded for both commits — and worse on at least one — than earlier commit(s) <code>9f8e7d6</code> — revert or fix before keeping this edit.</li></ul></div><div class="card-hint">Group: <strong>Replay evals</strong> &middot; Best balance: <strong>seed-the-fixture</strong> &middot; Coverage score: <code>0.740</code> &nbsp;|&nbsp; <span class="legend-key is-front">&#9679; Top performer</span> &nbsp;<span class="legend-key is-knee">&#9733; Best balance</span> &nbsp;<span class="legend-key is-dominated">&#9679; Outperformed</span> &nbsp;&middot;&nbsp; Dot size = usage &middot; Hover any dot for details</div><details class="note"><summary>How to read</summary><p>Compares evaluated skills on controlled effectiveness (higher is better) vs. context tokens spent per load (lower is better). <strong>Top performers</strong> are not beaten above noise by any peer; <strong>Best balance</strong> (star) is the strongest overall trade-off; <strong>Outperformed</strong> skills are no better on effectiveness, overhead, or friction — and worse beyond noise margins on at least one — than another skill in the same eval group.</p></details><div class="plot-scroll"><svg viewBox="0 0 820 340" width="820" height="340" role="img" aria-label="Skill Portfolio Pareto Frontier" class="plot-frame" style="width:100%;max-width:820px;height:auto;display:block"><line x1="62.0" y1="292.0" x2="792.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="54.0" y="295.5" text-anchor="end" class="plot-tick" font-size="13">0.36</text><line x1="80.0" y1="26.0" x2="80.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="80.0" y="308.0" text-anchor="middle" class="plot-tick" font-size="13">0</text><line x1="62.0" y1="225.5" x2="792.0" y2="225.5" class="plot-grid" stroke-width="1"/><text x="54.0" y="229.0" text-anchor="end" class="plot-tick" font-size="13">0.47</text><line x1="258.0" y1="26.0" x2="258.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="258.0" y="308.0" text-anchor="middle" class="plot-tick" font-size="13">1k</text><line x1="62.0" y1="159.0" x2="792.0" y2="159.0" class="plot-grid" stroke-width="1"/><text x="54.0" y="162.5" text-anchor="end" class="plot-tick" font-size="13">0.58</text><line x1="436.0" y1="26.0" x2="436.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="436.0" y="308.0" text-anchor="middle" class="plot-tick" font-size="13">2k</text><line x1="62.0" y1="92.5" x2="792.0" y2="92.5" class="plot-grid" stroke-width="1"/><text x="54.0" y="96.0" text-anchor="end" class="plot-tick" font-size="13">0.69</text><line x1="614.0" y1="26.0" x2="614.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="614.0" y="308.0" text-anchor="middle" class="plot-tick" font-size="13">4k</text><line x1="62.0" y1="26.0" x2="792.0" y2="26.0" class="plot-grid" stroke-width="1"/><text x="54.0" y="29.5" text-anchor="end" class="plot-tick" font-size="13">0.80</text><line x1="792.0" y1="26.0" x2="792.0" y2="292.0" class="plot-grid" stroke-width="1"/><text x="792.0" y="308.0" text-anchor="middle" class="plot-tick" font-size="13">5k</text><line x1="62.0" y1="26.0" x2="62.0" y2="292.0" class="plot-axis" stroke-width="1.3"/><line x1="62.0" y1="292.0" x2="792.0" y2="292.0" class="plot-axis" stroke-width="1.3"/><text x="427.0" y="332.0" text-anchor="middle" class="plot-label" font-size="13" font-weight="600">Overhead Tokens / Load (Lower is Better &larr;)</text><text x="16" y="159.0" text-anchor="middle" class="plot-label" font-size="13" font-weight="600" transform="rotate(-90 16 159.0)">Effectiveness (&uarr;)</text><text x="80.0" y="40.0" class="plot-ideal" font-size="13" font-weight="600">&#9733; Ideal zone (high eff, low overhead)</text><polyline points="208.9,110.6 247.6,134.8 283.9,62.3 360.1,92.5 361.1,80.4 435.2,159.0" fill="none" class="series-current-line" stroke-width="2.2" stroke-dasharray="6,4"/><circle cx="270.3" cy="140.9" r="9.4" class="dot-dominated dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>draft-the-note (dominated): eff=0.61, overhead=0.00M/load, friction=2.20, loads=5 | dominated by: map-the-surface</title></circle><circle cx="493.4" cy="225.5" r="9.4" class="dot-dominated dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>stage-the-env (dominated): eff=0.47, overhead=0.00M/load, friction=4.60, loads=5 | dominated by: draft-the-note, guard-the-contract, lock-the-interface, map-the-surface, prove-the-path</title></circle><circle cx="283.2" cy="189.2" r="9.8" class="dot-dominated dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>ship-the-slice (dominated): eff=0.53, overhead=0.00M/load, friction=2.92, loads=6 | dominated by: draft-the-note, map-the-surface, prove-the-path</title></circle><circle cx="400.8" cy="243.6" r="10.2" class="dot-dominated dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>trace-the-regression (dominated): eff=0.44, overhead=0.00M/load, friction=3.69, loads=7 | dominated by: draft-the-note, lock-the-interface, map-the-surface, prove-the-path, seed-the-fixture</title></circle><circle cx="715.7" cy="213.4" r="10.5" class="dot-dominated dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>trim-the-noise (dominated): eff=0.49, overhead=0.00M/load, friction=1.95, loads=8 | dominated by: guard-the-contract, lock-the-interface, map-the-surface, seed-the-fixture, split-the-work</title></circle><circle cx="360.1" cy="92.5" r="9.8" class="dot-frontier dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>lock-the-interface (frontier): eff=0.69, overhead=0.00M/load, friction=1.83, loads=6</title></circle><circle cx="435.2" cy="159.0" r="10.9" class="dot-frontier dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>guard-the-contract (frontier): eff=0.58, overhead=0.00M/load, friction=1.33, loads=9</title></circle><circle cx="208.9" cy="110.6" r="10.9" class="dot-frontier dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>prove-the-path (frontier): eff=0.66, overhead=0.00M/load, friction=2.55, loads=9</title></circle><circle cx="361.1" cy="80.4" r="11.2" class="dot-frontier dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>split-the-work (frontier): eff=0.71, overhead=0.00M/load, friction=1.73, loads=10</title></circle><circle cx="247.6" cy="134.8" r="11.5" class="dot-frontier dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>map-the-surface (frontier): eff=0.62, overhead=0.00M/load, friction=1.41, loads=11</title></circle><circle cx="283.9" cy="62.3" r="10.2" class="dot-knee dot-ring" fill-opacity="0.82" stroke-width="1.6"><title>seed-the-fixture (frontier / KNEE): eff=0.74, overhead=0.00M/load, friction=1.86, loads=7</title></circle><text x="300.1" y="66.3" text-anchor="start" class="plot-label is-knee" font-size="13" font-weight="700" stroke="var(--surface)" stroke-width="3" paint-order="stroke">★ seed-the-fixture</text><text x="265.1" y="138.8" text-anchor="start" class="plot-label is-front" font-size="13" font-weight="700" stroke="var(--surface)" stroke-width="3" paint-order="stroke">map-the-surface</text><text x="377.3" y="102.6" text-anchor="start" class="plot-label is-front" font-size="13" font-weight="700" stroke="var(--surface)" stroke-width="3" paint-order="stroke">split-the-work</text><text x="452.1" y="163.0" text-anchor="start" class="plot-label is-front" font-size="13" font-weight="700" stroke="var(--surface)" stroke-width="3" paint-order="stroke">guard-the-contract</text><text x="225.8" y="114.6" text-anchor="start" class="plot-label is-front" font-size="13" font-weight="700" stroke="var(--surface)" stroke-width="3" paint-order="stroke">prove-the-path</text><text x="699.2" y="217.4" text-anchor="end" class="plot-label is-dominated" font-size="13" font-weight="500" stroke="var(--surface)" stroke-width="3" paint-order="stroke">trim-the-noise</text><text x="417.0" y="247.6" text-anchor="start" class="plot-label is-dominated" font-size="13" font-weight="500" stroke="var(--surface)" stroke-width="3" paint-order="stroke">trace-the-regression</text><text x="299.0" y="193.2" text-anchor="start" class="plot-label is-dominated" font-size="13" font-weight="500" stroke="var(--surface)" stroke-width="3" paint-order="stroke">ship-the-slice</text><text x="255.0" y="144.9" text-anchor="end" class="plot-label is-dominated" font-size="13" font-weight="500" stroke="var(--surface)" stroke-width="3" paint-order="stroke">draft-the-note</text><text x="493.4" y="211.1" text-anchor="middle" class="plot-label is-dominated" font-size="13" font-weight="500" stroke="var(--surface)" stroke-width="3" paint-order="stroke">stage-the-env</text></svg></div><div><div class="table-scroll"><table class="skill-table"><thead><tr><th>Skill to Tune</th><th>Group</th><th class="num">Effectiveness</th><th class="num">Overhead / Load</th><th class="num">Friction / Load</th><th>Outperformed By</th></tr></thead><tbody><tr><td><strong>trim-the-noise</strong></td><td class="card-hint">Replay evals</td><td class="num mono">0.49</td><td class="num mono">4k</td><td class="num mono">1.95</td><td class="delta-down" title="guard-the-contract, lock-the-interface, map-the-surface, seed-the-fixture, split-the-work">guard-the-contract, lock-the-interface, map-the-surface (+2 more)</td></tr><tr><td><strong>trace-the-regression</strong></td><td class="card-hint">Replay evals</td><td class="num mono">0.44</td><td class="num mono">2k</td><td class="num mono">3.69</td><td class="delta-down" title="draft-the-note, lock-the-interface, map-the-surface, prove-the-path, seed-the-fixture, ship-the-slice, split-the-work">draft-the-note, lock-the-interface, map-the-surface (+4 more)</td></tr><tr><td><strong>ship-the-slice</strong></td><td class="card-hint">Replay evals</td><td class="num mono">0.53</td><td class="num mono">1k</td><td class="num mono">2.92</td><td class="delta-down" title="draft-the-note, map-the-surface, prove-the-path">draft-the-note, map-the-surface, prove-the-path</td></tr><tr><td><strong>stage-the-env</strong></td><td class="card-hint">Replay evals</td><td class="num mono">0.47</td><td class="num mono">3k</td><td class="num mono">4.60</td><td class="delta-down" title="draft-the-note, guard-the-contract, lock-the-interface, map-the-surface, prove-the-path, seed-the-fixture, ship-the-slice, split-the-work">draft-the-note, guard-the-contract, lock-the-interface (+5 more)</td></tr><tr><td><strong>draft-the-note</strong></td><td class="card-hint">Replay evals</td><td class="num mono">0.61</td><td class="num mono">1k</td><td class="num mono">2.20</td><td class="delta-down" title="map-the-surface">map-the-surface</td></tr></tbody></table></div></div><h4>Per-Skill Git Version History (* = Best Balance)</h4><div class="card-hint" style="margin-bottom:6px">Compares your latest skill commit (<code>HEAD</code>) against earlier commits on quality, token cost, error friction, and latency.</div><table class="skill-table"><thead><tr><th>Skill (Harness)</th><th>Latest Commit (HEAD)</th><th>Best Commits</th><th>Outperformed Commits</th><th>Score (HV)</th></tr></thead><tbody><tr><td><strong>split-the-work</strong> (muse)</td><td><span class="delta-up">HEAD ON FRONTIER</span></td><td><code>d4e5f6a*</code></td><td><code>a1b2c3d</code></td><td class="mono">0.623</td></tr><tr><td><strong>trace-the-regression</strong> (agy)</td><td><span class="delta-down">HEAD REGRESSED</span></td><td><code>9f8e7d6*</code></td><td><code>3c2b1a0</code></td><td class="mono">0.378</td></tr></tbody></table></div>
@@ -2412,6 +2470,164 @@ function watchGroups() {
   window.addEventListener('resize', scheduleUpdate);
   updateFromScroll();
 }
+function initReviewRepoFilter() {
+  const card = document.getElementById('section-review-escapes');
+  const scriptEl = document.getElementById('debrief-review-slices');
+  if (!card || !scriptEl) return;
+  let slices = null;
+  try { slices = JSON.parse(scriptEl.textContent || '{}'); } catch (e) { return; }
+  if (!slices || typeof slices !== 'object') return;
+  const pills = Array.prototype.slice.call(card.querySelectorAll('.repo-pill[data-repo-filter]'));
+  if (!pills.length) return;
+
+  const kpisEl = card.querySelector('[data-review-kpis]');
+  const catsEl = card.querySelector('[data-review-cats]');
+  const skillsEl = card.querySelector('[data-review-skills]');
+  const footEl = card.querySelector('[data-review-foot]');
+  const footMainEl = footEl ? footEl.querySelector('[data-review-foot-main]') : null;
+  const footCovEl = footEl ? footEl.querySelector('[data-review-foot-cov]') : null;
+  const footCovText = footCovEl ? footCovEl.textContent : '';
+
+  const mkEl = (tag, cls, txt) => {
+    const el = document.createElement(tag);
+    if (cls) { el.className = cls; }
+    if (txt !== undefined && txt !== null) { el.textContent = String(txt); }
+    return el;
+  };
+
+  const renderSlice = key => {
+    const sl = slices[key];
+    if (!sl) return;
+    if (kpisEl) {
+      kpisEl.textContent = '';
+      const bugsVal = sl.real_p0 > 0
+        ? (sl.real_p0 + ' P0 / ' + sl.real_p1 + ' P1 / ' + sl.real_p2 + ' P2')
+        : (sl.real_p1 + ' P1 / ' + sl.real_p2 + ' P2');
+      const tiles = [
+        [sl.escape_rate_str || 'n/a', 'PRs With Missed Bugs (' + sl.prs_with_real_escapes + '/' + sl.prs_reviewed + ')'],
+        [bugsVal, 'Bugs Caught After Push'],
+        [String(sl.timing_noise_p1), 'CI-Timing False Alarms'],
+        [sl.repeat_p1_rate_str || 'n/a', 'Repeat-Blocker Rate (' + sl.prs_with_repeat_p1 + '/' + sl.prs_multi_round + ' multi-round)'],
+        [sl.unanswered_str || 'n/a', 'Unanswered Comments (' + sl.threads_unanswered + '/' + sl.threads_total + '; ' + sl.threads_unresolved_on_merged + ' open at merge)'],
+      ];
+      tiles.forEach(pair => {
+        const st = mkEl('div', 'stat');
+        st.appendChild(mkEl('div', 'stat-value', pair[0]));
+        st.appendChild(mkEl('div', 'stat-label', pair[1]));
+        kpisEl.appendChild(st);
+      });
+    }
+    if (catsEl) {
+      catsEl.textContent = '';
+      const cats = Array.isArray(sl.by_category) ? sl.by_category : [];
+      if (cats.length) {
+        const hasP0 = cats.some(r => (r.p0 || 0) > 0);
+        const wrap = mkEl('div', 'table-scroll');
+        const tbl = document.createElement('table');
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        htr.appendChild(mkEl('th', '', 'Missed Bug Category'));
+        if (hasP0) { htr.appendChild(mkEl('th', 'num', 'Critical (P0)')); }
+        htr.appendChild(mkEl('th', 'num', 'Blocker (P1)'));
+        htr.appendChild(mkEl('th', 'num', 'Minor (P2)'));
+        htr.appendChild(mkEl('th', 'num', 'Repeats'));
+        htr.appendChild(mkEl('th', '', 'PRs'));
+        htr.appendChild(mkEl('th', '', 'Suggested Skill / Hook Fix'));
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        cats.forEach(row => {
+          const tr = document.createElement('tr');
+          const ctd = document.createElement('td');
+          ctd.appendChild(mkEl('code', '', row.category || ''));
+          tr.appendChild(ctd);
+          if (hasP0) { tr.appendChild(mkEl('td', 'num', row.p0 || 0)); }
+          tr.appendChild(mkEl('td', 'num', row.p1 || 0));
+          tr.appendChild(mkEl('td', 'num', row.p2 || 0));
+          tr.appendChild(mkEl('td', 'num', row.repeat || 0));
+          const ptd = mkEl('td', 'pr-badges-cell');
+          const refs = Array.isArray(row.pr_refs) ? row.pr_refs : [];
+          if (!refs.length) {
+            ptd.textContent = '—';
+          } else {
+            refs.forEach(ref => ptd.appendChild(mkEl('span', 'pr-badge', ref)));
+          }
+          tr.appendChild(ptd);
+          tr.appendChild(mkEl('td', '', row.hint || ''));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        catsEl.appendChild(wrap);
+      }
+    }
+    if (skillsEl) {
+      skillsEl.textContent = '';
+      const sks = Array.isArray(sl.per_skill) ? sl.per_skill : [];
+      if (sks.length) {
+        const hasP0 = sks.some(r => (r.real_p0 || 0) > 0);
+        skillsEl.appendChild(mkEl('div', 'review-subhead', 'Loaded Skills in Escaped PR Sessions (' + sl.joined_prs + ' PRs joined to local sessions)'));
+        const wrap = mkEl('div', 'table-scroll');
+        const tbl = document.createElement('table');
+        const thead = document.createElement('thead');
+        const htr = document.createElement('tr');
+        htr.appendChild(mkEl('th', '', 'Skill Loaded'));
+        htr.appendChild(mkEl('th', 'num', 'Joined PRs'));
+        if (hasP0) { htr.appendChild(mkEl('th', 'num', 'Escaped P0')); }
+        htr.appendChild(mkEl('th', 'num', 'Escaped P1'));
+        htr.appendChild(mkEl('th', 'num', 'Escaped P2'));
+        htr.appendChild(mkEl('th', '', 'Top Escaped Classes'));
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        sks.forEach(row => {
+          const tr = document.createElement('tr');
+          const std = document.createElement('td');
+          std.appendChild(mkEl('code', '', row.skill || ''));
+          tr.appendChild(std);
+          tr.appendChild(mkEl('td', 'num', row.prs || 0));
+          if (hasP0) { tr.appendChild(mkEl('td', 'num', row.real_p0 || 0)); }
+          tr.appendChild(mkEl('td', 'num', row.real_p1 || 0));
+          tr.appendChild(mkEl('td', 'num', row.real_p2 || 0));
+          tr.appendChild(mkEl('td', '', row.top_categories || '—'));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        skillsEl.appendChild(wrap);
+      }
+    }
+    if (footEl) {
+      const srcObj = (sl.by_reviewer_source && typeof sl.by_reviewer_source === 'object') ? sl.by_reviewer_source : {};
+      const srcChips = Object.entries(srcObj)
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .map(kv => kv[0] + ': ' + kv[1])
+        .join(', ');
+      const mainText = 'Reviewers observed: ' + (srcChips || 'none') +
+        ' \u00b7 Joined to local sessions: ' + (sl.joined_prs || 0) + '/' + (sl.prs_reviewed || 0) +
+        ' PRs (by branch or commit SHA). ' +
+        'CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.';
+      if (footMainEl) {
+        footMainEl.textContent = mainText;
+      } else {
+        footEl.textContent = mainText + footCovText;
+      }
+    }
+  };
+
+  pills.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-repo-filter') || '__all__';
+      if (!slices[target]) return;
+      pills.forEach(p => {
+        const active = p === btn;
+        p.classList.toggle('is-active', active);
+        p.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      renderSlice(target);
+    });
+  });
+}
 document.addEventListener('DOMContentLoaded', () => {
   let saved = 'auto';
   try { saved = localStorage.getItem(THEME_KEY) || 'auto'; } catch (e) { saved = 'auto'; }
@@ -2432,6 +2648,7 @@ document.addEventListener('DOMContentLoaded', () => {
   syncExpandLabel();
   watchGroups();
   watchNoteTooltips();
+  initReviewRepoFilter();
   revealHash();
   const expandBtn = document.getElementById('expand-toggle');
   if (expandBtn) { expandBtn.addEventListener('click', toggleAllGroups); }

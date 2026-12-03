@@ -6,6 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
+export DEBRIEF_DATA_DIR="${WORK}/data"
+export XDG_DATA_HOME="${WORK}/xdg-data"
+export XDG_CONFIG_HOME="${WORK}/xdg-config"
+mkdir -p "${DEBRIEF_DATA_DIR}" "${XDG_DATA_HOME}" "${XDG_CONFIG_HOME}"
 
 passed=0
 failed=0
@@ -205,8 +209,8 @@ PY
 
 # 4. sync-github --best-effort fails open cleanly on a non-GitHub directory.
 nogit="${WORK}/not-a-git-dir"
-mkdir -p "${nogit}"
-be_out="$(cd "${nogit}" && bash "${ROOT}/scripts/debrief.sh" sync-github --best-effort)"
+mkdir -p "${nogit}" "${WORK}/empty-cache"
+be_out="$(cd "${nogit}" && bash "${ROOT}/scripts/debrief.sh" sync-github --cache-dir "${WORK}/empty-cache" --best-effort)"
 if printf '%s' "${be_out}" | grep -q '"skipped": true'; then
 	ok "sync-github --best-effort exits 0 with skipped=true outside GitHub repos"
 else
