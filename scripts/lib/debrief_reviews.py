@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline PR-review escape aggregation and session/skill joins for /debrief."""
+import datetime
 import os
 import sys
 from collections import Counter, defaultdict
@@ -53,6 +54,27 @@ def _pr_first_review_epoch(pr):
         return ep
     derived = extract_first_review_at(pr.get("reviews"), pr.get("threads"))
     return parse_iso_epoch(derived) if derived else 0.0
+
+
+def _pr_event_iso_week(pr):
+    """Return ISO week key 'YYYY-Www' for a PR from merged_at, created_at, or updated_at."""
+    for field in ("merged_at", "created_at", "updated_at"):
+        raw = str(pr.get(field) or "").strip()
+        if not raw:
+            continue
+        ep = parse_iso_epoch(raw)
+        if ep > 0.0:
+            dt = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc)
+            iso_y, iso_w, _ = dt.isocalendar()
+            return f"{iso_y}-W{iso_w:02d}"
+        if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-":
+            try:
+                d = datetime.date.fromisoformat(raw[:10])
+                iso_y, iso_w, _ = d.isocalendar()
+                return f"{iso_y}-W{iso_w:02d}"
+            except ValueError:
+                continue
+    return ""
 
 
 def _session_first_epoch(meta):
@@ -345,6 +367,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
     })
     top_repeat = []
     reviewed_repos = set()
+    weekly_serious_by_repo = defaultdict(lambda: defaultdict(int))
+    weekly_timing_noise = Counter()
 
     for pr in prs:
         rslug = str(pr.get("repo") or "").strip()
@@ -476,6 +500,16 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
             prs_serious_escape += 1
             if r_acc is not None:
                 r_acc["prs_serious_escape"] += 1
+        pr_week = _pr_event_iso_week(pr)
+        if pr_week:
+            pr_serious = pr_real_p0 + pr_real_p1
+            w_repo = rslug or ("workspace" if pr_serious > 0 else "")
+            if w_repo:
+                weekly_serious_by_repo[pr_week][w_repo] += pr_serious
+            if pr_timing_p1 > 0:
+                weekly_timing_noise[pr_week] += pr_timing_p1
+            elif pr_week not in weekly_timing_noise:
+                weekly_timing_noise[pr_week] = 0
         if has_rep_p1:
             prs_repeat_p1 += 1
             if r_acc is not None:
@@ -699,10 +733,21 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
         }
 
     top_repeat.sort(key=lambda r: (-(r["repeat_real"] * 3 + r["repeat_timing"] + r["review_rounds"]), -r["number"]))
+    weekly_serious_out = {
+        wk: {r: int(cnt) for r, cnt in sorted(repo_map.items())}
+        for wk, repo_map in sorted(weekly_serious_by_repo.items())
+    }
+    weekly_timing_out = {
+        wk: int(cnt)
+        for wk, cnt in sorted(weekly_timing_noise.items())
+        if wk in weekly_serious_out
+    }
     return {
         "sources": sources,
         "repos": sorted_rev_repos,
         "by_repo": by_repo_out,
+        "weekly_serious_by_repo": weekly_serious_out,
+        "weekly_timing_noise_p1": weekly_timing_out,
         "coverage": coverage,
         "prs_total": len(prs),
         "prs_reviewed": prs_reviewed,

@@ -55,6 +55,17 @@ def _fmt_int_delta(val):
     return f"{iv:,}"
 
 
+def _fmt_net_int_delta(val):
+    if val is None:
+        return "—"
+    iv = int(val)
+    if iv > 0:
+        return f"+{iv:,} net"
+    if iv < 0:
+        return f"{iv:,} net"
+    return "0 net"
+
+
 def _fmt_start_now(metric, suffix="", decimals=2):
     if not isinstance(metric, dict):
         return "—"
@@ -167,12 +178,19 @@ def render_delta_strip(delta_strip):
     new_chats = delta_strip.get("new_chats")
     if new_chats is not None:
         nc_val = int(new_chats)
+        prev_chats = delta_strip.get("prev_chats")
+        curr_chats = delta_strip.get("curr_chats")
         cls = "delta-flat"
+        sub = (
+            f'<div class="delta-tile-sub">{safe_int(prev_chats, 0):,} &rarr; {safe_int(curr_chats, 0):,} in window</div>'
+            if (prev_chats is not None and curr_chats is not None)
+            else '<div class="delta-tile-sub">net change in window</div>'
+        )
         tiles.append(
             f'<div class="delta-tile" data-delta-metric="new-chats" data-delta-value="{nc_val}">'
-            '<div class="delta-tile-label">New chats</div>'
-            f'<div class="delta-tile-value {cls}">{_e(_fmt_int_delta(nc_val))}</div>'
-            '</div>'
+            '<div class="delta-tile-label">Chats in window</div>'
+            f'<div class="delta-tile-value {cls}">{_e(_fmt_net_int_delta(nc_val))}</div>'
+            f'{sub}</div>'
         )
 
     new_pr = delta_strip.get("new_pr_catches")
@@ -182,14 +200,14 @@ def render_delta_strip(delta_strip):
         curr_pr = delta_strip.get("curr_pr_catches")
         cls = "delta-up" if npc_val < 0 else ("delta-down" if npc_val > 0 else "delta-flat")
         sub = (
-            f'<div class="delta-tile-sub">{safe_int(prev_pr, 0)} &rarr; {safe_int(curr_pr, 0)} serious P0/P1</div>'
+            f'<div class="delta-tile-sub">{safe_int(prev_pr, 0):,} &rarr; {safe_int(curr_pr, 0):,} serious P0/P1 in window</div>'
             if (prev_pr is not None and curr_pr is not None)
-            else ""
+            else '<div class="delta-tile-sub">serious P0/P1 in window</div>'
         )
         tiles.append(
             f'<div class="delta-tile" data-delta-metric="new-pr-catches" data-delta-value="{npc_val}">'
-            '<div class="delta-tile-label">New PR catches</div>'
-            f'<div class="delta-tile-value {cls}">{_e(_fmt_int_delta(npc_val))}</div>'
+            '<div class="delta-tile-label">Serious PR bugs in window</div>'
+            f'<div class="delta-tile-value {cls}">{_e(_fmt_net_int_delta(npc_val))}</div>'
             f'{sub}</div>'
         )
 
@@ -376,8 +394,8 @@ def _render_line_trend_svg(
     )
 
 
-def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
-    """Render an offline inline SVG weekly stacked bar chart of serious P0/P1 PR bugs by repo."""
+def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos, pr_bugs_mode=None):
+    """Render an offline inline SVG stacked bar chart of serious P0/P1 PR bugs by repo."""
     measured = [b for b in (weekly_pr_bugs or []) if isinstance(b, dict) and isinstance(b.get("by_repo"), dict)]
     if not measured:
         return (
@@ -386,6 +404,26 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
             '<p class="card-hint">No PR review history synced yet. Run <code>debrief sync-github</code> '
             'to track critical and blocker bugs caught after push over time.</p>'
             '</div>'
+        )
+
+    mode = "snapshot_window" if pr_bugs_mode == "snapshot_window" else "event_week"
+    if mode == "snapshot_window":
+        chart_title = "Serious PR Bugs per Snapshot Window by Repository"
+        aria_lbl = "Serious PR Bugs per Snapshot Window by Repository"
+        caption_txt = "Serious P0/P1 bugs per snapshot window by repository (rolling window totals; CI-timing false alarms excluded)"
+        noise_scope = " across checkpoints"
+        foot_lead = (
+            "Each bar shows rolling-window totals recorded at that checkpoint for real critical and blocker (P0/P1) bugs. "
+            "CI-timing and sandbox false alarms are excluded"
+        )
+    else:
+        chart_title = "Serious PR Bugs Caught After Push by Repository"
+        aria_lbl = "Weekly Serious PR Bugs Caught After Push by Repo"
+        caption_txt = "Serious P0/P1 bugs caught after push each week by repository (CI-timing false alarms excluded)"
+        noise_scope = ""
+        foot_lead = (
+            "Counts only real critical and blocker (P0/P1) bugs bucketed by each PR's event week "
+            "(deduplicated across overlapping runs). CI-timing and sandbox false alarms are excluded"
         )
 
     color_map = {r: _REPO_COLORS[i % len(_REPO_COLORS)] for i, r in enumerate(repos)}
@@ -402,7 +440,7 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
 
     svg = [
         f'<svg viewBox="0 0 {int(w)} {int(h)}" width="680" height="250" role="img" '
-        'aria-label="Weekly Serious PR Bugs Caught After Push by Repo" class="history-svg" data-chart-svg="weekly-pr-bugs">'
+        f'aria-label="{_e(aria_lbl)}" class="history-svg" data-chart-svg="weekly-pr-bugs">'
     ]
 
     base_y = pt + plot_h
@@ -424,7 +462,8 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
     for idx, bucket in enumerate(measured):
         cx = pl + slot_w * (idx + 0.5)
         bx = cx - bar_w / 2.0
-        lbl = str(bucket.get("week_label") or bucket.get("week") or "")
+        wkey = str(bucket.get("week") or "")
+        lbl = str(bucket.get("week_label") or wkey or "")
         tot = safe_int(bucket.get("total"), 0)
         by_repo = bucket.get("by_repo") if isinstance(bucket.get("by_repo"), dict) else {}
 
@@ -439,7 +478,7 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
             tip = f"{lbl} — {rname}: {cnt} serious P0/P1 bug{'s' if cnt != 1 else ''}"
             svg.append(
                 f'<rect x="{bx:.1f}" y="{seg_y:.1f}" width="{bar_w:.1f}" height="{max(1.0, seg_h):.1f}" '
-                f'rx="2" fill="{col}" data-week="{_e(lbl)}" data-repo="{_e(rname)}" data-count="{cnt}">'
+                f'rx="2" fill="{col}" data-week="{_e(lbl)}" data-iso-week="{_e(wkey)}" data-repo="{_e(rname)}" data-count="{cnt}">'
                 f'<title>{_e(tip)}</title></rect>'
             )
             curr_y = seg_y
@@ -447,7 +486,7 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
         svg.append(
             f'<text x="{cx:.1f}" y="{max(pt + 10.0, curr_y - 7.0):.1f}" text-anchor="middle" '
             f'class="plot-label" font-size="12" font-weight="600" '
-            f'data-week-label="{_e(lbl)}" data-week-total="{tot}">{tot}</text>'
+            f'data-week-label="{_e(lbl)}" data-iso-week="{_e(wkey)}" data-week-total="{tot}">{tot}</text>'
         )
         svg.append(
             f'<text x="{cx:.1f}" y="{base_y + 18:.1f}" text-anchor="middle" '
@@ -467,18 +506,18 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
 
     tot_noise_excl = sum(safe_int(b.get("timing_noise_excluded"), 0) for b in measured)
     noise_note = (
-        f" ({tot_noise_excl:,} CI-timing/sandbox false alarm{'s' if tot_noise_excl != 1 else ''} excluded across checkpoints)"
+        f" ({tot_noise_excl:,} CI-timing/sandbox false alarm{'s' if tot_noise_excl != 1 else ''} excluded{noise_scope})"
         if tot_noise_excl > 0
         else ""
     )
 
     return (
-        '<div class="chart-card" data-chart="weekly-pr-bugs">'
-        '<div class="chart-title">Serious PR Bugs Caught After Push by Repository</div>'
+        f'<div class="chart-card" data-chart="weekly-pr-bugs" data-pr-bugs-mode="{_e(mode)}">'
+        f'<div class="chart-title">{_e(chart_title)}</div>'
+        f'<p class="card-hint">{_e(caption_txt)}</p>'
         f'{legend_html}'
         f'<div class="plot-scroll">{"".join(svg)}</div>'
-        f'<p class="chart-foot">Counts only real critical and blocker (P0/P1) bugs caught after push. '
-        f'CI-timing and sandbox false alarms are excluded{_e(noise_note)}.</p>'
+        f'<p class="chart-foot">{_e(foot_lead)}{_e(noise_note)}.</p>'
         '</div>'
     )
 
@@ -562,10 +601,22 @@ def render_history_panel(history):
     )
 
     # 03: Cleaner PRs stacked bar chart
+    pr_bugs_mode = history.get("pr_bugs_mode")
     pr_bugs_html = _render_pr_bugs_stacked_svg(
         history.get("weekly_pr_bugs") or [],
         history.get("pr_bug_repos") or [],
+        pr_bugs_mode=pr_bugs_mode,
     )
+    if pr_bugs_mode == "snapshot_window":
+        pr_section_intro = (
+            "Serious P0/P1 bugs per snapshot window by repository "
+            "(rolling window totals; CI-timing false alarms excluded)."
+        )
+    else:
+        pr_section_intro = (
+            "Serious P0/P1 bugs caught after push each week by repository "
+            "(CI-timing false alarms excluded)."
+        )
 
     # 04: Fixes & Impact timeline
     fixes = history.get("fixes_timeline") or []
@@ -625,7 +676,7 @@ def render_history_panel(history):
         '  </section>\n'
         '  <section class="history-section" id="history-pr-bugs">\n'
         '    <h2 id="heading-history-pr-bugs">Are Fewer Serious Bugs Slipping Into PR Reviews?</h2>\n'
-        '    <p class="section-intro">Weekly count of real critical and blocker (P0/P1) bugs caught after push, broken down by repository. CI-timing and sandbox false alarms are excluded.</p>\n'
+        f'    <p class="section-intro">{_e(pr_section_intro)}</p>\n'
         f'    {pr_bugs_html}\n'
         '  </section>\n'
         '  <section class="history-section" id="history-fixes">\n'

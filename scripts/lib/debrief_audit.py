@@ -530,6 +530,15 @@ def _check_html(agg, html, findings):
                 _add_finding(findings, "delta_strip_fake_chats_on_unchanged", "delta_strip", f"unchanged run claimed new-chats={nc_entry.get('value')!r}")
                 delta_err = True
         elif has_diff:
+            dvis_low = insp.delta_visible_text.lower()
+            if "new chats" in dvis_low or "new pr catches" in dvis_low:
+                _add_finding(
+                    findings,
+                    "misleading_delta_strip_window_label",
+                    "delta_strip",
+                    "Delta Strip must label rolling-window changes as net window changes, not literal 'New chats' / 'New PR catches'",
+                )
+                delta_err = True
             kd = diff.get("kpi_deltas") if isinstance(diff.get("kpi_deltas"), dict) else {}
             nc_entry = insp.delta_metrics.get("new-chats")
             ts_kd = kd.get("top_level_sessions") if isinstance(kd.get("top_level_sessions"), dict) else {}

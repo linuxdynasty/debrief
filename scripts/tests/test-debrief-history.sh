@@ -375,7 +375,9 @@ def write_checkpoint_inputs(name, sessions_spec, hook_loads, api_prs, web_prs, b
     with open(os.path.join(cdir, "github", "acme__web.reviews.json"), "w", encoding="utf-8") as fh:
         json.dump({"schema_version": 1, "repo": "acme/web", "prs": web_prs}, fh)
 
-recent_iso = iso_from_epoch(now - 1800)
+cp1_pr_iso = iso_from_epoch(now - 14 * 86400)
+cp2_pr_iso = iso_from_epoch(now - 7 * 86400)
+cp3_pr_iso = iso_from_epoch(now - 1800)
 
 # Checkpoint 1 (Start):
 #   10 chats: 5 fix-a (3 err, 2 redir) + 5 fix-b (3 err, 1 redir)
@@ -396,7 +398,7 @@ write_checkpoint_inputs(
     ),
     api_prs=[
         {
-            "number": 1, "state": "MERGED", "created_at": recent_iso,
+            "number": 1, "state": "MERGED", "created_at": cp1_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P0", "category": "security-bypass", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
@@ -405,7 +407,7 @@ write_checkpoint_inputs(
             ],
         },
         {
-            "number": 2, "state": "MERGED", "created_at": recent_iso,
+            "number": 2, "state": "MERGED", "created_at": cp1_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P1", "category": "missing-coverage", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
@@ -415,14 +417,14 @@ write_checkpoint_inputs(
     ],
     web_prs=[
         {
-            "number": 10, "state": "MERGED", "created_at": recent_iso,
+            "number": 10, "state": "MERGED", "created_at": cp1_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P1", "category": "contract-mismatch", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
             ],
         },
         {
-            "number": 11, "state": "MERGED", "created_at": recent_iso,
+            "number": 11, "state": "MERGED", "created_at": cp1_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P2", "category": "general", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
@@ -454,7 +456,7 @@ write_checkpoint_inputs(
     ),
     api_prs=[
         {
-            "number": 3, "state": "MERGED", "created_at": recent_iso,
+            "number": 3, "state": "MERGED", "created_at": cp2_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P1", "category": "missing-coverage", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
@@ -462,19 +464,19 @@ write_checkpoint_inputs(
             ],
         },
         {
-            "number": 4, "state": "MERGED", "created_at": recent_iso,
+            "number": 4, "state": "MERGED", "created_at": cp2_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
     ],
     web_prs=[
         {
-            "number": 12, "state": "MERGED", "created_at": recent_iso,
+            "number": 12, "state": "MERGED", "created_at": cp2_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
         {
-            "number": 13, "state": "MERGED", "created_at": recent_iso,
+            "number": 13, "state": "MERGED", "created_at": cp2_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
@@ -505,26 +507,26 @@ write_checkpoint_inputs(
     ),
     api_prs=[
         {
-            "number": 5, "state": "MERGED", "created_at": recent_iso,
+            "number": 5, "state": "MERGED", "created_at": cp3_pr_iso,
             "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
             "threads": [
                 {"severity": "P1", "category": "correctness-boundary", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
             ],
         },
         {
-            "number": 6, "state": "MERGED", "created_at": recent_iso,
+            "number": 6, "state": "MERGED", "created_at": cp3_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
     ],
     web_prs=[
         {
-            "number": 14, "state": "MERGED", "created_at": recent_iso,
+            "number": 14, "state": "MERGED", "created_at": cp3_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
         {
-            "number": 15, "state": "MERGED", "created_at": recent_iso,
+            "number": 15, "state": "MERGED", "created_at": cp3_pr_iso,
             "reviews": [{"author": "bot", "state": "APPROVED", "reviewer_source": "human"}],
             "threads": [],
         },
@@ -637,7 +639,8 @@ else
 fi
 
 # Line-by-line ground-truth verification of EVERY claim in final-dashboard.html
-if python3 -B - "${MULTI_DIR}/agg3.json" "${MULTI_DIR}/final-dashboard.html" "${MULTI_DIR}/audit3.json" <<'PY'
+if python3 -B - "${MULTI_DIR}/agg3.json" "${MULTI_DIR}/final-dashboard.html" "${MULTI_DIR}/audit3.json" "${NOW_EP}" <<'PY'
+import datetime
 import json
 import re
 import sys
@@ -646,6 +649,7 @@ from html.parser import HTMLParser
 agg3 = json.load(open(sys.argv[1], encoding="utf-8"))
 html = open(sys.argv[2], encoding="utf-8").read()
 audit3 = json.load(open(sys.argv[3], encoding="utf-8"))
+now_ep = int(sys.argv[4])
 
 assert audit3["ok"] is True and audit3["checks_failed"] == 0, audit3
 
@@ -804,6 +808,9 @@ for gid in ("g-summary", "g-health", "g-work", "g-flow", "g-skills", "g-coach", 
 assert dom.delta_tiles["new-chats"]["value"] == "8", dom.delta_tiles
 assert dom.delta_tiles["new-pr-catches"]["value"] == "-1", dom.delta_tiles
 assert dom.delta_tiles["verified-fixes"]["value"] == "1", dom.delta_tiles
+assert "Chats in window" in vis and "+8 net" in vis and "12 → 20 in window" in vis
+assert "Serious PR bugs in window" in vis and "-1 net" in vis and "2 → 1 serious P0/P1 in window" in vis
+assert "New chats" not in vis and "New PR catches" not in vis
 assert dom.delta_tiles["errors-per-chat"]["prev"] == "1.5", dom.delta_tiles
 assert dom.delta_tiles["errors-per-chat"]["curr"] == "1", dom.delta_tiles
 assert dom.delta_tiles["errors-per-chat"]["value"] == "-0.5", dom.delta_tiles
@@ -851,14 +858,25 @@ assert dom.line_points["redirects-per-chat"] == [
     {"label": "Nov 24", "value": 0.25, "sessions": 20},
 ], dom.line_points["redirects-per-chat"]
 
-# G. Section 03: Inline SVG stacked bars match exact serious P0/P1 counts by repo AND strictly exclude 2 CI-timing false alarms!
-assert dom.pr_totals == [("Nov 10", 4), ("Nov 17", 2), ("Nov 24", 1)], dom.pr_totals
+# G. Section 03: Inline SVG stacked bars match exact per-PR event-week serious P0/P1 counts by repo AND strictly exclude 2 CI-timing false alarms!
+def _monday_lbl(ep):
+    dt = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc)
+    iy, iw, _ = dt.isocalendar()
+    mon = datetime.date.fromisocalendar(iy, iw, 1)
+    return f"{mon.strftime('%b')} {mon.day}"
+
+wk1_lbl = _monday_lbl(now_ep - 14 * 86400)
+wk2_lbl = _monday_lbl(now_ep - 7 * 86400)
+wk3_lbl = _monday_lbl(now_ep - 1800)
+assert 'data-pr-bugs-mode="event_week"' in html, "expected event_week mode when PR timestamps exist"
+assert "Serious P0/P1 bugs caught after push each week by repository (CI-timing false alarms excluded)" in vis
+assert dom.pr_totals == [(wk1_lbl, 4), (wk2_lbl, 2), (wk3_lbl, 1)], dom.pr_totals
 bars_map = {(b["week"], b["repo"]): b["count"] for b in dom.pr_bars}
 assert bars_map == {
-    ("Nov 10", "acme/api"): 3,
-    ("Nov 10", "acme/web"): 1,
-    ("Nov 17", "acme/api"): 2,
-    ("Nov 24", "acme/api"): 1,
+    (wk1_lbl, "acme/api"): 3,
+    (wk1_lbl, "acme/web"): 1,
+    (wk2_lbl, "acme/api"): 2,
+    (wk3_lbl, "acme/api"): 1,
 }, bars_map
 assert "2 CI-timing/sandbox false alarms excluded" in vis
 
@@ -1260,6 +1278,192 @@ then
 	ok "Fix Round 1 regression suite passed for all 10 findings (legacy honesty, SVG bounds, pending carry-forward, weekly footer, missing recorded_at, changepoint ordering, even Y-ticks)"
 else
 	no "Fix Round 1 regression suite"
+fi
+
+# ---------------------------------------------------------------------------
+# 7. Regression suite for Fix Round 2 (PR #65 Codex P2 findings)
+# ---------------------------------------------------------------------------
+if python3 -B - "${LIB}" "${TMP}/reg2" "${MULTI_DIR}/agg3.json" <<'PY'
+import json
+import os
+import sys
+
+lib_dir, work, agg3_path = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, lib_dir)
+os.makedirs(work, exist_ok=True)
+
+from debrief_audit import audit_report
+from debrief_diff import build_snapshot
+from debrief_history import build_delta_strip, build_history_model
+from debrief_render import render_html
+from debrief_render_history import render_delta_strip, render_history_panel
+from debrief_reviews import review_escape_stats
+
+# R2-1: Delta Strip honest net window delta (negative, zero, positive) + debrief audit pass + mutant guard
+agg_neg = json.load(open(agg3_path, encoding="utf-8"))
+agg_neg["diff_from_prev"]["kpi_deltas"]["top_level_sessions"] = {"prev": 40, "curr": 38, "delta": -2, "improved": None}
+agg_neg["diff_from_prev"]["kpi_deltas"]["serious_pr_bugs"] = {"prev": 5, "curr": 3, "delta": -2, "improved": True}
+ds_neg = build_delta_strip(agg_neg)
+assert ds_neg is not None and ds_neg["is_net_window_delta"] is True, ds_neg
+assert ds_neg["new_chats"] == -2 and ds_neg["prev_chats"] == 40 and ds_neg["curr_chats"] == 38, ds_neg
+assert ds_neg["new_pr_catches"] == -2 and ds_neg["prev_pr_catches"] == 5 and ds_neg["curr_pr_catches"] == 3, ds_neg
+ds_neg_html = render_delta_strip(ds_neg)
+assert "Chats in window" in ds_neg_html and "-2 net" in ds_neg_html and "40 &rarr; 38 in window" in ds_neg_html, ds_neg_html
+assert "Serious PR bugs in window" in ds_neg_html and "5 &rarr; 3 serious P0/P1 in window" in ds_neg_html, ds_neg_html
+assert "New chats" not in ds_neg_html and "New PR catches" not in ds_neg_html, ds_neg_html
+
+# Zero net window change (e.g. 1 added + 1 aged out = 0 net)
+ds_zero = build_delta_strip({
+    "meta": {"top_level_sessions": 40},
+    "diff_from_prev": {
+        "prev_snapshot_id": "snap-prev",
+        "prev_recorded_at": "2026-11-10T10:00:00Z",
+        "kpi_deltas": {
+            "top_level_sessions": {"prev": 40, "curr": 40, "delta": 0, "improved": None},
+            "serious_pr_bugs": {"prev": 3, "curr": 3, "delta": 0, "improved": None},
+        },
+    },
+})
+ds_zero_html = render_delta_strip(ds_zero)
+assert ds_zero["is_net_window_delta"] is True
+assert ">0 net<" in ds_zero_html and "40 &rarr; 40 in window" in ds_zero_html, ds_zero_html
+
+# Full render + debrief audit with negative net turnover passes with 0 findings
+hist_neg = build_history_model(agg_neg, snapshots=[])
+html_neg = render_html(agg_neg, history=hist_neg)
+assert "-2 net" in html_neg and "Chats in window" in html_neg
+aud_neg = audit_report(agg_neg, html=html_neg)
+assert aud_neg["ok"] is True and aud_neg["checks_failed"] == 0, aud_neg
+# Mutant: reverting label to literal 'New chats' MUST fail debrief audit
+aud_bad_lbl = audit_report(agg_neg, html=html_neg.replace("Chats in window", "New chats"))
+assert not aud_bad_lbl["ok"] and "misleading_delta_strip_window_label" in {f["code"] for f in aud_bad_lbl["findings"]}, aud_bad_lbl
+
+# R2-2: True per-week PR bucketing (debrief_reviews -> build_snapshot -> build_history_model -> render_history_panel)
+# Two overlapping 30-day snapshots containing the SAME P1 PR from 2026-W45 MUST count it ONCE in 2026-W45
+# (NOT duplicated into 2026-W46!) while strictly excluding CI-timing false alarms.
+rev_w45_path = os.path.join(work, "rev-w45.json")
+with open(rev_w45_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "schema_version": 1,
+        "repo": "acme/api",
+        "prs": [
+            {
+                "number": 42,
+                "state": "MERGED",
+                "merged_at": "2026-11-04T15:00:00Z",  # 2026-W45
+                "created_at": "2026-11-03T10:00:00Z",
+                "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
+                "threads": [
+                    {"severity": "P1", "category": "correctness-boundary", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
+                    {"severity": "P1", "category": "runtime-proof-gap", "is_timing_noise": True, "reply_count": 0, "is_resolved": False},
+                    {"severity": "P2", "category": "general", "is_timing_noise": False, "reply_count": 0, "is_resolved": False},
+                ],
+            }
+        ],
+    }, fh)
+
+rev_s1 = review_escape_stats([rev_w45_path])
+assert rev_s1["weekly_serious_by_repo"] == {"2026-W45": {"acme/api": 1}}, rev_s1["weekly_serious_by_repo"]
+assert rev_s1["weekly_timing_noise_p1"] == {"2026-W45": 1}, rev_s1["weekly_timing_noise_p1"]
+
+snap_ov1 = build_snapshot(
+    {
+        "meta": {"top_level_sessions": 10, "scope": {"scope_key": "ov30", "days": 30}},
+        "by_harness": {"claude": {"sessions": 10, "errors": 10}},
+        "review_escapes": rev_s1,
+    },
+    snapshot_id="snap-ov-1",
+)
+snap_ov1["recorded_at"] = "2026-11-10T10:00:00+00:00"  # 2026-W46
+snap_ov1["run_fingerprint"] = "ov-fp-1"
+assert snap_ov1["review_summary"]["weekly_serious_by_repo"] == {"2026-W45": {"acme/api": 1}}, snap_ov1["review_summary"]
+
+# Snapshot 2 taken 1 week later (2026-W47) with overlapping 30-day window containing the EXACT SAME PR #42 from 2026-W45
+snap_ov2 = build_snapshot(
+    {
+        "meta": {"top_level_sessions": 14, "scope": {"scope_key": "ov30", "days": 30}},
+        "by_harness": {"claude": {"sessions": 14, "errors": 7}},
+        "review_escapes": rev_s1,
+    },
+    snapshot_id="snap-ov-2",
+)
+snap_ov2["recorded_at"] = "2026-11-17T10:00:00+00:00"  # 2026-W47
+snap_ov2["run_fingerprint"] = "ov-fp-2"
+
+h_ov = build_history_model({"meta": {"scope": {"scope_key": "ov30", "days": 30}}}, snapshots=[snap_ov1, snap_ov2])
+assert h_ov["pr_bugs_mode"] == "event_week", h_ov
+assert len(h_ov["weekly_pr_bugs"]) == 1, f"overlapping 30d snapshots duplicated PR across weeks: {h_ov['weekly_pr_bugs']}"
+b0 = h_ov["weekly_pr_bugs"][0]
+assert b0["week"] == "2026-W45" and b0["total"] == 1 and b0["by_repo"] == {"acme/api": 1} and b0["timing_noise_excluded"] == 1, b0
+panel_ov = render_history_panel(h_ov)
+assert 'data-pr-bugs-mode="event_week"' in panel_ov, panel_ov
+assert "Serious P0/P1 bugs caught after push each week by repository (CI-timing false alarms excluded)" in panel_ov, panel_ov
+assert "rolling window totals" not in panel_ov, panel_ov
+assert "1 CI-timing/sandbox false alarm excluded" in panel_ov, panel_ov
+
+# Partial boundary week aging out: full-week coverage in snap_a beats partial aged-out coverage in snap_b
+snap_cov_a = {
+    "snapshot_id": "snap-cov-a",
+    "recorded_at": "2026-11-10T10:00:00+00:00",  # window [Oct 11, Nov 10] -> covers 100% of 2026-W43 (Oct 19-25)
+    "run_fingerprint": "cov-a",
+    "scope": {"scope_key": "cov30", "days": 30},
+    "kpis": {"top_level_sessions": 10, "total_errors": 20, "redirect_goal": 5, "review_prs_reviewed": 4, "serious_pr_bugs": 4},
+    "review_summary": {
+        "prs_reviewed": 4,
+        "weekly_serious_by_repo": {"2026-W43": {"acme/api": 3}, "2026-W45": {"acme/api": 1}},
+        "weekly_timing_noise_p1": {"2026-W43": 0, "2026-W45": 1},
+    },
+}
+snap_cov_b = {
+    "snapshot_id": "snap-cov-b",
+    "recorded_at": "2026-11-22T10:00:00+00:00",  # window [Oct 23, Nov 22] -> only covers partial 2026-W43
+    "run_fingerprint": "cov-b",
+    "scope": {"scope_key": "cov30", "days": 30},
+    "kpis": {"top_level_sessions": 12, "total_errors": 12, "redirect_goal": 3, "review_prs_reviewed": 4, "serious_pr_bugs": 4},
+    "review_summary": {
+        "prs_reviewed": 4,
+        "weekly_serious_by_repo": {"2026-W43": {"acme/api": 1}, "2026-W45": {"acme/api": 1}, "2026-W46": {"acme/web": 2}},
+        "weekly_timing_noise_p1": {"2026-W43": 0, "2026-W45": 1, "2026-W46": 0},
+    },
+}
+h_cov = build_history_model({"meta": {"scope": {"scope_key": "cov30", "days": 30}}}, snapshots=[snap_cov_a, snap_cov_b])
+assert h_cov["pr_bugs_mode"] == "event_week"
+cov_by_wk = {b["week"]: b for b in h_cov["weekly_pr_bugs"]}
+assert cov_by_wk["2026-W43"]["by_repo"] == {"acme/api": 3, "acme/web": 0}, cov_by_wk
+assert cov_by_wk["2026-W45"]["by_repo"] == {"acme/api": 1, "acme/web": 0}, cov_by_wk
+assert cov_by_wk["2026-W46"]["by_repo"] == {"acme/api": 0, "acme/web": 2}, cov_by_wk
+
+# R2-3: Snapshot-window fallback when weekly_serious_by_repo is absent (older/synthetic snapshots)
+snap_win1 = {
+    "snapshot_id": "snap-win-1",
+    "recorded_at": "2026-11-10T10:00:00+00:00",
+    "run_fingerprint": "win-1",
+    "scope": {"scope_key": "win30", "days": 30},
+    "kpis": {"top_level_sessions": 10, "total_errors": 20, "redirect_goal": 5, "review_prs_reviewed": 5, "serious_pr_bugs": 4},
+    "serious_pr_bugs_by_repo": {"acme/api": 3, "acme/web": 1},
+    "review_summary": {"prs_reviewed": 5, "serious_by_repo": {"acme/api": 3, "acme/web": 1}, "timing_noise_p1": 1},
+}
+snap_win2 = {
+    "snapshot_id": "snap-win-2",
+    "recorded_at": "2026-11-17T10:00:00+00:00",
+    "run_fingerprint": "win-2",
+    "scope": {"scope_key": "win30", "days": 30},
+    "kpis": {"top_level_sessions": 12, "total_errors": 12, "redirect_goal": 3, "review_prs_reviewed": 5, "serious_pr_bugs": 2},
+    "serious_pr_bugs_by_repo": {"acme/api": 2, "acme/web": 0},
+    "review_summary": {"prs_reviewed": 5, "serious_by_repo": {"acme/api": 2, "acme/web": 0}, "timing_noise_p1": 0},
+}
+h_win = build_history_model({"meta": {"scope": {"scope_key": "win30", "days": 30}}}, snapshots=[snap_win1, snap_win2])
+assert h_win["pr_bugs_mode"] == "snapshot_window", h_win
+assert [(b["week_label"], b["total"]) for b in h_win["weekly_pr_bugs"]] == [("Nov 10", 4), ("Nov 17", 2)], h_win["weekly_pr_bugs"]
+panel_win = render_history_panel(h_win)
+assert 'data-pr-bugs-mode="snapshot_window"' in panel_win, panel_win
+assert "Serious P0/P1 bugs per snapshot window by repository (rolling window totals; CI-timing false alarms excluded)" in panel_win, panel_win
+assert "caught after push each week" not in panel_win, panel_win
+PY
+then
+	ok "Fix Round 2 regression suite passed (honest net window deltas + negative turnover, deduplicated per-PR event-week bucketing, snapshot-window fallback copy)"
+else
+	no "Fix Round 2 regression suite"
 fi
 
 echo ""

@@ -577,6 +577,33 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
                 serious_by_repo[rev_repos[0]] = tot_serious
             elif tot_serious > 0:
                 serious_by_repo["workspace"] = tot_serious
+        raw_weekly = rev_obj.get("weekly_serious_by_repo")
+        weekly_serious_by_repo = None
+        if isinstance(raw_weekly, dict):
+            cleaned_weekly = {}
+            for wk, rmap in sorted(raw_weekly.items()):
+                wkey = str(wk or "").strip()
+                if not wkey or not isinstance(rmap, dict):
+                    continue
+                clean_rmap = {
+                    str(rk).strip(): max(0, safe_int(rv, 0))
+                    for rk, rv in sorted(rmap.items())
+                    if str(rk).strip()
+                }
+                if clean_rmap:
+                    cleaned_weekly[wkey] = clean_rmap
+            if cleaned_weekly:
+                weekly_serious_by_repo = cleaned_weekly
+
+        raw_weekly_noise = rev_obj.get("weekly_timing_noise_p1")
+        weekly_timing_noise_p1 = None
+        if isinstance(raw_weekly_noise, dict) and weekly_serious_by_repo:
+            weekly_timing_noise_p1 = {
+                str(wk).strip(): max(0, safe_int(cnt, 0))
+                for wk, cnt in sorted(raw_weekly_noise.items())
+                if str(wk).strip() in weekly_serious_by_repo
+            }
+
         serious_pr_bugs_by_repo = serious_by_repo
         review_summary = {
             "prs_reviewed": safe_int(rev_obj.get("prs_reviewed"), 0),
@@ -587,6 +614,10 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             "timing_noise_p1": safe_int(rev_obj.get("timing_noise_p1"), 0),
             "serious_by_repo": serious_by_repo,
         }
+        if weekly_serious_by_repo is not None:
+            review_summary["weekly_serious_by_repo"] = weekly_serious_by_repo
+        if weekly_timing_noise_p1 is not None:
+            review_summary["weekly_timing_noise_p1"] = weekly_timing_noise_p1
 
     acct_summary = []
     for row in ((agg.get("diff_from_prev") or {}).get("accountability") or []):

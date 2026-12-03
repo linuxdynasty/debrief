@@ -55,6 +55,25 @@ def _short_date(raw_ts):
     return s[:10]
 
 
+def _iso_week_monday(wkey):
+    """Return datetime.date for Monday of ISO week 'YYYY-Www', or None."""
+    s = str(wkey or "").strip()
+    if len(s) == 8 and s[4:6] == "-W":
+        try:
+            return datetime.date.fromisocalendar(int(s[:4]), int(s[6:8]), 1)
+        except ValueError:
+            return None
+    return None
+
+
+def _iso_week_monday_label(wkey):
+    """Convert ISO week key 'YYYY-Www' into a concise Monday short label like 'Nov 2'."""
+    mon = _iso_week_monday(wkey)
+    if mon is not None:
+        return f"{mon.strftime('%b')} {mon.day}"
+    return str(wkey or "")
+
+
 def _iso_week_key(raw_ts):
     """Return ('YYYY-Www', Monday short label) for an ISO timestamp, or (None, '')."""
     ep = ts_to_epoch(str(raw_ts or "").strip())
@@ -110,6 +129,17 @@ def _legacy_snapshot_signature(snap):
         rev_sum = snap.get("review_summary") if isinstance(snap.get("review_summary"), dict) else {}
         rev_by_repo = rev_sum.get("serious_by_repo") if isinstance(rev_sum.get("serious_by_repo"), dict) else {}
     rev_sig = tuple(sorted((str(k), safe_int(v, 0)) for k, v in rev_by_repo.items()))
+    rev_sum_obj = snap.get("review_summary") if isinstance(snap.get("review_summary"), dict) else {}
+    wk_rev = rev_sum_obj.get("weekly_serious_by_repo") if isinstance(rev_sum_obj.get("weekly_serious_by_repo"), dict) else None
+    wk_sig = (
+        tuple(
+            (str(wk), tuple(sorted((str(r), safe_int(c, 0)) for r, c in rmap.items())))
+            for wk, rmap in sorted(wk_rev.items())
+            if isinstance(rmap, dict)
+        )
+        if wk_rev
+        else ()
+    )
     recs_sig = tuple(
         sorted(
             (str(r.get("rec_id") or ""), str(r.get("target") or ""), str(r.get("target_sha") or ""))
@@ -132,7 +162,7 @@ def _legacy_snapshot_signature(snap):
         kpis.get("clean_prs_pct"),
         kpis.get("skills_self_loaded_pct"),
     )
-    return (scope_key, heads, kpi_sig, rev_sig, recs_sig)
+    return (scope_key, heads, kpi_sig, rev_sig, wk_sig, recs_sig)
 
 
 def _snapshots_are_equivalent(prev_snap, curr_snap):
@@ -313,6 +343,105 @@ def _snap_serious_pr_bugs(snap):
         return {}, prs_rev, timing_excl
 
     return None, 0, timing_excl
+
+
+def _snap_weekly_serious_pr_bugs(snap):
+    """Return (weekly_by_repo_or_None, weekly_timing_noise_dict) from a snapshot's per-PR event-week map."""
+    rev_sum = snap.get("review_summary") if isinstance(snap.get("review_summary"), dict) else {}
+    raw = rev_sum.get("weekly_serious_by_repo")
+    if not isinstance(raw, dict):
+        raw = snap.get("weekly_serious_by_repo")
+    if not isinstance(raw, dict) or not raw:
+        return None, {}
+    cleaned = {}
+    for wk, rmap in sorted(raw.items()):
+        wkey = str(wk or "").strip()
+        if not wkey or not isinstance(rmap, dict):
+            continue
+        clean_rmap = {
+            str(rk).strip(): max(0, safe_int(rv, 0))
+            for rk, rv in sorted(rmap.items())
+            if str(rk).strip()
+        }
+        if clean_rmap:
+            cleaned[wkey] = clean_rmap
+    if not cleaned:
+        return None, {}
+    raw_noise = rev_sum.get("weekly_timing_noise_p1")
+    if not isinstance(raw_noise, dict):
+        raw_noise = snap.get("weekly_timing_noise_p1")
+    noise_map = {}
+    if isinstance(raw_noise, dict):
+        for wk, cnt in raw_noise.items():
+            wkey = str(wk or "").strip()
+            if wkey in cleaned:
+                noise_map[wkey] = max(0, safe_int(cnt, 0))
+    return cleaned, noise_map
+
+
+def _snapshot_week_coverage(snap, wkey):
+    """Estimate how many seconds of ISO week wkey fall inside snap's rolling window."""
+    mon = _iso_week_monday(wkey)
+    rec_ep = ts_to_epoch(snap.get("recorded_at"))
+    if mon is None or rec_ep is None:
+        return 0.0
+    wk_start = datetime.datetime(mon.year, mon.month, mon.day, tzinfo=datetime.timezone.utc).timestamp()
+    wk_end = wk_start + 7.0 * 86400.0
+    scope = snap.get("scope") if isinstance(snap.get("scope"), dict) else {}
+    if scope.get("all_time"):
+        win_start = float("-inf")
+    elif isinstance(scope.get("days"), (int, float)) and scope["days"] > 0:
+        win_start = rec_ep - float(scope["days"]) * 86400.0
+    else:
+        win_start = float("-inf")
+    overlap = min(wk_end, rec_ep) - max(wk_start, win_start)
+    return max(0.0, overlap)
+
+
+def _build_weekly_pr_bugs_from_events(deduped):
+    """Merge true per-PR event-week serious P0/P1 counts across snapshots without double-counting."""
+    best_cell = {}   # (wkey, repo) -> ((coverage_s, snap_idx), count)
+    best_noise = {}  # wkey -> ((coverage_s, snap_idx), noise_count)
+    all_weeks = set()
+    all_repos = set()
+
+    for idx, snap in enumerate(deduped):
+        wk_map, noise_map = _snap_weekly_serious_pr_bugs(snap)
+        if not wk_map:
+            continue
+        for wkey, rmap in wk_map.items():
+            all_weeks.add(wkey)
+            cov = _snapshot_week_coverage(snap, wkey)
+            rank = (round(cov, 1), idx)
+            for rname, cnt in rmap.items():
+                all_repos.add(rname)
+                cell_key = (wkey, rname)
+                prev = best_cell.get(cell_key)
+                if prev is None or rank >= prev[0]:
+                    best_cell[cell_key] = (rank, cnt)
+            if wkey in noise_map:
+                prev_n = best_noise.get(wkey)
+                if prev_n is None or rank >= prev_n[0]:
+                    best_noise[wkey] = (rank, noise_map[wkey])
+
+    if not all_weeks:
+        return [], []
+
+    sorted_repos = sorted(all_repos)
+    weekly_pr_bugs = []
+    for wkey in sorted(all_weeks):
+        by_repo = {
+            rname: best_cell[(wkey, rname)][1] if (wkey, rname) in best_cell else 0
+            for rname in sorted_repos
+        }
+        weekly_pr_bugs.append({
+            "week": wkey,
+            "week_label": _iso_week_monday_label(wkey),
+            "total": sum(by_repo.values()),
+            "by_repo": by_repo,
+            "timing_noise_excluded": best_noise[wkey][1] if wkey in best_noise else 0,
+        })
+    return weekly_pr_bugs, sorted_repos
 
 
 def _trajectory_metric(start_val, now_val, lower_is_better=True, decimals=2):
@@ -518,7 +647,7 @@ def _build_fixes_timeline(deduped, agg):
 def _build_weekly_buckets(deduped):
     """Group checkpoints into chronological weekly buckets (or per-checkpoint points if all in 1 ISO week)."""
     if not deduped:
-        return [], [], [], "checkpoint"
+        return [], [], [], "checkpoint", None
 
     week_pairs = [_iso_week_key(s.get("recorded_at")) for s in deduped]
     distinct_weeks = {wk for wk, _ in week_pairs if wk}
@@ -560,10 +689,6 @@ def _build_weekly_buckets(deduped):
             grouped.append((wk or f"run-{idx + 1}", lbl, snap))
 
     weekly_mistakes = []
-    weekly_pr_bugs = []
-    has_any_pr_data = False
-    all_repos = set()
-
     for wkey, lbl, snap in grouped:
         epc = _snap_errors_per_chat(snap)
         rpc = _snap_redirects_per_chat(snap)
@@ -576,6 +701,17 @@ def _build_weekly_buckets(deduped):
             "redirects_per_chat": rpc,
             "sessions": sess,
         })
+
+    # Prefer true per-PR event-week buckets when snapshots persist weekly_serious_by_repo
+    event_weekly, event_repos = _build_weekly_pr_bugs_from_events(deduped)
+    if event_weekly:
+        return weekly_mistakes, event_weekly, event_repos, granularity, "event_week"
+
+    # Fallback: older/synthetic snapshots that only carry rolling snapshot-window totals
+    weekly_pr_bugs = []
+    has_any_pr_data = False
+    all_repos = set()
+    for wkey, lbl, snap in grouped:
         by_repo, prs_rev, timing_excl = _snap_serious_pr_bugs(snap)
         if by_repo is not None:
             has_any_pr_data = True
@@ -592,14 +728,14 @@ def _build_weekly_buckets(deduped):
             })
 
     if not has_any_pr_data:
-        return weekly_mistakes, [], [], granularity
+        return weekly_mistakes, [], [], granularity, None
 
     sorted_repos = sorted(all_repos)
     for bucket in weekly_pr_bugs:
         for rname in sorted_repos:
             bucket["by_repo"].setdefault(rname, 0)
         bucket["total"] = sum(bucket["by_repo"].values())
-    return weekly_mistakes, weekly_pr_bugs, sorted_repos, granularity
+    return weekly_mistakes, weekly_pr_bugs, sorted_repos, granularity, "snapshot_window"
 
 
 def build_delta_strip(agg, prev_snap=None):
@@ -624,8 +760,11 @@ def build_delta_strip(agg, prev_snap=None):
     if unchanged:
         return {
             "unchanged": True,
+            "is_net_window_delta": True,
             "prev_date": prev_date,
             "new_chats": 0,
+            "prev_chats": None,
+            "curr_chats": None,
             "new_pr_catches": 0,
             "prev_pr_catches": None,
             "curr_pr_catches": None,
@@ -636,15 +775,19 @@ def build_delta_strip(agg, prev_snap=None):
 
     kd = (diff.get("kpi_deltas") or {}) if has_diff else {}
 
-    # 1. New chats (exact integer delta in top_level_sessions)
+    # 1. Net window change in chats (exact integer delta in top_level_sessions across rolling windows)
     new_chats = None
+    prev_chats = None
+    curr_chats = None
     ts_kd = kd.get("top_level_sessions") if isinstance(kd.get("top_level_sessions"), dict) else {}
     if ts_kd.get("prev") is not None and ts_kd.get("curr") is not None:
-        new_chats = safe_int(ts_kd["curr"], 0) - safe_int(ts_kd["prev"], 0)
+        prev_chats = safe_int(ts_kd["prev"], 0)
+        curr_chats = safe_int(ts_kd["curr"], 0)
+        new_chats = curr_chats - prev_chats
     elif isinstance(prev_snap, dict) and isinstance(prev_snap.get("kpis"), dict):
-        prev_top = _snap_sessions(prev_snap)
-        curr_top = safe_int(meta.get("top_level_sessions"), safe_int(meta.get("total_sessions"), 0))
-        new_chats = curr_top - prev_top
+        prev_chats = _snap_sessions(prev_snap)
+        curr_chats = safe_int(meta.get("top_level_sessions"), safe_int(meta.get("total_sessions"), 0))
+        new_chats = curr_chats - prev_chats
 
     # 2. New serious P0/P1 PR catches (strictly excluding CI-timing noise and P2/P3)
     new_pr_catches = None
@@ -723,8 +866,11 @@ def build_delta_strip(agg, prev_snap=None):
 
     return {
         "unchanged": False,
+        "is_net_window_delta": True,
         "prev_date": prev_date,
         "new_chats": new_chats,
+        "prev_chats": prev_chats,
+        "curr_chats": curr_chats,
         "new_pr_catches": new_pr_catches,
         "prev_pr_catches": prev_pr_catches,
         "curr_pr_catches": curr_pr_catches,
@@ -799,6 +945,7 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
             "weekly_mistakes": [],
             "weekly_pr_bugs": [],
             "pr_bug_repos": [],
+            "pr_bugs_mode": None,
             "bucket_granularity": "checkpoint",
             "fixes_timeline": [],
         }
@@ -828,7 +975,7 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "fixes_verified": fixes_verified,
     }
 
-    weekly_mistakes, weekly_pr_bugs, pr_bug_repos, bucket_granularity = _build_weekly_buckets(deduped)
+    weekly_mistakes, weekly_pr_bugs, pr_bug_repos, bucket_granularity, pr_bugs_mode = _build_weekly_buckets(deduped)
 
     return {
         "has_history": True,
@@ -839,6 +986,7 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "weekly_mistakes": weekly_mistakes,
         "weekly_pr_bugs": weekly_pr_bugs,
         "pr_bug_repos": pr_bug_repos,
+        "pr_bugs_mode": pr_bugs_mode,
         "bucket_granularity": bucket_granularity,
         "fixes_timeline": fixes_timeline,
     }
