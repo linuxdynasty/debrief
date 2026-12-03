@@ -1174,6 +1174,35 @@ sc_out = compute_routing_scorecard(metas_sc, review_escapes=rev_sc, failure_evid
 inv = next(r for r in sc_out["recommendations"] if r["action"] == "INVESTIGATE")
 assert inv["evidence_packet"]["escaped_pr_categories"] == {"false-green-proof": 4}, inv["evidence_packet"]
 assert inv["evidence_packet"]["top_failures"] == [], inv["evidence_packet"]
+
+# 13d. Worktree project paths normalize to the owning repository; synthetic/temp paths produce empty repo tags.
+metas_wt = {
+    "opencode__wt1": {
+        "id": "wt1", "harness": "opencode", "project": "/Users/dev/eshu/.claude/worktrees/drive-1",
+        "primary_model": "qwen3-flash", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "qwen3-flash"}],
+    },
+    "opencode__wt2": {
+        "id": "wt2", "harness": "opencode", "project": "/Users/dev/eshu-wt/feat-branch",
+        "primary_model": "qwen3-flash", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "qwen3-flash"}],
+    },
+    "claude__tmp1": {
+        "id": "tmp1", "harness": "claude", "project": "/tmp/scratch-xyz",
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "claude-haiku-4-5"}],
+    },
+}
+sc_wt = compute_routing_scorecard(metas_wt)
+wt_by_id = {u["session_id"]: u["repo"] for u in sc_wt["unchecked_side_effects"]}
+assert wt_by_id["wt1"] == "eshu" and wt_by_id["wt2"] == "eshu", wt_by_id
+assert wt_by_id["tmp1"] == "", wt_by_id
+rec_by_h = {r["harness"]: r for r in sc_wt["recommendations"] if r["action"] == "ADD_CHECK"}
+assert rec_by_h["opencode"]["repo"] == "eshu", rec_by_h["opencode"]
+assert rec_by_h["claude"]["repo"] == "", rec_by_h["claude"]
 PY
 then
 	ok "brief signal-quality upgrades: repo tags, no general guard, main-only/rate-gated repo CREATE, branch-guard false positives, INVESTIGATE escape classes, and repo-agnostic coaching"

@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import safe_float, safe_int, safe_key, ts_to_epoch  # noqa: E402
+from debrief_insights import _SYNTHETIC_REPOS, normalize_repo_name  # noqa: E402
 from debrief_reviews import session_has_pr_join_signal  # noqa: E402
 from debrief_routing import (  # noqa: E402
     VALID_TASK_SHAPES,
@@ -28,6 +29,19 @@ from debrief_routing_recs import (  # noqa: E402, F401
     _wilson_ci,
 )
 from debrief_topology import build_session_tree  # noqa: E402
+
+
+def _normalized_repo(k, m, metas_dict, parent_of):
+    """Return normalized owning repository name for a session, or '' for synthetic/temp paths."""
+    repo = normalize_repo_name(m.get("project") or "")
+    if repo in ("(subagent sandbox)", "(no repo recorded)"):
+        pk = parent_of.get(k)
+        parent = metas_dict.get(pk) if pk else None
+        if isinstance(parent, dict):
+            parent_repo = normalize_repo_name(parent.get("project") or "")
+            if parent_repo not in _SYNTHETIC_REPOS:
+                repo = parent_repo
+    return "" if repo in _SYNTHETIC_REPOS else repo
 
 
 def _meta_epochs(meta):
@@ -503,7 +517,7 @@ def compute_routing_scorecard(
                     unchecked.append({
                         "session_id": sid,
                         "harness": harness,
-                        "repo": os.path.basename(str(m.get("project") or "").rstrip("/")),
+                        "repo": _normalized_repo(k, m, metas_dict, parent_of),
                         "model": se_model,
                         "model_tier": "fast",
                         "tier_source": se_tier_src,
