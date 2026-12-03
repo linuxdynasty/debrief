@@ -1203,6 +1203,39 @@ assert wt_by_id["tmp1"] == "", wt_by_id
 rec_by_h = {r["harness"]: r for r in sc_wt["recommendations"] if r["action"] == "ADD_CHECK"}
 assert rec_by_h["opencode"]["repo"] == "eshu", rec_by_h["opencode"]
 assert rec_by_h["claude"]["repo"] == "", rec_by_h["claude"]
+
+# 13e. Exact threshold pins: CREATE rate gate (0.5 err/sess) and ADD_CHECK single-heuristic P1/P2 edges.
+r_below = build_skill_recommendations(
+    [], [{"repo": "quiet-repo", "main_sessions": 50, "unattributed_main_sessions": 50, "unattributed_main_errors": 24, "unattributed_redirects": 0, "unattributed_debugging": 0, "top_skills": []}],
+    {}, {}, 30,
+)
+assert not any(r["target"] == "quiet-repo workflow skill" for r in r_below), r_below
+r_above = build_skill_recommendations(
+    [], [{"repo": "noisy-repo", "main_sessions": 50, "unattributed_main_sessions": 50, "unattributed_main_errors": 30, "unattributed_redirects": 0, "unattributed_debugging": 0, "top_skills": []}],
+    {}, {}, 30,
+)
+assert any(r["target"] == "noisy-repo workflow skill" for r in r_above), r_above
+
+def _add_check_priority(total_sessions, sessions, review_escapes):
+    b = build_agent_brief({
+        "meta": {"total_sessions": total_sessions, "top_level_sessions": total_sessions},
+        "model_routing": {
+            "sessions_analyzed": total_sessions,
+            "recommendations": [{
+                "action": "ADD_CHECK", "priority": "P1", "harness": "opencode", "repo": "eshu",
+                "model": "qwen3-flash", "tier_source": "heuristic", "sessions": sessions,
+                "target": "opencode:qwen3-flash (irreversible_side_effect)",
+                "reason": "ran git push", "suggestion": "Add check.",
+                "evidence_packet": {"check_failures": 0, "review_escapes": review_escapes, "top_failures": []},
+            }],
+        },
+    })
+    return next(a["priority"] for a in b["priority_actions"] if a["kind"] == "model_routing_add_check")
+
+assert _add_check_priority(50, 1, 0) == "P2"
+assert _add_check_priority(49, 1, 0) == "P1"
+assert _add_check_priority(50, 2, 0) == "P1"
+assert _add_check_priority(50, 1, 1) == "P1"
 PY
 then
 	ok "brief signal-quality upgrades: repo tags, no general guard, main-only/rate-gated repo CREATE, branch-guard false positives, INVESTIGATE escape classes, and repo-agnostic coaching"
