@@ -281,7 +281,7 @@ def rollup_failure_evidence(metas, top_global=12, top_per_group=5):
             rec = min(cnt, max(0, safe_int(ev.get("recovered"), 0)))
             tool = str(ev.get("tool") or "unknown").strip().lower() or "unknown"
             cmd = str(ev.get("command") or tool).strip() or tool
-            sig = (tool, cat, cmd, _humanize_dict_error(str(ev.get("reason") or "").strip()))
+            sig = (tool, cat, cmd, sanitize_error_reason(str(ev.get("reason") or "").strip()))
 
             clean_models = Counter()
             for m, v in (ev.get("models") if isinstance(ev.get("models"), dict) else {}).items():

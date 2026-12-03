@@ -104,6 +104,7 @@ jobs:
             "scripts/debrief.sh"
             "scripts/assets/report.css"
             "scripts/assets/report.js"
+            "scripts/lib/debrief_audit.py"
             "scripts/lib/debrief_briefing.py"
             "scripts/lib/debrief_evidence.py"
             "scripts/lib/debrief_format.py"
