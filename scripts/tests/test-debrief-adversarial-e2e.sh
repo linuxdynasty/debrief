@@ -448,7 +448,7 @@ else
 	no "negative mutant tests for debrief audit"
 fi
 
-# 3. CLI fail-closed behavior (missing files / non-zero exit on audit failure)
+# 3. CLI fail-closed behavior (missing files / zero-byte --html / non-zero exit on audit failure)
 if (
 	set +e
 	bash "${DEBRIEF}" audit --aggregate "${TMP}/does-not-exist.json" >/dev/null 2>&1
@@ -456,11 +456,14 @@ if (
 	echo '{"meta": {"total_sessions": 5}, "by_harness": {"claude": {"sessions": 99}}}' > "${TMP}/bad-agg.json"
 	bash "${DEBRIEF}" audit --aggregate "${TMP}/bad-agg.json" >/dev/null 2>&1
 	rc_fail=$?
+	: > "${TMP}/empty.html"
+	bash "${DEBRIEF}" audit --aggregate "${TMP}/agg2.json" --html "${TMP}/empty.html" >/dev/null 2>&1
+	rc_empty_html=$?
 	set -e
-	[ "${rc_missing}" -eq 2 ] && [ "${rc_fail}" -eq 1 ]
+	[ "${rc_missing}" -eq 2 ] && [ "${rc_fail}" -eq 1 ] && [ "${rc_empty_html}" -eq 1 ]
 )
 then
-	ok "debrief audit CLI exits 2 on missing input and exits 1 when invariants fail"
+	ok "debrief audit CLI exits 2 on missing input and exits 1 on invariant failure or zero-byte --html"
 else
 	no "debrief audit CLI exit codes"
 fi

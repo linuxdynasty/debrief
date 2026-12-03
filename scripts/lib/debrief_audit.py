@@ -424,14 +424,14 @@ def _check_html(agg, html, findings):
     return passed, parsed_brief
 
 
-def audit_report(agg, html="", syn=None):
+def audit_report(agg, html=None, syn=None):
     """Run all deterministic report-truth invariant checks and return a structured result dict."""
     if not isinstance(agg, dict):
         raise ValueError("aggregate must be a JSON object")
     findings = []
     passed = _check_conservation(agg, findings)
     parsed_brief = None
-    if html:
+    if html is not None:
         html_passed, parsed_brief = _check_html(agg, html, findings)
         passed += html_passed
     brief = parsed_brief if isinstance(parsed_brief, dict) else build_agent_brief(agg, syn)
@@ -468,7 +468,7 @@ def main(argv=None):
 
     agg = _load_json(args.aggregate, "--aggregate")
     syn = _load_json(args.synthesis, "--synthesis") if args.synthesis else None
-    html = ""
+    html = None
     if args.html:
         try:
             with open(args.html, encoding="utf-8") as fh:
