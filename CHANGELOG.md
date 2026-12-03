@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-03
+
+### Added
+- **Deterministic Report Truth Auditor (`debrief audit`)**:
+  - Added a standalone `debrief audit` CLI command (plus an adversarial end-to-end test suite and CI home-directory leak gate) that checks 13 invariant groups across both `aggregate.json` and the rendered HTML report — catching broken anchor links, unredacted paths or raw error objects, empty headings, signed zeros, duplicate actions, and metric-conservation mismatches automatically on every run.
+- **Clickable Runaway Thread Drill-Downs**:
+  - Turned **Session**, **Prompts**, **Skills**, and **Errors** counts in the **Runaway & High-Friction Threads (Top Outliers)** table into clickable links that open and scroll to a per-thread breakdown drawer below the table showing the thread's goal summary, follow-up steering breakdown, sanitized prompt snippets, loaded skills with disk sizes, and humanized failing commands.
+- **Skill Scope & Location Labels**:
+  - Classified every discovered skill as **Project**, **Global**, or **System** and displayed its scope and `~/`-redacted `SKILL.md` path directly in **Recommended Skill Actions** and **Diff & Recommendation Accountability**.
+
+### Changed
+- **Real Size-Based Skill Context Footprint**:
+  - Replaced blind skill-count bloat bars with **Skill Context Footprint (Size & Impact)** measured from actual `SKILL.md` disk byte sizes (so six tiny 1 KB skills are never confused with two 30 KB skills), showing median tokens and errors per size bucket, routing partially-sized sessions honestly to `Size partial/unknown`, and listing the **Heaviest Loaded Skills (on disk)**.
+- **Higher-Signal Agent Optimization Brief & Plain-English Recommendations**:
+  - Tagged repo-scoped actions with `[repo: <name>]` (normalizing worktree and temp paths), suppressed unactionable `"general"` catch-all guard spam while keeping `"general"` visible in breakdowns, and calibrated isolated heuristic fast-tier `ADD_CHECK` items to `P2` in large windows.
+  - Diagnosed protected-branch hook regex false positives on read-only git subcommands (`git merge-base`, `git merge-tree`, `git status`, etc.) while keeping dominant mutating-trigger hints intact.
+  - Gated `CREATE <repo> workflow skill` recommendations to real main-session error/redirect signal, surfaced concrete `escaped_pr_categories` on routing `INVESTIGATE` actions (dropping 100%-recovered tool-retry noise), removed hardcoded repo-specific script names from coaching, and rewrote PR-review recommendations in plain English with repo, PR numbers, severity counts, and touched files.
+- **Immediate Post-Edit Diff Verification & Domain-Accurate Metrics**:
+  - Evaluated edited skills immediately against recent post-edit sessions rather than waiting 24 hours or letting 30-day rolling averages drown out new runs, and marked dropped prior recommendations **`No longer flagged`** and unchanged `<24h` items **`No change yet`**.
+  - Tracked each recommendation against its real underlying metric — PR review catch rate per reviewed PR (`<category> catches/PR`, with a 5-PR sample floor), unanswered PR thread percentage, and disk presence (`on disk -> removed`) for `REMOVE` actions — and wired default global skill directories so deleting a global skill verifies immediately.
+
+### Fixed
+- Excluded harness-managed `.system` and `builtin` skills (such as `~/.codex/skills/.system/create-statusline`) from `[REMOVE]` recommendations.
+- Humanized truncated raw error dicts (missing closing quotes) and stripped `<system-reminder>` tags from outlier prompt snippets, sanitized pre-cached dict errors on rollup, and styled rounded-zero KPI diff pills neutrally instead of red.
+
 ## [0.2.2] - 2026-12-02
 
 ### Fixed
