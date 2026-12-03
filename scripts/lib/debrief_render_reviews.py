@@ -111,9 +111,14 @@ def render_review_escapes_card(agg):
         f'Joined to local sessions: {joined}/{prs_rev} PRs (by branch or commit SHA). '
         f'CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.</div>'
     )
+    rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
+    meta_proj = (agg.get("meta") or {}).get("project") if isinstance(agg.get("meta"), dict) else None
+    rev_scope_lbl = ""
+    if rev_repos and not meta_proj:
+        rev_scope_lbl = f" ({', '.join(rev_repos[:2])})" if len(rev_repos) <= 2 else f" ({len(rev_repos)} repos)"
     return (
         '<div class="chart-card" id="section-review-escapes" style="overflow-x:auto">'
-        '<div class="chart-title">Post-Push PR Review Catches &amp; Escape Rate</div>'
+        f'<div class="chart-title">Post-Push PR Review Catches &amp; Escape Rate{_e(rev_scope_lbl)}</div>'
         f'<div class="stats-row" style="margin-bottom:12px">{tiles_html}</div>'
         f'{cat_tbl}{sk_tbl}{meta_note}</div>'
     )

@@ -226,6 +226,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         "pr_escapes": {},
     })
     top_repeat = []
+    reviewed_repos = set()
 
     for pr in prs:
         revs = pr.get("reviews") or []
@@ -233,6 +234,9 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         if not revs and not threads:
             continue
         prs_reviewed += 1
+        rslug = str(pr.get("repo") or "").strip()
+        if rslug:
+            reviewed_repos.add(rslug)
         if len(revs) >= 2:
             prs_multi_round += 1
         for r in revs:
@@ -484,6 +488,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
     top_repeat.sort(key=lambda r: (-(r["repeat_real"] * 3 + r["repeat_timing"] + r["review_rounds"]), -r["number"]))
     return {
         "sources": sources,
+        "repos": sorted(reviewed_repos),
         "prs_total": len(prs),
         "prs_reviewed": prs_reviewed,
         "prs_with_real_escapes": prs_real_escape,

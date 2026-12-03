@@ -190,7 +190,7 @@ def _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data):
     return working
 
 
-def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
+def _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=None):
     ranked = []
 
     # 1. Active failing / ongoing hook issues (priority 1)
@@ -260,9 +260,14 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data):
         ]
         sev_txt = f" ({', '.join(sev)} {_plural(total_catches, 'catch', 'catches')})" if sev else ""
         span = f"{esc_prs:,} of {rev_prs:,} {_plural(rev_prs, 'PR')}" if rev_prs > 0 else f"{esc_prs:,} {_plural(esc_prs, 'PR')}"
+        rev_repos = [str(r).strip() for r in _as_list(rev.get("repos")) if str(r).strip()]
+        in_repo = (
+            f" in {', '.join(rev_repos[:2])}" if (rev_repos and not project and len(rev_repos) <= 2)
+            else (f" across {len(rev_repos)} repos" if (rev_repos and not project) else "")
+        )
         ranked.append((
             3 if (p0 + p1) > 0 else 5,
-            f"Post-push PR review caught real issues on {span}{sev_txt}.",
+            f"Post-push PR review{in_repo} caught real issues on {span}{sev_txt}.",
         ))
 
     # 4 / 7. Top recurring friction pattern or tool error (priority 4 if cnt >= 10, else 7)
@@ -417,7 +422,7 @@ def build_fallback_at_a_glance(agg):
 
     cards = {
         "working": _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data),
-        "hindering": _hindering_bullets(charts, by_h, hh, mr, rev, has_data),
+        "hindering": _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=meta.get("project")),
         "quick_wins": _quick_win_bullets(agg, mr, has_data),
         "ambitious": _ambitious_bullets(diff, hh, mr, pf, has_data),
     }

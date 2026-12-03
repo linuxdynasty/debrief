@@ -937,6 +937,143 @@ else
 	no "verifier round-3 fixes"
 fi
 
+# 12. Final line-by-line audit fixes: Hook Health true last_seen across all events, changepoint matched-harness tag,
+#     and single-repo scope qualifiers under All projects (Masthead, PR review card, Papercuts, briefing).
+if python3 -B - "${LIB}" <<'PY'
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from debrief_briefing import build_fallback_at_a_glance
+from debrief_changepoints import render_changepoint_card
+from debrief_hook_health import aggregate_hook_health
+from debrief_hook_report import render_hook_health_card
+from debrief_hooks import papercut_stats
+from debrief_render import render_html
+from debrief_render_reviews import render_review_escapes_card
+from debrief_render_skills import _render_flywheel_summary
+
+# 12a. Hook Health table labels date column accurately as "Last Issue / Activity" (since problem hooks date last issue).
+import datetime
+ep_27 = datetime.datetime(2026, 11, 27, 10, 0, tzinfo=datetime.timezone.utc).timestamp()
+ep_29 = datetime.datetime(2026, 11, 29, 18, 0, tzinfo=datetime.timezone.utc).timestamp()
+hh = aggregate_hook_health([
+    {
+        "id": "s1", "harness": "claude",
+        "first_epoch": ep_27, "last_epoch": ep_27 + 300,
+        "hook_health": {"retry_loops": {"PreToolUse:Bash hook": 1}},
+    },
+    {
+        "id": "s2", "harness": "claude",
+        "first_epoch": ep_29, "last_epoch": ep_29 + 360,
+        "hook_health": {"blocked": {"PreToolUse:Bash hook": 2}, "ok": {"PreToolUse:Bash hook": 5}},
+    },
+])
+row = next(r for r in hh["hooks"] if r["hook"] == "PreToolUse:Bash hook")
+assert row["last_seen"] == "2026-11-27", row
+hh_html = render_hook_health_card({"hook_health": hh})
+assert "Last Issue / Activity" in hh_html and ">Last Seen<" not in hh_html, hh_html
+
+# 12b. Post-Edit Impact renders "(agy only)" when hooks/ matched harnesses are narrower than by_harness.
+cp_html = render_changepoint_card({
+    "by_harness": {"agy": {"sessions": 50}, "claude": {"sessions": 100}},
+    "changepoints": {
+        "skills": {},
+        "hooks": {
+            "edited_sha": "59b5382", "edited_at": "2026-12-02T03:05:02Z",
+            "harnesses": ["agy"],
+            "pre": {"sessions": 447, "hook_problems_per_session": 0.0},
+            "post": {"sessions": 59, "hook_problems_per_session": 0.0},
+            "verdict": "unchanged",
+        },
+    },
+})
+assert "hooks/</strong> <span class=\"meta-sub\">(agy only)</span>" in cp_html, cp_html
+
+# 12c. Single-repo scope labels appear under All projects (project=None) and omit duplication when project is set.
+with tempfile.TemporaryDirectory() as td:
+    pc_path = os.path.join(td, "pc.json")
+    with open(pc_path, "w", encoding="utf-8") as fh:
+        json.dump({"repo": "linuxdynasty/debrief", "issues": []}, fh)
+    pc = papercut_stats(pc_path)
+    assert pc["repos"] == ["linuxdynasty/debrief"], pc
+
+agg_all = {
+    "meta": {
+        "total_sessions": 20, "top_level_sessions": 10, "facets_analyzed": 5, "days_active": 5,
+        "project": None,
+        "repos": [{"name": "debrief", "added": 100, "deleted": 10, "merges": 3}],
+    },
+    "by_harness": {"claude": {"sessions": 20, "errors": 2}},
+    "papercuts": {"repos": ["linuxdynasty/debrief"], "total_filed": 0, "total_open": 0, "total_fixed": 0},
+    "review_escapes": {
+        "repos": ["linuxdynasty/debrief"], "prs_reviewed": 10, "prs_with_real_escapes": 4,
+        "escape_rate_pct": 40.0, "real_p0": 1, "real_p1": 1, "real_p2": 2,
+    },
+}
+html_all = render_html(agg_all, {})
+assert "Lines changed (debrief)" in html_all and "Merges (debrief)" in html_all, html_all[:3000]
+rev_card = render_review_escapes_card(agg_all)
+assert "Post-Push PR Review Catches &amp; Escape Rate (linuxdynasty/debrief)" in rev_card, rev_card
+fw_card = _render_flywheel_summary(agg_all)
+assert "Papercut Issues (linuxdynasty/debrief)" in fw_card, fw_card
+fb_all = build_fallback_at_a_glance(agg_all)
+assert any("Post-push PR review in linuxdynasty/debrief caught real issues on 4 of 10 PRs" in b for b in fb_all["hindering"]), fb_all["hindering"]
+
+# When project filter is already active, do not clutter titles with redundant repo scope.
+agg_proj = {**agg_all, "meta": {**agg_all["meta"], "project": "debrief"}}
+assert "(linuxdynasty/debrief)" not in render_review_escapes_card(agg_proj)
+assert "(linuxdynasty/debrief)" not in _render_flywheel_summary(agg_proj)
+
+# 12d. Radar & diff delta formatters never emit "-0.00" or "-0.0" for tiny negative deltas.
+from debrief_radar import render_diff_accountability_card, render_radar_card
+rad_neg0 = render_radar_card({
+    "radar_profile": {
+        "axes": {
+            "quality": {"score": 0.85, "raw": "85.0% weighted"},
+            "reliability": {"score": 0.47, "raw": "2.23 err/s"},
+            "cache": {"score": 0.97, "raw": "97.2%"},
+        }
+    },
+    "diff_from_prev": {
+        "prev_snapshot_id": "snap-1",
+        "radar_diff": {
+            "score_delta_pct": -0.04,
+            "axes": {
+                "quality": {"prev": 0.8506, "curr": 0.85, "delta": -0.0006},
+                "reliability": {"prev": 0.4737, "curr": 0.47, "delta": -0.0037},
+                "cache": {"prev": 0.9701, "curr": 0.97, "delta": -0.0001},
+            },
+        },
+    },
+})
+assert "-0.00" not in rad_neg0 and "+0.00" not in rad_neg0 and "-0.0%" not in rad_neg0 and "+0.0%" not in rad_neg0, rad_neg0
+assert "Trajectory: Unchanged 0.0%" in rad_neg0 and "Contracted" not in rad_neg0, rad_neg0
+diff_neg0 = render_diff_accountability_card({
+    "diff_from_prev": {
+        "prev_snapshot_id": "snap-1",
+        "kpi_deltas": {"errors_per_session": {"prev": 2.0, "curr": 1.999, "delta": -0.001, "improved": True}},
+        "accountability": [],
+    }
+})
+assert "-0.00" not in diff_neg0 and "+0.00" not in diff_neg0 and "(0.00)" in diff_neg0, diff_neg0
+
+# 12e. review_escape_stats only lists repos with PRs actually counted in prs_reviewed (ignoring unreviewed repos).
+from debrief_reviews import review_escape_stats
+with tempfile.TemporaryDirectory() as td:
+    r1 = os.path.join(td, "r1.json")
+    r2 = os.path.join(td, "r2.json")
+    with open(r1, "w", encoding="utf-8") as fh:
+        json.dump({"repo": "org/reviewed-repo", "prs": [{"number": 1, "state": "MERGED", "reviews": [{"author": "a", "state": "COMMENTED"}], "threads": []}]}, fh)
+    with open(r2, "w", encoding="utf-8") as fh:
+        json.dump({"repo": "org/unreviewed-repo", "prs": [{"number": 2, "state": "MERGED", "reviews": [], "threads": []}]}, fh)
+    rev_sc = review_escape_stats([r1, r2])
+    assert rev_sc["prs_reviewed"] == 1 and rev_sc["repos"] == ["org/reviewed-repo"], rev_sc
+PY
+then
+	ok "final audit fixes: true Hook Health last_seen, changepoint harness scope tag, and single-repo scope labels under All projects"
+else
+	no "final audit fixes"
+fi
+
 echo ""
 echo "debrief-report-accuracy: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

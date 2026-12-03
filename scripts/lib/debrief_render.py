@@ -231,6 +231,10 @@ def render_html(agg, syn=None):
     lines_del = sum(r.get("deleted", 0) for r in repos)
     merges = sum(r.get("merges", 0) for r in repos)
     lines_str = f"+{lines_added:,}/-{lines_del:,}" if repos else "—"
+    repo_names = [str(r.get("name") or "").strip() for r in repos if str(r.get("name") or "").strip()]
+    git_scope_lbl = ""
+    if repo_names and not meta.get("project"):
+        git_scope_lbl = f" ({', '.join(repo_names[:2])})" if len(repo_names) <= 2 else f" ({len(repo_names)} repos)"
 
     areas_html = "\n".join(
         f'<div class="project-area"><div class="area-header">'
@@ -399,8 +403,8 @@ def render_html(agg, syn=None):
       <div><dt>Prompts</dt><dd>{m_prompts:,}</dd></div>
       <div><dt>Tool calls</dt><dd>{m_tools:,}</dd></div>
       <div><dt>Sessions</dt><dd>{m_top:,}{session_sub}</dd></div>
-      <div><dt>Lines changed</dt><dd>{_e(lines_str)}</dd></div>
-      <div><dt>{"Merges" if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
+      <div><dt>Lines changed{_e(git_scope_lbl)}</dt><dd>{_e(lines_str)}</dd></div>
+      <div><dt>{"Merges" + _e(git_scope_lbl) if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
       <div><dt>Active days</dt><dd>{m_days}d</dd></div>
     </dl>
   </header>

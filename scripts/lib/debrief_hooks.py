@@ -374,6 +374,7 @@ def papercut_stats(path):
     per_skill = {}
     unmatched = 0
     seen_ids = set()
+    repos_seen = set()
     for p in paths:
         try:
             with open(p, encoding="utf-8") as fh:
@@ -381,6 +382,8 @@ def papercut_stats(path):
         except (OSError, ValueError) as exc:
             raise SystemExit(f"aggregate: cannot read --papercuts snapshot {p!r}: {exc}")
         if isinstance(raw, dict):
+            if str(raw.get("repo") or "").strip():
+                repos_seen.add(str(raw["repo"]).strip())
             for key in ("issues", "papercuts"):
                 if isinstance(raw.get(key), list):
                     raw = raw[key]
@@ -417,6 +420,7 @@ def papercut_stats(path):
                 entry["fixed"] += 1
     return {
         "snapshot": paths[0] if len(paths) == 1 else paths,
+        "repos": sorted(repos_seen),
         "total_filed": sum(e["filed"] for e in per_skill.values()),
         "total_open": sum(e["open"] for e in per_skill.values()),
         "total_fixed": sum(e["fixed"] for e in per_skill.values()),

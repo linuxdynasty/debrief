@@ -279,6 +279,13 @@ def _series_svg(pts, css_class, stroke_width, extra_attrs=""):
     return ""
 
 
+def _fmt_signed(val, decimals=2):
+    v = round(float(val), decimals) + 0.0
+    if v == 0.0:
+        return f"{0.0:.{decimals}f}"
+    return f"{v:+.{decimals}f}"
+
+
 def render_radar_card(agg):
     """Render pure offline inline-SVG Trajectory Radar card (single or overlaid diff)."""
     curr_prof = agg.get("radar_profile") or compute_radar_profile(agg)
@@ -347,7 +354,7 @@ def render_radar_card(agg):
         if has_diff:
             drec = radar_diff["axes"].get(key) or {}
             if drec.get("delta") is not None:
-                tip += f" | prev: {drec['prev']:.2f} (delta {drec['delta']:+.2f})"
+                tip += f" | prev: {drec['prev']:.2f} (delta {_fmt_signed(drec['delta'], 2)})"
         dots.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4.2" class="dot-current" stroke-width="1.5"><title>{_e(tip)}</title></circle>')
     curr_shape = _series_svg(c_pts, "series-current-area", "2.2")
     if curr_shape:
@@ -371,11 +378,11 @@ def render_radar_card(agg):
             if dv is None:
                 badge = '<span class="delta-flat">n/a</span>'
             elif dv >= 0.02:
-                badge = f'<span class="delta-up">{dv:+.2f} &uarr;</span>'
+                badge = f'<span class="delta-up">{_fmt_signed(dv, 2)} &uarr;</span>'
             elif dv <= -0.02:
-                badge = f'<span class="delta-down">{dv:+.2f} &darr;</span>'
+                badge = f'<span class="delta-down">{_fmt_signed(dv, 2)} &darr;</span>'
             else:
-                badge = f'<span class="delta-flat">{dv:+.2f} &rarr;</span>'
+                badge = f'<span class="delta-flat">{_fmt_signed(dv, 2)} &rarr;</span>'
             delta_td = f'<td class="num mono">{_e(p_txt)}</td><td class="num mono">{badge}</td>'
         rows.append(
             f'<tr><td><strong>{_e(label)}</strong></td>'
@@ -398,9 +405,10 @@ def render_radar_card(agg):
         else (radar_diff.get("area_delta_pct") if has_diff else None)
     )
     if delta_pct is not None:
-        cls = "delta-up" if delta_pct > 0 else ("delta-down" if delta_pct < 0 else "delta-flat")
-        verb = "Expanded" if delta_pct > 0 else ("Contracted" if delta_pct < 0 else "Unchanged")
-        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {delta_pct:+.1f}%</span>'
+        disp_pct = round(float(delta_pct), 1) + 0.0
+        cls = "delta-up" if disp_pct > 0 else ("delta-down" if disp_pct < 0 else "delta-flat")
+        verb = "Expanded" if disp_pct > 0 else ("Contracted" if disp_pct < 0 else "Unchanged")
+        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {_fmt_signed(disp_pct, 1)}%</span>'
 
     eval_html = ""
     eval_axes = curr_prof.get("eval_axes") or {}
@@ -469,7 +477,7 @@ def render_diff_accountability_card(agg):
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">{_e(lbl)}</div>'
-            f'<div class="pill-value {col}">{_e(kd["prev"])} &rarr; {_e(kd["curr"])} ({kd["delta"]:+.2f})</div></div>'
+            f'<div class="pill-value {col}">{_e(kd["prev"])} &rarr; {_e(kd["curr"])} ({_fmt_signed(kd["delta"], 2)})</div></div>'
         )
     hv = diff.get("pareto_hv") or {}
     if hv.get("delta") is not None:
@@ -477,7 +485,7 @@ def render_diff_accountability_card(agg):
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">Pareto Hypervolume</div>'
-            f'<div class="pill-value {col}">{hv["prev"]:.3f} &rarr; {hv["curr"]:.3f} ({hv["delta"]:+.3f})</div></div>'
+            f'<div class="pill-value {col}">{hv["prev"]:.3f} &rarr; {hv["curr"]:.3f} ({_fmt_signed(hv["delta"], 3)})</div></div>'
         )
     phv = diff.get("pareto_portfolio_hv") or {}
     if phv.get("delta") is not None:
@@ -485,7 +493,7 @@ def render_diff_accountability_card(agg):
         pills.append(
             f'<div class="pill">'
             f'<div class="pill-label">Portfolio Eval HV</div>'
-            f'<div class="pill-value {col}">{phv["prev"]:.3f} &rarr; {phv["curr"]:.3f} ({phv["delta"]:+.3f})</div></div>'
+            f'<div class="pill-value {col}">{phv["prev"]:.3f} &rarr; {phv["curr"]:.3f} ({_fmt_signed(phv["delta"], 3)})</div></div>'
         )
     pills_html = f'<div class="pill-row">{"".join(pills)}</div>' if pills else ""
 
