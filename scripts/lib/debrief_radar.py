@@ -281,6 +281,8 @@ def _series_svg(pts, css_class, stroke_width, extra_attrs=""):
 
 def _fmt_signed(val, decimals=2):
     v = round(float(val), decimals) + 0.0
+    if v == 0.0:
+        return f"{0.0:.{decimals}f}"
     return f"{v:+.{decimals}f}"
 
 
@@ -403,9 +405,10 @@ def render_radar_card(agg):
         else (radar_diff.get("area_delta_pct") if has_diff else None)
     )
     if delta_pct is not None:
-        cls = "delta-up" if delta_pct > 0 else ("delta-down" if delta_pct < 0 else "delta-flat")
-        verb = "Expanded" if delta_pct > 0 else ("Contracted" if delta_pct < 0 else "Unchanged")
-        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {_fmt_signed(delta_pct, 1)}%</span>'
+        disp_pct = round(float(delta_pct), 1) + 0.0
+        cls = "delta-up" if disp_pct > 0 else ("delta-down" if disp_pct < 0 else "delta-flat")
+        verb = "Expanded" if disp_pct > 0 else ("Contracted" if disp_pct < 0 else "Unchanged")
+        banner = f'<span class="{cls}" style="margin-left:8px">Trajectory: {verb} {_fmt_signed(disp_pct, 1)}%</span>'
 
     eval_html = ""
     eval_axes = curr_prof.get("eval_axes") or {}

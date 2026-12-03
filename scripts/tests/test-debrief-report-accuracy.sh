@@ -1045,7 +1045,8 @@ rad_neg0 = render_radar_card({
         },
     },
 })
-assert "-0.00" not in rad_neg0 and "-0.0%" not in rad_neg0, rad_neg0
+assert "-0.00" not in rad_neg0 and "+0.00" not in rad_neg0 and "-0.0%" not in rad_neg0 and "+0.0%" not in rad_neg0, rad_neg0
+assert "Trajectory: Unchanged 0.0%" in rad_neg0 and "Contracted" not in rad_neg0, rad_neg0
 diff_neg0 = render_diff_accountability_card({
     "diff_from_prev": {
         "prev_snapshot_id": "snap-1",
@@ -1053,7 +1054,19 @@ diff_neg0 = render_diff_accountability_card({
         "accountability": [],
     }
 })
-assert "-0.00" not in diff_neg0, diff_neg0
+assert "-0.00" not in diff_neg0 and "+0.00" not in diff_neg0 and "(0.00)" in diff_neg0, diff_neg0
+
+# 12e. review_escape_stats only lists repos with PRs actually counted in prs_reviewed (ignoring unreviewed repos).
+from debrief_reviews import review_escape_stats
+with tempfile.TemporaryDirectory() as td:
+    r1 = os.path.join(td, "r1.json")
+    r2 = os.path.join(td, "r2.json")
+    with open(r1, "w", encoding="utf-8") as fh:
+        json.dump({"repo": "org/reviewed-repo", "prs": [{"number": 1, "state": "MERGED", "reviews": [{"author": "a", "state": "COMMENTED"}], "threads": []}]}, fh)
+    with open(r2, "w", encoding="utf-8") as fh:
+        json.dump({"repo": "org/unreviewed-repo", "prs": [{"number": 2, "state": "MERGED", "reviews": [], "threads": []}]}, fh)
+    rev_sc = review_escape_stats([r1, r2])
+    assert rev_sc["prs_reviewed"] == 1 and rev_sc["repos"] == ["org/reviewed-repo"], rev_sc
 PY
 then
 	ok "final audit fixes: true Hook Health last_seen, changepoint harness scope tag, and single-repo scope labels under All projects"
