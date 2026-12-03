@@ -70,24 +70,35 @@ def _fmt_start_now(metric, suffix="", decimals=2):
     if not isinstance(metric, dict):
         return "—"
     s, n = metric.get("start"), metric.get("now")
-    if s is None or n is None:
+    if n is None:
         return "—"
+    if s is None:
+        return f"{fmt_plain_num(n, decimals)}{suffix}"
     return f"{fmt_plain_num(s, decimals)}{suffix} &rarr; {fmt_plain_num(n, decimals)}{suffix}"
 
 
 def _direction_note(metric, unit="", decimals=2, empty_note="Not enough data yet"):
-    if not isinstance(metric, dict) or metric.get("start") is None or metric.get("now") is None:
+    if not isinstance(metric, dict) or metric.get("now") is None:
         return empty_note, "delta-flat"
+    if metric.get("start") is None:
+        bdate = str(metric.get("baseline_date") or "").strip()
+        if bdate:
+            return f"Now {fmt_plain_num(metric['now'], decimals)}{unit} · baseline starts {bdate}", "delta-flat"
+        return "Baseline starts today", "delta-flat"
     d = metric.get("delta")
     imp = metric.get("improved")
+    since_date = str(metric.get("since_date") or "").strip()
+    since_suffix = f" (since {since_date})" if since_date else ""
     if d is None or round(float(d), decimals) == 0.0:
+        if since_date:
+            return f"No change (since {since_date})", "delta-flat"
         return "No change since start", "delta-flat"
     mag = fmt_plain_num(abs(float(d)), decimals)
     verb = "Down" if float(d) < 0 else "Up"
     cls = "delta-up" if imp is True else ("delta-down" if imp is False else "delta-flat")
     if unit == "%":
-        return f"{verb} {mag} points", cls
-    return f"{verb} by {mag}{unit}", cls
+        return f"{verb} {mag} points{since_suffix}", cls
+    return f"{verb} by {mag}{unit}{since_suffix}", cls
 
 
 def render_mode_switcher(agg, history):

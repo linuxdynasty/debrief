@@ -440,6 +440,7 @@ def cmd_aggregate(args):
         metas=metas,
         since_epoch=since_ep,
         active_github_repos=active_gh_repos if active_gh_repos else None,
+        since_str="" if all_time else since_str,
     )
     if isinstance(review_escapes, dict) and isinstance(review_escapes.get("coverage"), dict):
         github_coverage = review_escapes["coverage"]

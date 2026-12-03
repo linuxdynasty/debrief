@@ -398,6 +398,30 @@ def _snapshot_week_coverage(snap, wkey):
     return max(0.0, overlap)
 
 
+def _snapshot_min_iso_week(snap):
+    """Return the snapshot's UTC ISO week lower bound ('YYYY-Www') for windowed scopes, or None."""
+    scope = snap.get("scope") if isinstance(snap.get("scope"), dict) else {}
+    if scope.get("all_time"):
+        return None
+    since_raw = scope.get("since")
+    if since_raw:
+        wk, _ = _iso_week_key(since_raw)
+        if wk:
+            return wk
+    days = safe_int(scope.get("days"), 0)
+    rec_ep = ts_to_epoch(snap.get("recorded_at"))
+    if days > 0 and rec_ep is not None and rec_ep > 0.0:
+        win_start = rec_ep - (days * 86400.0)
+        if win_start > 0.0:
+            try:
+                dt = datetime.datetime.fromtimestamp(win_start, tz=datetime.timezone.utc)
+                iso_y, iso_w, _ = dt.isocalendar()
+                return f"{iso_y:04d}-W{iso_w:02d}"
+            except (OverflowError, OSError, ValueError):
+                return None
+    return None
+
+
 def _build_weekly_pr_bugs_from_events(deduped):
     """Merge true per-PR event-week serious P0/P1 counts across snapshots without double-counting."""
     best_cell = {}   # (wkey, repo) -> ((coverage_s, snap_idx), count)
@@ -409,7 +433,10 @@ def _build_weekly_pr_bugs_from_events(deduped):
         wk_map, noise_map = _snap_weekly_serious_pr_bugs(snap)
         if not wk_map:
             continue
+        snap_min_week = _snapshot_min_iso_week(snap)
         for wkey, rmap in wk_map.items():
+            if snap_min_week and wkey < snap_min_week:
+                continue
             all_weeks.add(wkey)
             cov = _snapshot_week_coverage(snap, wkey)
             rank = (round(cov, 1), idx)
@@ -444,6 +471,21 @@ def _build_weekly_pr_bugs_from_events(deduped):
     return weekly_pr_bugs, sorted_repos
 
 
+def _earliest_measured(deduped, extractor_fn):
+    """Return (earliest_val, earliest_idx, measured_count) for the first snapshot with a non-None value."""
+    earliest_val = None
+    earliest_idx = None
+    measured_count = 0
+    for idx, snap in enumerate(deduped or []):
+        val = extractor_fn(snap)
+        if val is not None:
+            measured_count += 1
+            if earliest_idx is None:
+                earliest_val = val
+                earliest_idx = idx
+    return earliest_val, earliest_idx, measured_count
+
+
 def _trajectory_metric(start_val, now_val, lower_is_better=True, decimals=2):
     s = (round(float(start_val), decimals) + 0.0) if start_val is not None else None
     n = (round(float(now_val), decimals) + 0.0) if now_val is not None else None
@@ -455,6 +497,29 @@ def _trajectory_metric(start_val, now_val, lower_is_better=True, decimals=2):
     else:
         improved = (delta < 0.0) if lower_is_better else (delta > 0.0)
     return {"start": s, "now": n, "delta": delta, "improved": improved}
+
+
+def _measured_trajectory_metric(deduped, extractor_fn, lower_is_better=True, decimals=2):
+    """Build a Start->Now trajectory metric using the earliest measured checkpoint when deduped[0] is unmeasured."""
+    if not deduped:
+        return _trajectory_metric(None, None, lower_is_better=lower_is_better, decimals=decimals)
+    last_idx = len(deduped) - 1
+    now_snap = deduped[last_idx]
+    now_val = extractor_fn(now_snap)
+    earliest_val, earliest_idx, _ = _earliest_measured(deduped, extractor_fn)
+    if now_val is None or earliest_idx is None:
+        return _trajectory_metric(None, None, lower_is_better=lower_is_better, decimals=decimals)
+    if earliest_idx == last_idx:
+        metric = _trajectory_metric(None, now_val, lower_is_better=lower_is_better, decimals=decimals)
+        metric["baseline_only"] = True
+        bdate = format_human_date(now_snap.get("recorded_at"))
+        metric["baseline_date"] = bdate or None
+        return metric
+    metric = _trajectory_metric(earliest_val, now_val, lower_is_better=lower_is_better, decimals=decimals)
+    if earliest_idx > 0:
+        sdate = format_human_date(deduped[earliest_idx].get("recorded_at"))
+        metric["since_date"] = sdate or None
+    return metric
 
 
 def _format_impact_from_metric(metric, status):
@@ -960,17 +1025,17 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "tracking_since": format_human_date(start_snap.get("recorded_at")) or "Start",
         "latest_date": format_human_date(now_snap.get("recorded_at")) or "Now",
         "checkpoints": len(deduped),
-        "errors_per_chat": _trajectory_metric(
-            _snap_errors_per_chat(start_snap), _snap_errors_per_chat(now_snap), lower_is_better=True, decimals=2
+        "errors_per_chat": _measured_trajectory_metric(
+            deduped, _snap_errors_per_chat, lower_is_better=True, decimals=2
         ),
-        "redirects_per_chat": _trajectory_metric(
-            _snap_redirects_per_chat(start_snap), _snap_redirects_per_chat(now_snap), lower_is_better=True, decimals=2
+        "redirects_per_chat": _measured_trajectory_metric(
+            deduped, _snap_redirects_per_chat, lower_is_better=True, decimals=2
         ),
-        "clean_prs_pct": _trajectory_metric(
-            _snap_clean_prs_pct(start_snap), _snap_clean_prs_pct(now_snap), lower_is_better=False, decimals=1
+        "clean_prs_pct": _measured_trajectory_metric(
+            deduped, _snap_clean_prs_pct, lower_is_better=False, decimals=1
         ),
-        "skills_self_loaded_pct": _trajectory_metric(
-            _snap_skills_self_loaded_pct(start_snap), _snap_skills_self_loaded_pct(now_snap), lower_is_better=False, decimals=1
+        "skills_self_loaded_pct": _measured_trajectory_metric(
+            deduped, _snap_skills_self_loaded_pct, lower_is_better=False, decimals=1
         ),
         "fixes_verified": fixes_verified,
     }

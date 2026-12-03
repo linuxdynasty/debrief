@@ -54,6 +54,7 @@ class _HtmlInspector(HTMLParser):
         self.delta_strip_unchanged = None
         self.delta_metrics = {}
         self.history_kpis = {}
+        self.journey_cards = {}
         self._skip_depth = 0
         self._in_style = False
         self._in_brief_script = False
@@ -66,6 +67,10 @@ class _HtmlInspector(HTMLParser):
         self._delta_depth = 0
         self._active_history_kpi = None
         self._history_kpi_chunks = []
+        self._active_journey = None
+        self._journey_depth = 0
+        self._journey_field = None
+        self._journey_field_chunks = []
 
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
@@ -92,6 +97,19 @@ class _HtmlInspector(HTMLParser):
         if amap.get("data-history-kpi"):
             self._active_history_kpi = amap["data-history-kpi"]
             self._history_kpi_chunks = []
+        if self._journey_depth > 0 and not is_void:
+            self._journey_depth += 1
+            cls_tokens = set(amap.get("class", "").split())
+            if "journey-value" in cls_tokens:
+                self._journey_field = "value"
+                self._journey_field_chunks = []
+            elif "journey-note" in cls_tokens:
+                self._journey_field = "note"
+                self._journey_field_chunks = []
+        elif amap.get("data-journey-metric") and not is_void:
+            self._active_journey = amap["data-journey-metric"]
+            self._journey_depth = 1
+            self.journey_cards[self._active_journey] = {"value": "", "note": ""}
         if amap.get("role") == "tablist" and "mode-switcher" in amap.get("class", ""):
             self.has_tablist = True
         if amap.get("role") == "tab" and amap.get("data-view"):
@@ -131,6 +149,16 @@ class _HtmlInspector(HTMLParser):
             self.history_kpis[self._active_history_kpi] = "".join(self._history_kpi_chunks).strip()
             self._active_history_kpi = None
             self._history_kpi_chunks = []
+        if t not in _VOID_TAGS and self._journey_depth > 0:
+            if self._journey_field is not None and self._active_journey in self.journey_cards:
+                self.journey_cards[self._active_journey][self._journey_field] = " ".join(
+                    "".join(self._journey_field_chunks).split()
+                )
+                self._journey_field = None
+                self._journey_field_chunks = []
+            self._journey_depth -= 1
+            if self._journey_depth == 0:
+                self._active_journey = None
         if t == "script":
             if self._in_brief_script:
                 self.agent_brief_raw = "".join(self._brief_chunks)
@@ -165,6 +193,8 @@ class _HtmlInspector(HTMLParser):
             self._active_h2["has_body"] = True
         if self._active_history_kpi is not None:
             self._history_kpi_chunks.append(data)
+        if self._journey_field is not None:
+            self._journey_field_chunks.append(data)
         if self._history_depth > 0:
             self.history_visible_parts.append(data)
         if self._delta_depth > 0:
@@ -637,6 +667,51 @@ def _check_html(agg, html, findings):
         if cp_val < 2:
             _add_finding(findings, "invalid_history_checkpoint_count", "history", f"History tab rendered with checkpoints={cp_val} (<2)")
             hist_err = True
+        for kpi_key, card_key in (
+            ("errors-per-chat", "errors-per-chat"),
+            ("clean-prs", "clean-prs-pct"),
+            ("skills-self-loaded", "skills-self-loaded-pct"),
+            ("fixes-verified", "fixes-verified"),
+        ):
+            has_kpi = kpi_key in insp.history_kpis
+            has_card = card_key in insp.journey_cards
+            if not has_kpi or not has_card:
+                missing_parts = []
+                if not has_kpi:
+                    missing_parts.append(f"masthead KPI {kpi_key!r}")
+                if not has_card:
+                    missing_parts.append(f"Section 01 card {card_key!r}")
+                _add_finding(
+                    findings,
+                    "history_kpi_journey_missing",
+                    "history",
+                    f"History tab missing {' and '.join(missing_parts)}",
+                )
+                hist_err = True
+                continue
+            kpi_v = " ".join(insp.history_kpis[kpi_key].split())
+            card_v = " ".join(insp.journey_cards[card_key]["value"].split())
+            if kpi_v != card_v:
+                _add_finding(
+                    findings,
+                    "history_kpi_journey_mismatch",
+                    "history",
+                    f"History masthead {kpi_key}={kpi_v!r} disagrees with Section 01 {card_key}={card_v!r}",
+                )
+                hist_err = True
+        for card_key, card in insp.journey_cards.items():
+            card_v = card.get("value", "").strip()
+            card_note = card.get("note", "").strip().lower()
+            if card_v and card_v != "—" and any(
+                phrase in card_note for phrase in ("no pr reviews synced yet", "not measured yet", "not enough data yet")
+            ):
+                _add_finding(
+                    findings,
+                    "history_measured_metric_empty_note",
+                    "history",
+                    f"History Section 01 {card_key}={card_v!r} paired with unmeasured note {card.get('note')!r}",
+                )
+                hist_err = True
     if not hist_err:
         passed += 1
 

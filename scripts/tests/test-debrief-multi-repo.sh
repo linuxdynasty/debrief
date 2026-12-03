@@ -1052,5 +1052,111 @@ else
 	no "PR #63 regressions: 15m TTL age/skew, ambiguous short-name disambiguation, cross-org deleted-path guard, same-basename skill collisions, batch worker isolation"
 fi
 
+# 8. Issue #66 regression: count-sorted repo attribution on 05 Skills PR recommendations & Agent Brief
+#    a-org/quiet (1 catch, 0 unanswered) vs b-org/small (2 catches, 2 unanswered)
+#    vs m-org/mid (10 catches, 8 unanswered) vs z-org/hot (20 catches, 15 unanswered)
+#    -> recommendations MUST name "z-org/hot, m-org/mid (+N more)", NEVER alphabetical "a-org/quiet, b-org/small"!
+if python3 -B - "${LIB}" "${TMP}/reg66-repos" <<'PY'
+import json
+import os
+import sys
+
+lib_dir, work = sys.argv[1], sys.argv[2]
+sys.path.insert(0, lib_dir)
+os.makedirs(work, exist_ok=True)
+
+from debrief_agent_brief import build_agent_brief
+from debrief_insights import build_skill_recommendations
+from debrief_reviews import review_escape_stats
+
+
+def _write_repo_reviews(slug, catches, unanswered, idx):
+    threads = []
+    for i in range(catches):
+        is_unans = i < unanswered
+        threads.append({
+            "reviewer_source": "reviewd",
+            "severity": "P1",
+            "category": "false-green-proof",
+            "is_advisory": False,
+            "is_timing_noise": False,
+            "is_repeat": False,
+            "path": f"src/{slug.split('/')[-1]}.py",
+            "reply_count": 0 if is_unans else 1,
+            "is_resolved": not is_unans,
+        })
+    p = os.path.join(work, f"rev-{idx}.json")
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump({
+            "schema_version": 1,
+            "repo": slug,
+            "prs": [{
+                "repo": slug,
+                "number": 100 + idx,
+                "state": "MERGED",
+                "created_at": "2026-11-20T10:00:00Z",
+                "updated_at": "2026-11-20T11:00:00Z",
+                "reviews": [{"reviewer_source": "reviewd", "state": "COMMENTED", "submitted_at": "2026-11-20T10:30:00Z"}],
+                "threads": threads,
+            }],
+        }, fh)
+    return p
+
+
+paths = [
+    _write_repo_reviews("a-org/quiet", catches=1, unanswered=0, idx=1),
+    _write_repo_reviews("b-org/small", catches=2, unanswered=2, idx=2),
+    _write_repo_reviews("m-org/mid", catches=10, unanswered=8, idx=3),
+    _write_repo_reviews("z-org/hot", catches=20, unanswered=15, idx=4),
+]
+
+rev = review_escape_stats(paths)
+# Top-level repos stays alphabetical for backward compatibility
+assert rev["repos"] == ["a-org/quiet", "b-org/small", "m-org/mid", "z-org/hot"], rev["repos"]
+# Per-category repos sorted by catch count DESC, repo ASC
+fgp = [c for c in rev["by_category"] if c["category"] == "false-green-proof"][0]
+assert fgp["repos"] == ["z-org/hot", "m-org/mid", "b-org/small", "a-org/quiet"], fgp["repos"]
+# unanswered_repos excludes 0-unanswered repos and sorts by unanswered count DESC
+assert rev["unanswered_repos"] == ["z-org/hot", "m-org/mid", "b-org/small"], rev["unanswered_repos"]
+
+recs = build_skill_recommendations([], [], {}, {}, days_active=30, review_escapes=rev)
+by_tgt = {r["target"]: r for r in recs}
+
+cat_rec = by_tgt["pre-push guard (false-green-proof)"]
+assert cat_rec["repo"] == "z-org/hot, m-org/mid (+2 more)", cat_rec
+assert cat_rec["location"] == "Repo: z-org/hot, m-org/mid (+2 more)", cat_rec
+assert "in z-org/hot, m-org/mid (+2 more)" in cat_rec["reason"], cat_rec
+assert "a-org/quiet" not in cat_rec["reason"] and "b-org/small" not in cat_rec["reason"], cat_rec
+
+unans_rec = by_tgt["pre-push unanswered-thread guard"]
+assert unans_rec["repo"] == "z-org/hot, m-org/mid (+1 more)", unans_rec
+assert unans_rec["location"] == "Repo: z-org/hot, m-org/mid (+1 more)", unans_rec
+assert "in z-org/hot, m-org/mid (+1 more)" in unans_rec["reason"], unans_rec
+assert "a-org/quiet" not in unans_rec["reason"] and "b-org/small" not in unans_rec["reason"], unans_rec
+
+# Agent Brief uses the same count-sorted top-2 (+N more) attribution
+brief = build_agent_brief({
+    "meta": {"from": "2026-11-03", "to": "2026-12-03", "days_active": 30, "total_sessions": 10, "top_level_sessions": 10},
+    "by_harness": {"claude": {"sessions": 10, "errors": 0, "tool_calls": 10, "prompts": 10}},
+    "review_escapes": rev,
+    "skill_recommendations": recs,
+})
+brief_by_tgt = {a["target"]: a for a in brief["priority_actions"]}
+assert brief_by_tgt["pre-push check (false-green-proof)"]["repo"] == "z-org/hot, m-org/mid (+2 more)", brief_by_tgt
+assert brief_by_tgt["pre-push unanswered-thread guard"]["repo"] == "z-org/hot, m-org/mid (+1 more)", brief_by_tgt
+
+# Exactly 2 repos omits "(+0 more)" suffix while keeping count order
+rev_two = review_escape_stats(paths[2:])
+recs_two = build_skill_recommendations([], [], {}, {}, days_active=30, review_escapes=rev_two)
+by_tgt_two = {r["target"]: r for r in recs_two}
+assert by_tgt_two["pre-push guard (false-green-proof)"]["repo"] == "z-org/hot, m-org/mid", by_tgt_two
+assert by_tgt_two["pre-push unanswered-thread guard"]["repo"] == "z-org/hot, m-org/mid", by_tgt_two
+PY
+then
+	ok "Issue #66 regression: count-sorted repo attribution (+N more) on 05 Skills & Agent Brief PR recommendations"
+else
+	no "Issue #66 regression: count-sorted repo attribution"
+fi
+
 printf '\ndebrief-multi-repo: %s passed, %s failed\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ]
