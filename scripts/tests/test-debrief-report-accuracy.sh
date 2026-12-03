@@ -1292,12 +1292,18 @@ with tempfile.TemporaryDirectory() as td:
             "interjection_reasons": {"redirect_goal": 4, "debugging": 3},
             "skill_loads": ["giant-a", "giant-b"],
         },
+        {
+            "id": "partial-1", "harness": "claude", "project": "/Users/dev/app",
+            "tokens_in": 40_000, "tokens_out": 1_000, "duration_minutes": 8.0, "prompts": 3,
+            "errors": {}, "skill_loads": ["tiny-0", "missing-huge-skill"],
+        },
     ]
     facets = {"claude__heavy-1": {"brief_summary": "Debugged /Users/alice/private deploy pipeline"}}
     sh = session_health_stats(metas, {"by_harness": {}}, skill_sizes=sizes, facets=facets, digests_dir=dig_dir)
     fp_by_b = {r["bucket"]: r for r in sh["skill_footprint"]}
     assert fp_by_b["< 15 KB (~<4K tok)"]["sessions"] == 1 and fp_by_b["< 15 KB (~<4K tok)"]["avg_skills"] == 6.0, fp_by_b
     assert fp_by_b["50+ KB (~12K+ tok)"]["sessions"] == 1 and fp_by_b["50+ KB (~12K+ tok)"]["avg_skills"] == 2.0, fp_by_b
+    assert fp_by_b["Size partial/unknown"]["sessions"] == 1 and fp_by_b["Size partial/unknown"]["avg_kb"] is None, fp_by_b
     assert sh["heavy_footprint_sessions"] == 1, sh
     assert sh["heaviest_loaded_skills"][0]["skill"] in ("giant-a", "giant-b"), sh["heaviest_loaded_skills"]
     # Coaching uses real byte footprint (1 session >=50 KB, NOT counting 6 tiny skills as bloated).

@@ -134,7 +134,7 @@ def session_health_stats(metas, skill_costs, skill_sizes=None, facets=None, dige
         "< 15 KB (~<4K tok)",
         "15-50 KB (~4-12K tok)",
         "50+ KB (~12K+ tok)",
-        "Size unknown (not on disk)",
+        "Size partial/unknown",
     )
     fp_acc = {lbl: {"sessions": 0, "skills": [], "kb": [], "tokens": [], "errors": []} for lbl in fp_order}
     sk_sizes = {canon_skill(k): safe_int(v, 0) for k, v in (skill_sizes or {}).items() if canon_skill(k)}
@@ -178,23 +178,25 @@ def session_health_stats(metas, skill_costs, skill_sizes=None, facets=None, dige
 
         known_b = sum(sk_sizes[s] for s in uniq_sk if s in sk_sizes)
         sized_n = sum(1 for s in uniq_sk if s in sk_sizes)
-        if n_sk == 0:
+        fully_sized = bool(uniq_sk) and sized_n == len(uniq_sk)
+        if not uniq_sk:
             fb = "0 KB (no skills)"
-        elif sized_n == 0:
-            fb = "Size unknown (not on disk)"
+        elif known_b >= _FOOTPRINT_HEAVY_B:
+            any_sized_session = True
+            fb = "50+ KB (~12K+ tok)"
+            heavy_fp_cnt += 1
+        elif not fully_sized:
+            fb = "Size partial/unknown"
         else:
             any_sized_session = True
             if known_b < _FOOTPRINT_LIGHT_B:
                 fb = "< 15 KB (~<4K tok)"
-            elif known_b < _FOOTPRINT_HEAVY_B:
-                fb = "15-50 KB (~4-12K tok)"
             else:
-                fb = "50+ KB (~12K+ tok)"
-                heavy_fp_cnt += 1
+                fb = "15-50 KB (~4-12K tok)"
         bkt = fp_acc[fb]
         bkt["sessions"] += 1
         bkt["skills"].append(n_sk)
-        if sized_n > 0:
+        if fully_sized:
             bkt["kb"].append(known_b / 1024.0)
         bkt["tokens"].append(tok)
         bkt["errors"].append(errs)
@@ -204,7 +206,8 @@ def session_health_stats(metas, skill_costs, skill_sizes=None, facets=None, dige
             mega_tok_cnt += 1
             flags.append(f"Mega-thread ({_fmt_tok(tok)})")
         if sized_n > 0 and known_b >= _FOOTPRINT_HEAVY_B:
-            flags.append(f"{n_sk} skills ({_fmt_kb(known_b)})")
+            suffix = "+" if not fully_sized else ""
+            flags.append(f"{n_sk} skills ({_fmt_kb(known_b)}{suffix})")
         elif n_sk >= 6:
             flags.append(f"{n_sk} skills stacked")
         if errs >= 20:
@@ -236,7 +239,7 @@ def session_health_stats(metas, skill_costs, skill_sizes=None, facets=None, dige
     if any_sized_session:
         for lbl in fp_order:
             b = fp_acc[lbl]
-            if lbl == "Size unknown (not on disk)" and b["sessions"] == 0:
+            if lbl == "Size partial/unknown" and b["sessions"] == 0:
                 continue
             n = b["sessions"]
             skill_footprint.append({
@@ -551,7 +554,13 @@ def render_session_health_section(agg):
         e_n = safe_int(o.get("errors"), 0)
         sk_b = safe_int(o.get("skill_bytes"), 0)
         sk_sz_n = safe_int(o.get("skill_sized_count"), 0)
-        sk_size_lbl = f"{_fmt_kb(sk_b)} (~{_fmt_tok(int(round(sk_b / 4.0)))})" if sk_sz_n > 0 else ""
+        sk_tot_n = len(o.get("skills_detail") or []) or s_n
+        if sk_sz_n > 0 and sk_sz_n < sk_tot_n:
+            sk_size_lbl = f"{_fmt_kb(sk_b)}+ ({sk_sz_n}/{sk_tot_n} sized)"
+        elif sk_sz_n > 0:
+            sk_size_lbl = f"{_fmt_kb(sk_b)} (~{_fmt_tok(int(round(sk_b / 4.0)))})"
+        else:
+            sk_size_lbl = ""
         p_cell = f'<a class="metric-link" href="#{slug}-prompts">{p_n:,}</a>' if p_n > 0 else "0"
         s_title = f' title="{_e(sk_size_lbl)}"' if sk_size_lbl else ""
         s_cell = f'<a class="metric-link" href="#{slug}-skills"{s_title}>{s_n:,}</a>' if s_n > 0 else "0"
