@@ -452,9 +452,29 @@ assert "missing-edge-test" in horizon_no_syn and "horizon-card" in horizon_no_sy
 assert "acme/api, acme/web +1 more" in horizon_no_syn, "missing top repos summary in horizon card"
 assert "Break retry loops on skill-nudge.sh" in horizon_no_syn, "missing hook-health horizon card in #section-horizon"
 assert "Gate irreversible actions on flash-mini" in horizon_no_syn, "missing model-routing horizon card in #section-horizon"
+assert "Fast-tier" not in horizon_no_syn and "without a verification check" not in horizon_no_syn, horizon_no_syn
+assert "without passing verification checks" in horizon_no_syn, horizon_no_syn
 assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn and "unused-skill" in horizon_no_syn, "missing unused-skill horizon card in #section-horizon"
 aud = audit_report(agg, html=html_no_syn)
 assert aud["ok"] and aud["checks_failed"] == 0, aud
+# Heuristic ADD_CHECK with failing-check reason must render its own reason/suggestion and never invent Fast-tier
+agg_heur = copy.deepcopy(agg)
+agg_heur["model_routing"]["recommendations"] = [
+    {
+        "action": "ADD_CHECK",
+        "priority": "P1",
+        "model": "flash-mini",
+        "harness": "agy",
+        "task_shape": "irreversible_side_effect",
+        "tier_source": "heuristic",
+        "reason": "2 flash-mini session(s) in agy ran remote/non-temp irreversible side effects (git_push=2) with 3 check failure(s) and no stronger-tier gate.",
+        "suggestion": "Add a pre-action check within agy before flash-mini executes git_push.",
+    },
+]
+html_heur = render_html(agg_heur, syn={})
+horizon_heur = html_heur.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "3 check failure(s)" in horizon_heur and "Add a pre-action check within agy" in horizon_heur, horizon_heur
+assert "Fast-tier" not in horizon_heur and "without a verification check" not in horizon_heur, horizon_heur
 # Non-zero-load action=remove (e.g. eval-underperforming skill) must NOT claim "0 loads" or "unused"
 agg_eval_rm = copy.deepcopy(agg)
 agg_eval_rm["skill_recommendations"] = [

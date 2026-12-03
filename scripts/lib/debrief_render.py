@@ -289,10 +289,13 @@ def _fallback_horizon_workflows(agg):
         shape = str(top_mr.get("task_shape") or top_mr.get("shape") or "this workflow").replace("_", " ").strip()
         where = f" in {harness}" if harness else ""
         if action == "ADD_CHECK":
+            tier_src = str(top_mr.get("tier_source") or "").strip().lower()
+            prefix = "Fast-tier " if tier_src == "override" else ""
+            fallback_possible = f"{prefix}{model}{where} ran irreversible actions ({shape}) without passing verification checks or a stronger-tier gate."
             items.append({
                 "title": f"Gate irreversible actions on {model}",
-                "possible": f"Fast-tier {model}{where} ran unchecked irreversible actions ({shape}) without a verification check or stronger-tier gate.",
-                "tip": "Require a passing test/check command or stronger-tier review before push, deploy, or destructive edits.",
+                "possible": str(top_mr.get("reason") or fallback_possible).strip(),
+                "tip": str(top_mr.get("suggestion") or "Require a passing test/check command or stronger-tier review before push, deploy, or destructive edits.").strip(),
                 "prompt": f"Add a pre-action verification check before irreversible actions when running {model}{where}, and verify it blocks unverified pushes.",
             })
         elif action in ("ESCALATE", "DOWNGRADE"):
