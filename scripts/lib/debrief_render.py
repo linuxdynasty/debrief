@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from debrief_agent_brief import build_agent_brief, render_agent_brief_panel  # noqa: E402
-from debrief_common import default_reports_dir, read_json, safe_float, safe_int  # noqa: E402
+from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int  # noqa: E402
 from debrief_coaching import render_coaching_playbook_card, render_session_health_section  # noqa: E402
 from debrief_format import html_escape as _e  # noqa: E402
 from debrief_html_assets import REPORT_CSS, REPORT_JS  # noqa: E402
@@ -20,7 +20,13 @@ from debrief_insights import (  # noqa: E402
     render_skill_recommendations_card,
 )
 from debrief_changepoints import render_changepoint_card  # noqa: E402
-from debrief_diff import build_snapshot, save_snapshot  # noqa: E402
+from debrief_diff import (  # noqa: E402
+    build_snapshot,
+    find_scope_matched_snapshot,
+    resolve_snapshot_file_path,
+    save_snapshot,
+    snapshot_recommendations_match,
+)
 from debrief_pareto import render_pareto_card  # noqa: E402
 from debrief_radar import render_diff_accountability_card, render_radar_card  # noqa: E402
 from debrief_render_reviews import render_review_escapes_card  # noqa: E402
@@ -633,6 +639,7 @@ def main(argv=None):
     ap.add_argument("--reports-dir", default="")
     ap.add_argument("--snapshot-out", default="", help="Optional extra path for the content-free report snapshot JSON")
     ap.add_argument("--no-snapshot", action="store_true", help="Skip persisting a report snapshot")
+    ap.add_argument("--force-snapshot", action="store_true", help="Force writing a fresh snapshot even when unchanged since previous snapshot")
     ap.add_argument("--repo", action="append", default=[])
     ap.add_argument("--skills-dir", action="append", default=[])
     ap.add_argument("--json", action="store_true", help="Emit compact JSON paths instead of human-legible summary")
@@ -652,15 +659,32 @@ def main(argv=None):
     rdir = args.reports_dir or default_reports_dir()
     eff_repos = repo_paths_from_aggregate(agg, explicit_repos=args.repo)
     snap_path = None
+    snapshot_reused = False
     if not args.no_snapshot:
+        agg_meta = agg.get("meta") or {}
+        agg_fp = str(agg_meta.get("run_fingerprint") or "").strip()
+        scope_key = str((agg_meta.get("scope") or {}).get("scope_key") or "").strip()
+        existing_path, existing_snap = find_scope_matched_snapshot(reports_dir=rdir, scope_key=scope_key)
         snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
-        snap_path = save_snapshot(snap, reports_dir=rdir, explicit_out=args.snapshot_out)
+        can_reuse = (
+            not args.force_snapshot
+            and existing_snap is not None
+            and (
+                (agg_fp and str(existing_snap.get("run_fingerprint") or "").strip() == agg_fp)
+                or (not agg_fp and agg_meta.get("unchanged_since_prev") is True)
+            )
+            and snapshot_recommendations_match(existing_snap, snap)
+        )
+        if can_reuse:
+            snap_path = resolve_snapshot_file_path(existing_path, existing_snap, reports_dir=rdir)
+            snapshot_reused = True
+            if args.snapshot_out:
+                atomic_write_json(args.snapshot_out, snap)
+        else:
+            snap_path = save_snapshot(snap, reports_dir=rdir, explicit_out=args.snapshot_out)
     elif args.snapshot_out:
         snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
-        os.makedirs(os.path.dirname(os.path.abspath(args.snapshot_out)), exist_ok=True)
-        with open(args.snapshot_out, "w", encoding="utf-8") as fh:
-            json.dump(snap, fh, indent=2, sort_keys=True)
-            fh.write("\n")
+        atomic_write_json(args.snapshot_out, snap)
         snap_path = args.snapshot_out
 
     latest = None
@@ -681,6 +705,11 @@ def main(argv=None):
         res = {"report": out_path, "latest": latest}
     if snap_path:
         res["snapshot"] = snap_path
+    if snapshot_reused:
+        res["snapshot_reused"] = True
+        res["unchanged_since_prev"] = True
+        if args.snapshot_out:
+            res["snapshot_out"] = args.snapshot_out
     if args.json:
         sys.stdout.write(json.dumps(res) + "\n")
     else:
@@ -691,6 +720,7 @@ def main(argv=None):
                 report_path=out_path,
                 latest_path=latest,
                 snapshot_path=snap_path,
+                snapshot_reused=snapshot_reused,
             )
         )
 

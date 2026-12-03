@@ -20,7 +20,17 @@ from debrief_common import (  # noqa: E402
     safe_key,
     ts_to_epoch,
 )
-from debrief_repos import resolve_git_repo  # noqa: E402
+from debrief_meta_index import (  # noqa: E402
+    get_git_cache,
+    open_meta_index,
+    put_git_cache,
+    resolve_git_identity,
+)
+from debrief_repos import (  # noqa: E402
+    _redact_home_path,
+    resolve_git_repo,
+    resolve_github_slug,
+)
 
 
 def _iter_hook_log_paths(log_paths):
@@ -431,59 +441,72 @@ def papercut_stats(path):
     }
 
 
-def _collect_git_stats(path, since_str, timeout=20):
-    fallback_name = os.path.basename(os.path.normpath(path)) or path
-    if not path or not os.path.isdir(path):
-        return {"path": path, "name": fallback_name, "unreadable": True}
-    try:
-        wt_chk = subprocess.run(
-            ["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {"path": path, "name": fallback_name, "unreadable": True}
-    if wt_chk.returncode != 0 or wt_chk.stdout.strip().lower() != "true":
-        return {"path": path, "name": fallback_name, "unreadable": True}
+_GIT_STATS_KEYS = ("commits", "merges", "reverts", "files", "added", "deleted")
 
-    ginfo = resolve_git_repo(path)
-    repo_name = (ginfo.get("name") if isinstance(ginfo, dict) else "") or fallback_name
-    cmd = ["git", "-C", path, "log", "--pretty=%H %P %s", "--numstat"]
+
+def _git_stats_scope(since_str):
+    w = ""
     if since_str:
-        w = since_str + "T00:00:00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since_str) else since_str
-        cmd += ["--since=" + w]
+        w = since_str + "T00:00:00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since_str) else str(since_str)
+    cacheable = (not w) or bool(re.match(r"^\d{4}-\d{2}-\d{2}", w))
+    scope_key = f"since={w}" if cacheable else ""
+    return w, cacheable, scope_key
+
+
+def _parse_git_stats_cache(cached):
+    if not isinstance(cached, dict) or not all(k in cached for k in _GIT_STATS_KEYS):
+        return None
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {"path": path, "name": repo_name, "unreadable": True}
-    if out.returncode != 0:
-        return {"path": path, "name": repo_name, "unreadable": True}
-    commits = merges = reverts = files = added = deleted = 0
-    for line in out.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
-            added += int(parts[0].strip())
-            deleted += int(parts[1].strip())
-            files += 1
-        elif line and not line[0].isspace():
-            m = re.match(r"^[0-9a-f]{40}((?: [0-9a-f]{40})*) (.*)$", line)
-            if not m:
-                continue
-            commits += 1
-            if len(m.group(1).split()) >= 2:
-                merges += 1
-            if m.group(2).lower().startswith("revert"):
-                reverts += 1
+        return {k: int(cached[k]) for k in _GIT_STATS_KEYS}
+    except (TypeError, ValueError):
+        return None
+
+
+def _repo_meta_from_identity(common_dir, toplevel, fallback_path):
+    """Derive repo name / canonical_id / github_slug from already-resolved git identity."""
+    if not common_dir:
+        return None
+    is_standard = os.path.basename(common_dir) == ".git"
+    if is_standard:
+        main_root = os.path.dirname(common_dir)
+        canonical_root = main_root if os.path.isdir(main_root) else (toplevel or fallback_path)
+        short_name = os.path.basename(canonical_root.rstrip(os.sep)) or canonical_root
+    else:
+        canonical_root = toplevel or common_dir
+        base_common = os.path.basename(common_dir.rstrip(os.sep))
+        if base_common.endswith(".git") and len(base_common) > 4:
+            short_name = base_common[:-4]
+        elif base_common == ".bare":
+            short_name = os.path.basename(os.path.dirname(common_dir).rstrip(os.sep)) or base_common
+        else:
+            short_name = base_common or os.path.basename(canonical_root.rstrip(os.sep))
+    slug = resolve_github_slug(canonical_root)
+    if slug:
+        short_name = slug.split("/")[-1]
+        canon_id = slug
+    elif is_standard:
+        canon_id = _redact_home_path(canonical_root)
+    else:
+        canon_id = _redact_home_path(common_dir)
+    return {
+        "path": canonical_root,
+        "common_dir": common_dir,
+        "name": short_name,
+        "github_slug": slug,
+        "canonical_id": canon_id,
+    }
+
+
+def _build_git_stats_row(path, repo_name, counts, ginfo=None):
     row = {
         "path": path,
         "name": repo_name,
-        "commits": commits,
-        "merges": merges,
-        "reverts": reverts,
-        "files": files,
-        "added": added,
-        "deleted": deleted,
+        "commits": int(counts["commits"]),
+        "merges": int(counts["merges"]),
+        "reverts": int(counts["reverts"]),
+        "files": int(counts["files"]),
+        "added": int(counts["added"]),
+        "deleted": int(counts["deleted"]),
     }
     if isinstance(ginfo, dict):
         if ginfo.get("canonical_id"):
@@ -493,43 +516,193 @@ def _collect_git_stats(path, since_str, timeout=20):
     return row
 
 
-def collect_git_stats_batch(repo_paths, since_str, max_workers=6, timeout=20):
-    """Deduplicate repos by git common dir and collect git stats concurrently in deterministic order."""
-    deduped = []
+def _collect_git_stats(path, since_str, timeout=20, cache_dir=None, index_conn=None, git_memo=None):
+    fallback_name = os.path.basename(os.path.normpath(str(path or ""))) or str(path or "")
+    if not path or not os.path.isdir(path):
+        return {"path": path, "name": fallback_name, "unreadable": True}
+
+    common_dir, head_sha, toplevel = resolve_git_identity(path, memo=git_memo)
+    if not (common_dir and head_sha and toplevel):
+        return {"path": path, "name": fallback_name, "unreadable": True}
+
+    ginfo = _repo_meta_from_identity(common_dir, toplevel, path)
+    repo_name = (ginfo.get("name") if isinstance(ginfo, dict) else "") or fallback_name
+    w, cacheable, scope_key = _git_stats_scope(since_str)
+
+    owns_conn = False
+    conn = None
+    if cacheable:
+        conn = index_conn
+        if conn is None and cache_dir:
+            conn = open_meta_index(cache_dir)
+            owns_conn = conn is not None
+
+    try:
+        if conn is not None:
+            cached = _parse_git_stats_cache(
+                get_git_cache(conn, common_dir, head_sha, "git_stats", scope_key)
+            )
+            if cached is not None:
+                return _build_git_stats_row(path, repo_name, cached, ginfo)
+
+        cmd = ["git", "-C", path, "log", "--pretty=%H %P %s", "--numstat"]
+        if w:
+            cmd += ["--since=" + w]
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return {"path": path, "name": repo_name, "unreadable": True}
+        if out.returncode != 0:
+            return {"path": path, "name": repo_name, "unreadable": True}
+        commits = merges = reverts = files = added = deleted = 0
+        for line in out.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
+                added += int(parts[0].strip())
+                deleted += int(parts[1].strip())
+                files += 1
+            elif line and not line[0].isspace():
+                m = re.match(r"^[0-9a-f]{40}((?: [0-9a-f]{40})*) (.*)$", line)
+                if not m:
+                    continue
+                commits += 1
+                if len(m.group(1).split()) >= 2:
+                    merges += 1
+                if m.group(2).lower().startswith("revert"):
+                    reverts += 1
+        counts = {
+            "commits": commits,
+            "merges": merges,
+            "reverts": reverts,
+            "files": files,
+            "added": added,
+            "deleted": deleted,
+        }
+        if conn is not None:
+            put_git_cache(conn, common_dir, head_sha, "git_stats", scope_key, counts, commit=True)
+        return _build_git_stats_row(path, repo_name, counts, ginfo)
+    finally:
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def collect_git_stats_batch(
+    repo_paths,
+    since_str,
+    max_workers=6,
+    timeout=20,
+    cache_dir=None,
+    index_conn=None,
+    git_memo=None,
+):
+    """Deduplicate repos by git common dir, check warm SQLite cache on main thread, and collect misses concurrently."""
+    _, cacheable, scope_key = _git_stats_scope(since_str)
+    owns_conn = False
+    conn = None
+    if cacheable:
+        conn = index_conn
+        if conn is None and cache_dir:
+            conn = open_meta_index(cache_dir)
+            owns_conn = conn is not None
+
+    memo = git_memo if git_memo is not None else {}
+    entries = []
     seen_common = set()
     seen_unreadable = set()
-    for raw in repo_paths or []:
-        p = str(raw or "").strip()
-        if not p:
-            continue
-        ginfo = resolve_git_repo(p) if os.path.isdir(p) else None
-        if ginfo and ginfo.get("common_dir"):
-            cdir = ginfo["common_dir"]
-            if cdir in seen_common:
+    try:
+        for raw in repo_paths or []:
+            p = str(raw or "").strip()
+            if not p:
                 continue
-            seen_common.add(cdir)
-            deduped.append(p)
-        else:
-            key = os.path.abspath(p)
-            if key in seen_unreadable:
-                continue
-            seen_unreadable.add(key)
-            deduped.append(p)
-    if not deduped:
-        return []
+            common_dir = head_sha = toplevel = None
+            ginfo = None
+            if os.path.isdir(p):
+                common_dir, head_sha, toplevel = resolve_git_identity(p, memo=memo)
+                if common_dir and head_sha and toplevel:
+                    ginfo = _repo_meta_from_identity(common_dir, toplevel, p)
+                else:
+                    ginfo = resolve_git_repo(p)
+                    if ginfo and ginfo.get("common_dir"):
+                        common_dir = ginfo["common_dir"]
+            if common_dir:
+                if common_dir in seen_common:
+                    continue
+                seen_common.add(common_dir)
+                entries.append((p, common_dir, head_sha, ginfo))
+            else:
+                key = os.path.abspath(p)
+                if key in seen_unreadable:
+                    continue
+                seen_unreadable.add(key)
+                entries.append((p, None, None, None))
 
-    def _safe_collect(rp):
-        try:
-            return _collect_git_stats(rp, since_str, timeout=timeout)
-        except Exception:
-            fallback_name = os.path.basename(os.path.normpath(str(rp or ""))) or str(rp or "")
-            return {"path": rp, "name": fallback_name, "unreadable": True}
+        if not entries:
+            return []
 
-    if len(deduped) == 1:
-        return [_safe_collect(deduped[0])]
-    workers = max(1, min(int(max_workers or 1), len(deduped)))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(_safe_collect, deduped))
+        results = [None] * len(entries)
+        misses = []
+        for idx, (p, common_dir, head_sha, ginfo) in enumerate(entries):
+            if conn is not None and common_dir and head_sha:
+                cached = _parse_git_stats_cache(
+                    get_git_cache(conn, common_dir, head_sha, "git_stats", scope_key)
+                )
+                if cached is not None:
+                    fallback_name = os.path.basename(os.path.normpath(p)) or p
+                    repo_name = (ginfo.get("name") if isinstance(ginfo, dict) else "") or fallback_name
+                    results[idx] = _build_git_stats_row(p, repo_name, cached, ginfo)
+                    continue
+            misses.append((idx, p, common_dir, head_sha, ginfo))
+
+        def _safe_collect(item):
+            rp, ginfo = item
+            try:
+                return _collect_git_stats(rp, since_str, timeout=timeout)
+            except Exception:
+                fallback_name = os.path.basename(os.path.normpath(str(rp or ""))) or str(rp or "")
+                repo_name = (ginfo.get("name") if isinstance(ginfo, dict) else "") or fallback_name
+                return {"path": rp, "name": repo_name, "unreadable": True}
+
+        if len(misses) == 1:
+            idx, p, _, _, ginfo = misses[0]
+            results[idx] = _safe_collect((p, ginfo))
+        elif len(misses) > 1:
+            workers = max(1, min(int(max_workers or 1), len(misses)))
+            miss_items = [(m[1], m[4]) for m in misses]
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                collected = list(pool.map(_safe_collect, miss_items))
+            for (idx, _, _, _, _), row in zip(misses, collected):
+                results[idx] = row
+
+        if conn is not None and misses:
+            wrote_any = False
+            for idx, _, common_dir, head_sha, _ in misses:
+                row = results[idx]
+                if (
+                    common_dir
+                    and head_sha
+                    and isinstance(row, dict)
+                    and not row.get("unreadable")
+                    and all(k in row for k in _GIT_STATS_KEYS)
+                ):
+                    counts = {k: int(row[k]) for k in _GIT_STATS_KEYS}
+                    if put_git_cache(conn, common_dir, head_sha, "git_stats", scope_key, counts, commit=False):
+                        wrote_any = True
+            if wrote_any:
+                try:
+                    conn.commit()
+                except Exception:
+                    pass
+
+        return results
+    finally:
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _compute_overlap(metas):

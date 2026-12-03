@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 from collections import Counter, defaultdict
 
 from debrief_common import (
@@ -33,23 +34,87 @@ def default_roots():
     return [os.path.join(base, "muse", "sessions")]
 
 
+_MUSE_MAX_SUBAGENT_DEPTH = 4
+
+
+def _probe_muse_session_dir(sdir, out, seen, since_epoch, subagent_depth=0):
+    """Probe <sdir>/session.jsonl and pruned <sdir>/subagent/<child>/... without walking artifacts."""
+    found_here = False
+    cand = os.path.join(sdir, "session.jsonl")
+    try:
+        st = os.stat(cand)
+        if stat.S_ISREG(st.st_mode):
+            found_here = True
+            mt = float(st.st_mtime)
+            if not since_epoch or mt >= since_epoch:
+                ap = os.path.abspath(cand)
+                if ap not in seen:
+                    seen.add(ap)
+                    out.append((cand, mt))
+    except OSError:
+        pass
+    if subagent_depth >= _MUSE_MAX_SUBAGENT_DEPTH:
+        return found_here
+    sub_root = os.path.join(sdir, "subagent")
+    try:
+        with os.scandir(sub_root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                _probe_muse_session_dir(
+                    entry.path, out, seen, since_epoch, subagent_depth=subagent_depth + 1
+                )
+    except OSError:
+        pass
+    return found_here
+
+
+def _scan_muse_sessions_dir(sessions_dir, out, seen, since_epoch):
+    """Fixed-depth scan of <sessions_dir>/<sid>/session.jsonl (+ bounded subagent trees)."""
+    try:
+        with os.scandir(sessions_dir) as sit:
+            for sub in sit:
+                try:
+                    if not sub.is_dir():
+                        continue
+                except OSError:
+                    continue
+                _probe_muse_session_dir(sub.path, out, seen, since_epoch, subagent_depth=0)
+    except OSError:
+        pass
+
+
 def discover(roots, since_epoch):
-    """Yield (path, mtime) for Muse session.jsonl files newer than since_epoch."""
+    """Yield (path, mtime) for Muse session.jsonl files via pruned fixed-depth scandir."""
     out = []
+    seen = set()
     for root in roots:
-        if not os.path.isdir(root):
+        if not root or not os.path.isdir(root):
             continue
-        for dp, _, fns in os.walk(root):
-            if "session.jsonl" not in fns:
-                continue
-            p = os.path.join(dp, "session.jsonl")
-            try:
-                mt = os.path.getmtime(p)
-            except OSError:
-                continue
-            if since_epoch and mt < since_epoch:
-                continue
-            out.append((p, mt))
+        if _probe_muse_session_dir(root, out, seen, since_epoch, subagent_depth=0):
+            continue
+        try:
+            with os.scandir(root) as it:
+                for entry in it:
+                    name = entry.name
+                    if name == "subagent":
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    if name == "sessions":
+                        _scan_muse_sessions_dir(entry.path, out, seen, since_epoch)
+                    elif not _probe_muse_session_dir(entry.path, out, seen, since_epoch, subagent_depth=0):
+                        nested_sessions = os.path.join(entry.path, "sessions")
+                        if os.path.isdir(nested_sessions):
+                            _scan_muse_sessions_dir(nested_sessions, out, seen, since_epoch)
+        except OSError:
+            pass
     out.sort(key=lambda x: x[1], reverse=True)
     return out
 

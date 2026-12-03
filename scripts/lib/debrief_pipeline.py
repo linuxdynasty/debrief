@@ -41,7 +41,9 @@ from debrief_meta_index import (  # noqa: E402
     compute_cache_config_hash,
     delete_by_meta_path,
     load_metas_for_window,
+    load_source_index,
     lookup_by_source,
+    norm_source_path,
     open_meta_index,
     upsert_meta,
 )
@@ -133,9 +135,27 @@ def _cleanup_stale_alias(meta_dir, dig_dir, harness, cand_id, canon_id, index_co
                 pass
 
 
+def _extract_raw(harness, path, mtime, agy_db_cache=None, opencode_db_cache=None):
+    """Run the harness-specific Stage 1 extractor and return (meta, digest)."""
+    if harness == "muse":
+        return EX_MUSE.extract_session(path, mtime)
+    if harness == "agy":
+        return EX_AGY.extract_session(path, mtime, agy_db_cache if agy_db_cache is not None else {})
+    if harness == "codex":
+        return EX_CODEX.extract_session(path, mtime)
+    if harness == "opencode":
+        return EX_OPENCODE.extract_session(path, mtime, opencode_db_cache)
+    if harness == "pi":
+        return EX_PI.extract_session(path, mtime)
+    if harness == "cursor":
+        return EX_CURSOR.extract_session(path, mtime)
+    return EX_CLAUDE.extract_session(path, mtime)
+
+
 def _load_or_extract(
     harness, path, mtime, cache_dir, agy_db_cache, opencode_db_cache=None,
     index_conn=None, config_hash=None, commit_index=True,
+    source_index=None, load_digest=True,
 ):
     meta_dir = os.path.join(cache_dir, "meta")
     dig_dir = os.path.join(cache_dir, "digests")
@@ -143,7 +163,7 @@ def _load_or_extract(
         config_hash = compute_cache_config_hash()
     file_size = _source_file_size(harness, path)
     owns_conn = False
-    if index_conn is None:
+    if index_conn is None and source_index is None:
         index_conn = open_meta_index(cache_dir)
         owns_conn = index_conn is not None
 
@@ -163,32 +183,54 @@ def _load_or_extract(
     elif harness == "cursor":
         cand_id = EX_CURSOR.session_id_from_path(path)
 
+    norm_sp = norm_source_path(path)
+
+    def _update_source_index(meta_obj, mpath_val):
+        if source_index is not None and norm_sp:
+            source_index[(str(harness), norm_sp)] = {
+                "session_id": str(meta_obj.get("id") or ""),
+                "meta_path": os.path.abspath(mpath_val),
+                "source_mtime": float(mtime or 0.0),
+                "source_size": int(file_size),
+                "meta_version": int(meta_obj.get("meta_version") or 0),
+                "config_hash": str(config_hash or ""),
+            }
+
     try:
-        if index_conn is not None:
+        if source_index is not None:
+            row = source_index.get((str(harness), norm_sp))
+        elif index_conn is not None:
             row = lookup_by_source(index_conn, harness, path)
-            if row:
-                idx_size_ok = (file_size < 0) or (row["source_size"] == file_size)
-                if (
-                    row["meta_version"] == META_SCHEMA_VERSION
-                    and row["config_hash"] == config_hash
-                    and abs(row["source_mtime"] - float(mtime or 0)) < 1e-3
-                    and idx_size_ok
-                ):
-                    cm = read_json(row["meta_path"])
-                    cd = read_json(os.path.join(dig_dir, safe_key(harness, row["session_id"]) + ".json"))
-                    if cm and cd and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
-                        _cleanup_stale_alias(
-                            meta_dir, dig_dir, harness, cand_id, cm["id"],
-                            index_conn=index_conn, commit_index=commit_index,
-                        )
-                        return cm, cd
+        else:
+            row = None
+
+        if row:
+            idx_size_ok = (file_size < 0) or (row["source_size"] == file_size)
+            if (
+                row["meta_version"] == META_SCHEMA_VERSION
+                and row["config_hash"] == config_hash
+                and abs(row["source_mtime"] - float(mtime or 0)) < 1e-3
+                and idx_size_ok
+            ):
+                cm = read_json(row["meta_path"])
+                cd = (
+                    read_json(os.path.join(dig_dir, safe_key(harness, row["session_id"]) + ".json"))
+                    if load_digest
+                    else None
+                )
+                if cm and (cd if load_digest else True) and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
+                    _cleanup_stale_alias(
+                        meta_dir, dig_dir, harness, cand_id, cm["id"],
+                        index_conn=index_conn, commit_index=commit_index,
+                    )
+                    return cm, cd
 
         if cand_id:
             key = safe_key(harness, cand_id)
             mpath = os.path.join(meta_dir, key + ".json")
             cm = read_json(mpath)
-            cd = read_json(os.path.join(dig_dir, key + ".json"))
-            if cm and cd and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
+            cd = read_json(os.path.join(dig_dir, key + ".json")) if load_digest else None
+            if cm and (cd if load_digest else True) and _cached_meta_is_valid(cm, mtime, file_size, config_hash):
                 if cm.get("id") == cand_id:
                     if index_conn is not None:
                         upsert_meta(
@@ -196,11 +238,12 @@ def _load_or_extract(
                             source_path=path, source_mtime=mtime, source_size=file_size,
                             config_hash=config_hash, commit=commit_index,
                         )
+                    _update_source_index(cm, mpath)
                     return cm, cd
                 canon_key = safe_key(harness, cm["id"])
                 canon_mpath = os.path.join(meta_dir, canon_key + ".json")
                 canon_dpath = os.path.join(dig_dir, canon_key + ".json")
-                if os.path.isfile(canon_mpath) and os.path.isfile(canon_dpath):
+                if os.path.isfile(canon_mpath) and (not load_digest or os.path.isfile(canon_dpath)):
                     _cleanup_stale_alias(
                         meta_dir, dig_dir, harness, cand_id, cm["id"],
                         index_conn=index_conn, commit_index=commit_index,
@@ -211,23 +254,10 @@ def _load_or_extract(
                             source_path=path, source_mtime=mtime, source_size=file_size,
                             config_hash=config_hash, commit=commit_index,
                         )
+                    _update_source_index(cm, canon_mpath)
                     return cm, cd
 
-        if harness == "muse":
-            meta, dig = EX_MUSE.extract_session(path, mtime)
-        elif harness == "agy":
-            meta, dig = EX_AGY.extract_session(path, mtime, agy_db_cache)
-        elif harness == "codex":
-            meta, dig = EX_CODEX.extract_session(path, mtime)
-        elif harness == "opencode":
-            meta, dig = EX_OPENCODE.extract_session(path, mtime, opencode_db_cache)
-        elif harness == "pi":
-            meta, dig = EX_PI.extract_session(path, mtime)
-        elif harness == "cursor":
-            meta, dig = EX_CURSOR.extract_session(path, mtime)
-        else:
-            meta, dig = EX_CLAUDE.extract_session(path, mtime)
-
+        meta, dig = _extract_raw(harness, path, mtime, agy_db_cache, opencode_db_cache)
         meta["cache_config_hash"] = config_hash
         if file_size >= 0:
             meta["source_size"] = file_size
@@ -247,6 +277,7 @@ def _load_or_extract(
                 source_path=path, source_mtime=mtime, source_size=file_size,
                 config_hash=config_hash, commit=commit_index,
             )
+        _update_source_index(meta, mpath)
         return meta, dig
     finally:
         if owns_conn and index_conn is not None:
@@ -362,7 +393,7 @@ def _facet_is_fresh(cache_dir, harness, sid, source_mtime, meta=None):
     return abs(cached_mt - src_mt) < 1.0
 
 
-def _extract_metas_and_digests(harnesses, since_ep, cache_dir, roots_override=None):
+def _extract_metas_and_digests(harnesses, since_ep, cache_dir, roots_override=None, load_digests=True):
     config_hash = compute_cache_config_hash()
     index_conn = open_meta_index(cache_dir)
     sniff_cache = SourceSniffCache(index_conn)
@@ -373,15 +404,20 @@ def _extract_metas_and_digests(harnesses, since_ep, cache_dir, roots_override=No
     try:
         discovered = _discover_all(harnesses, since_ep, roots_override, sniff_cache=sniff_cache)
         sniff_cache.flush()
+        source_index = load_source_index(index_conn, harnesses=harnesses) if index_conn is not None else None
         for h, p, mt in discovered:
             m, d = _load_or_extract(
                 h, p, mt, cache_dir, agy_db_cache, opencode_db_cache,
                 index_conn=index_conn, config_hash=config_hash, commit_index=False,
+                source_index=source_index, load_digest=load_digests,
             )
             k = safe_key(h, m["id"])
             if k not in metas_by_key or mt > float(metas_by_key[k].get("source_mtime") or 0):
                 metas_by_key[k] = m
-                digests_by_key[k] = d
+                if d is not None:
+                    digests_by_key[k] = d
+                else:
+                    digests_by_key.pop(k, None)
         if index_conn is not None:
             try:
                 index_conn.commit()
@@ -402,6 +438,61 @@ def _extract_metas_and_digests(harnesses, since_ep, cache_dir, roots_override=No
     return metas_by_key, digests_by_key
 
 
+def _load_digest_lazy(cache_dir, key, metas_by_key, digests_by_key, agy_db_cache, opencode_db_cache):
+    """Load digests/<key>.json on demand (falling back to single-session re-extract if missing)."""
+    dig = digests_by_key.get(key)
+    if dig is not None:
+        return dig
+    dpath = os.path.join(cache_dir, "digests", key + ".json")
+    dig = read_json(dpath)
+    if isinstance(dig, dict) and dig:
+        digests_by_key[key] = dig
+        return dig
+    m = metas_by_key.get(key)
+    if isinstance(m, dict) and m.get("source_path") and m.get("harness"):
+        try:
+            _, dig = _extract_raw(
+                m["harness"], m["source_path"], float(m.get("source_mtime") or 0),
+                agy_db_cache, opencode_db_cache,
+            )
+            try:
+                atomic_write_json(dpath, dig)
+            except OSError:
+                pass
+            digests_by_key[key] = dig
+            return dig
+        except Exception:
+            return None
+    return None
+
+
+def _attach_child_rollups_for_root(
+    rk, pdig, metas_by_key, digests_by_key, tree, cache_dir, agy_db_cache, opencode_db_cache
+):
+    """Attach child subagent summaries and skills onto one selected parent digest lazily."""
+    desc_keys = tree["descendants_of"].get(rk) or []
+    if not desc_keys or not isinstance(pdig, dict):
+        return pdig
+    rollup = rollup_skills_for_root(rk, metas_by_key, tree=tree)
+    summaries = []
+    for ck in desc_keys[:10]:
+        cm = metas_by_key[ck]
+        cd = _load_digest_lazy(cache_dir, ck, metas_by_key, digests_by_key, agy_db_cache, opencode_db_cache) or {}
+        summaries.append({
+            "child_id": cm["id"][:16],
+            "tool_calls": cm.get("tool_calls", 0),
+            "skills": rollup["by_child_key"].get(ck, []),
+            "error_categories": cm.get("error_categories") or {},
+            "error_samples": (cd.get("error_samples") or [])[:2],
+            "final_note": (cd.get("final_assistant_notes") or [""])[-1][:180],
+        })
+    out_dig = dict(pdig)
+    out_dig["child_summaries"] = summaries
+    out_dig["rolled_up_children"] = len(desc_keys)
+    out_dig["subagent_skills"] = rollup["subagent_skills"]
+    return out_dig
+
+
 def cmd_sessions(args):
     harnesses = parse_harnesses_strict(args.harness)
     days_explicit = args.days is not None
@@ -409,12 +500,12 @@ def cmd_sessions(args):
         args.since, args.days, all_time=args.all_time, days_explicit=days_explicit
     )
     cache_dir = args.cache_dir or default_cache_dir()
-    metas_by_key, digests_by_key = _extract_metas_and_digests(
-        harnesses, since_ep, cache_dir, args.transcript_root
+    metas_by_key, _ = _extract_metas_and_digests(
+        harnesses, since_ep, cache_dir, args.transcript_root, load_digests=False
     )
     if args.project:
         metas_by_key = {k: m for k, m in metas_by_key.items() if project_match(m, args.project)}
-    children = _rollup_children(metas_by_key, digests_by_key)
+    children = build_session_tree(metas_by_key)["children"]
     facets_dir = os.path.join(cache_dir, "facets")
     facets = {}
     if os.path.isdir(facets_dir):
@@ -472,7 +563,7 @@ def cmd_prepare(args):
         imported_claude = _sync_claude_facets(cache_dir, args.claude_facets_dir)
 
     metas_by_key, digests_by_key = _extract_metas_and_digests(
-        harnesses, since_ep, cache_dir, args.transcript_root
+        harnesses, since_ep, cache_dir, args.transcript_root, load_digests=False
     )
     if args.project:
         metas_by_key = {k: m for k, m in metas_by_key.items() if project_match(m, args.project)}
@@ -489,7 +580,8 @@ def cmd_prepare(args):
         digests_by_key = {k: d for k, d in digests_by_key.items() if k in metas_by_key}
         matched_sids = [metas_by_key[k]["id"] for k in matched_keys]
 
-    rolled_up = _rollup_children(metas_by_key, digests_by_key)
+    tree = build_session_tree(metas_by_key)
+    rolled_up = set(tree["children"])
 
     candidates = []
     cached_ok = 0
@@ -503,17 +595,38 @@ def cmd_prepare(args):
         if _facet_is_fresh(cache_dir, m["harness"], m["id"], m.get("source_mtime"), meta=m):
             cached_ok += 1
             continue
-        candidates.append((float(m.get("source_mtime") or 0), k, digests_by_key[k]))
+        candidates.append((float(m.get("source_mtime") or 0), k))
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     max_new = max(0, int(args.max_new))
     selected = candidates[:max_new]
     deferred = max(0, len(candidates) - len(selected))
 
+    # Lazily read digests/*.json ONLY for sessions actually selected for Stage 2 batch emission.
+    selected_digests = []
+    if selected:
+        lazy_agy_db = {}
+        lazy_oc_db = {}
+        try:
+            for _, rk in selected:
+                pdig = _load_digest_lazy(cache_dir, rk, metas_by_key, digests_by_key, lazy_agy_db, lazy_oc_db)
+                if pdig is None:
+                    continue
+                pdig = _attach_child_rollups_for_root(
+                    rk, pdig, metas_by_key, digests_by_key, tree, cache_dir, lazy_agy_db, lazy_oc_db
+                )
+                selected_digests.append(pdig)
+        finally:
+            for con in lazy_oc_db.values():
+                try:
+                    con.close()
+                except Exception:
+                    pass
+
     bsize = max(1, int(args.batch_size))
     batch_files = []
-    for i in range(0, len(selected), bsize):
-        chunk = [item[2] for item in selected[i : i + bsize]]
+    for i in range(0, len(selected_digests), bsize):
+        chunk = selected_digests[i : i + bsize]
         bpath = os.path.join(out_dir, f"batch-{len(batch_files) + 1:02d}.json")
         atomic_write_json(bpath, {"batch_index": len(batch_files) + 1, "digests": chunk})
         batch_files.append(bpath)
@@ -538,7 +651,7 @@ def cmd_prepare(args):
         "skipped_trivial": skipped_trivial,
         "facets_already_cached": cached_ok,
         "claude_native_imported": imported_claude,
-        "facets_queued": len(selected),
+        "facets_queued": len(selected_digests),
         "facets_deferred_by_cap": deferred,
         "batch_files": batch_files,
     }

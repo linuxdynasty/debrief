@@ -25,6 +25,7 @@ from debrief_evals import (  # noqa: E402,F401
 )
 from debrief_hooks import (  # noqa: E402
     _aggregate_hooks,
+    _iter_hook_log_paths,
     agy_hook_caveats,
     collect_git_stats_batch,
     harness_hook_caveats,
@@ -48,7 +49,13 @@ from debrief_skill_costs import (  # noqa: E402
     load_skill_sizes,
     summarize_skill_collisions,
 )
-from debrief_diff import build_snapshot, diff_snapshots, find_previous_snapshot  # noqa: E402
+from debrief_diff import (  # noqa: E402
+    build_snapshot,
+    compute_run_fingerprint,
+    diff_snapshots,
+    find_previous_snapshot,
+    find_scope_matched_snapshot,
+)
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compute_radar_profile  # noqa: E402
 from debrief_scope import (  # noqa: E402
@@ -62,10 +69,15 @@ from debrief_scope import (  # noqa: E402
     session_detail_rows,
 )
 from debrief_github import discover_cached_github_files_for_resolved  # noqa: E402
-from debrief_meta_index import load_metas_for_window  # noqa: E402
+from debrief_meta_index import (  # noqa: E402
+    load_metas_for_window,
+    open_meta_index,
+    resolve_git_identity,
+)
 from debrief_repos import (  # noqa: E402
     DEFAULT_MAX_REPOS,
     DEFAULT_MIN_REPO_SESSIONS,
+    canonical_repo_id,
     resolve_repos,
 )
 from debrief_reviews import review_escape_stats  # noqa: E402
@@ -227,7 +239,43 @@ def cmd_aggregate(args):
     )
     repo_paths = list(repo_res.get("repo_paths") or [])
     skills_dirs = getattr(args, "skills_dir", None) or None
-    cp_raw = discover_changepoints(skills_dirs=skills_dirs, repo_paths=repo_paths)
+    git_memo = {}
+    git_conn = open_meta_index(cache_dir)
+    try:
+        cp_raw = discover_changepoints(
+            skills_dirs=skills_dirs,
+            repo_paths=repo_paths,
+            cache_dir=cache_dir,
+            index_conn=git_conn,
+            git_memo=git_memo,
+        )
+        repos = collect_git_stats_batch(
+            repo_paths,
+            since_str,
+            cache_dir=cache_dir,
+            index_conn=git_conn,
+            git_memo=git_memo,
+        )
+        canon_by_path = {}
+        for rr in repo_res.get("repos") or []:
+            if isinstance(rr, dict) and rr.get("path") and rr.get("canonical_id"):
+                canon_by_path[os.path.realpath(rr["path"])] = rr["canonical_id"]
+        for rrow in repos:
+            if isinstance(rrow, dict) and rrow.get("path") and rrow.get("canonical_id"):
+                canon_by_path.setdefault(os.path.realpath(rrow["path"]), rrow["canonical_id"])
+        repo_heads = {}
+        for rp in repo_paths:
+            _, head_sha, _ = resolve_git_identity(rp, memo=git_memo)
+            if head_sha:
+                real_rp = os.path.realpath(rp)
+                cid = canon_by_path.get(real_rp) or canonical_repo_id(rp) or os.path.basename(os.path.abspath(rp))
+                repo_heads[cid] = head_sha
+    finally:
+        if git_conn is not None:
+            try:
+                git_conn.close()
+            except Exception:
+                pass
     if bool(getattr(args, "since_last_edit", False)):
         loaded_sks = {sk for m in metas.values() for sk in (m.get("skill_loads") or [])}
         lce = latest_changepoint_epoch(cp_raw, loaded_skills=loaded_sks)
@@ -438,7 +486,6 @@ def cmd_aggregate(args):
             max(sk_ij.items(), key=lambda kv: (kv[1], kv[0]))[0] if sk_ij else None
         )
 
-    repos = collect_git_stats_batch(repo_paths, since_str)
     today_iso = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     span_from = min(dates) if dates else since_str
     span_to = max(dates) if dates else today_iso
@@ -474,6 +521,28 @@ def cmd_aggregate(args):
         explicit_repos=explicit_repos,
         no_auto_repos=no_auto_repos,
     )
+    pc_files = [pc_src] if isinstance(pc_src, str) and pc_src else (list(pc_src) if isinstance(pc_src, (list, tuple)) else [])
+    gh_fp_files = list(dict.fromkeys(list(rev_paths) + pc_files))
+    hook_log_files = list(_iter_hook_log_paths(log_paths))
+    run_fingerprint = compute_run_fingerprint(
+        metas=metas,
+        facets=facets,
+        repo_heads=repo_heads,
+        github_files=gh_fp_files,
+        hook_log_files=hook_log_files,
+        hook_event_count=len(hook_events),
+        scope_key=scope_meta.get("scope_key"),
+    )
+    reports_dir = getattr(args, "reports_dir", "") or None
+    _, latest_scope_snap = find_scope_matched_snapshot(
+        reports_dir=reports_dir,
+        scope_key=scope_meta.get("scope_key"),
+    )
+    unchanged_since_prev = bool(
+        latest_scope_snap
+        and latest_scope_snap.get("run_fingerprint")
+        and latest_scope_snap.get("run_fingerprint") == run_fingerprint
+    )
     sess_details = session_detail_rows(metas, children, facets, limit=25) if (explicit_sessions or len(top_metas) == 1) else []
 
     agg = {
@@ -485,6 +554,9 @@ def cmd_aggregate(args):
             "harnesses": harnesses,
             "project": args.project or None,
             "scope": scope_meta,
+            "run_fingerprint": run_fingerprint,
+            "unchanged_since_prev": unchanged_since_prev,
+            "repo_heads": repo_heads,
             "total_sessions": len(metas),
             "top_level_sessions": len(top_metas),
             "child_sessions": len(children),
@@ -566,10 +638,14 @@ def cmd_aggregate(args):
             )
         if prev_snap:
             skills_dirs = getattr(args, "skills_dir", None) or None
-            curr_snap = build_snapshot(agg, repo_paths=repo_paths, skills_dirs=skills_dirs)
+            curr_snap = build_snapshot(
+                agg, repo_paths=repo_paths, skills_dirs=skills_dirs, repo_heads=repo_heads
+            )
             agg["diff_from_prev"] = diff_snapshots(
                 prev_snap, curr_snap, repo_paths=repo_paths, skills_dirs=skills_dirs
             )
+            if compare_prev and agg["diff_from_prev"].get("unchanged_since_prev"):
+                agg["meta"]["unchanged_since_prev"] = True
     if args.out:
         atomic_write_json(args.out, agg)
     sys.stdout.write(json.dumps(agg, indent=2, sort_keys=True) + "\n")
