@@ -615,7 +615,7 @@ def cmd_aggregate(args):
         "interjections": interjections,
         "facet_summaries": facet_summaries,
         "not_tracked": [
-            "Raw prompt text, file contents, and secrets (telemetry logs, reports, and snapshots stay content-free by design).",
+            "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show only bounded, redacted prompt snippets).",
             *harness_hook_caveats(hooks_summary),
             "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],

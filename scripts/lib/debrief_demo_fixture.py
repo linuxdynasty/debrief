@@ -810,7 +810,7 @@ def build_demo_aggregate():
             "summary": [],
         },
         "not_tracked": [
-            "Raw prompt text, file contents, and secrets (telemetry logs, reports, and snapshots stay content-free by design).",
+            "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show only bounded, redacted prompt snippets).",
             "Codex and OpenCode hook nudge telemetry when their skill hooks are not installed.",
             "Correlation is never causation: session outcomes and satisfaction are estimated from bounded session summaries.",
         ],

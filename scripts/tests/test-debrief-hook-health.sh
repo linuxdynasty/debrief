@@ -331,29 +331,131 @@ assert 'id="section-hook-health"' in fric_html, fric_html
 assert tool_error_chart({"Hook Blocked": 500, "Hook Failed": 9, "Edit Failed": 3}) == {"Hook Failed": 9, "Edit Failed": 3}
 PY
 
-# --- 8. not_tracked reflects content-free privacy boundary, never stale 'Per-hook firing counts' claim ---
+# --- 8. not_tracked reflects accurate privacy boundary (never stale per-hook claim or false content-free-report claim) ---
 (
 	TMP_NT="$(mktemp -d)"
 	trap 'rm -rf "${TMP_NT}"' EXIT
-	mkdir -p "${TMP_NT}/cache" "${TMP_NT}/skills"
+	mkdir -p "${TMP_NT}/cache/meta" "${TMP_NT}/cache/digests" "${TMP_NT}/skills" "${TMP_NT}/reports"
 	: >"${TMP_NT}/hooks.jsonl"
+	python3 -B - "${TMP_NT}/cache" <<'PY'
+import json, os, sys, time
+cdir = sys.argv[1]
+now = time.time()
+meta = {
+    "session_id": "nt-outlier-1",
+    "harness": "claude",
+    "project": "/tmp/demo-proj",
+    "first_epoch": now - 600,
+    "last_epoch": now - 60,
+    "user_prompts": 4,
+    "tool_calls": 10,
+    "tool_errors": 25,
+    "error_categories": {"Command Failed": 25},
+    "meta_version": 13,
+}
+with open(os.path.join(cdir, "meta", "claude_nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(meta, fh)
+digest = {
+    "session_id": "nt-outlier-1",
+    "harness": "claude",
+    "user_prompts": ["CONFIDENTIAL-E2E-MARKER-PROMPT check deploy"],
+}
+with open(os.path.join(cdir, "digests", "claude_nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(digest, fh)
+PY
 	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
 		bash "${KIT_DIR}/scripts/debrief.sh" aggregate --days 30 --cache-dir "${TMP_NT}/cache" --log "${TMP_NT}/hooks.jsonl" \
 		--skills-dir "${TMP_NT}/skills" --no-auto-repos --no-github-cache --out "${TMP_NT}/agg.json" >/dev/null
-	python3 -B - "${TMP_NT}/agg.json" "${LIB}" <<'PY'
+	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
+		bash "${KIT_DIR}/scripts/debrief.sh" render --aggregate "${TMP_NT}/agg.json" --reports-dir "${TMP_NT}/reports" \
+		--out "${TMP_NT}/report.html" --snapshot-out "${TMP_NT}/snap.json" >/dev/null
+	python3 -B - "${TMP_NT}/agg.json" "${TMP_NT}/snap.json" "${LIB}" <<'PY'
 import json, sys
-sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, sys.argv[3])
 from debrief_demo_fixture import build_demo_aggregate
 
 agg = json.load(open(sys.argv[1], encoding="utf-8"))
+snap_txt = open(sys.argv[2], encoding="utf-8").read()
 demo_agg = build_demo_aggregate()
+assert "CONFIDENTIAL-E2E-MARKER-PROMPT" not in snap_txt, "snapshot must stay content-free"
 for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
     nt = doc.get("not_tracked") or []
-    joined = " ".join(str(x) for x in nt)
-    assert "per-hook firing counts" not in joined.lower(), f"{label}: stale claim in {nt}"
-    assert "content-free" in joined.lower(), f"{label}: missing content-free privacy note in {nt}"
+    joined = " ".join(str(x) for x in nt).lower()
+    assert "per-hook firing counts" not in joined, f"{label}: stale claim in {nt}"
+    assert "reports, and snapshots stay content-free" not in joined, f"{label}: false content-free-report claim in {nt}"
+    assert "telemetry logs and snapshots stay content-free" in joined, f"{label}: missing accurate privacy note in {nt}"
+    assert "redacted prompt snippets" in joined, f"{label}: missing drill-down disclosure in {nt}"
 PY
-) && ok "not_tracked omits stale per-hook firing claim and documents content-free privacy boundary" || no "not_tracked omits stale per-hook firing claim and documents content-free privacy boundary"
+) && ok "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary" || no "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary"
+
+# --- 9. 07 Next renders deterministic On the Horizon cards when --synthesis is omitted ---
+python3 -B - "${LIB}" <<'PY' && ok "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit" || no "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit"
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_audit import audit_report
+from debrief_coaching import build_coaching_playbook
+from debrief_render import render_html
+
+agg = {
+    "meta": {
+        "from": "2026-11-03",
+        "to": "2026-12-03",
+        "days_active": 10,
+        "harnesses": ["claude"],
+        "prompts": 40,
+        "tool_calls": 120,
+        "top_level_sessions": 8,
+        "total_sessions": 8,
+        "facets_analyzed": 8,
+        "repos": [],
+    },
+    "by_harness": {"claude": {"sessions": 8, "top_sessions": 8, "prompts": 40, "tool_calls": 120, "errors": 4, "facets": 8}},
+    "charts": {},
+    "interjections": {"prompt_bearing_sessions": 8, "zero_prompt_sessions": 0, "follow_up_rate_pct": 25.0, "reasons": {}},
+    "review_escapes": {
+        "prs_reviewed": 6,
+        "prs_with_real_escapes": 3,
+        "escape_rate_pct": 50.0,
+        "real_p0": 0,
+        "real_p1": 2,
+        "real_p2": 2,
+        "by_category": [
+            {"category": "missing-edge-test", "p0": 0, "p1": 2, "p2": 2, "repos": ["acme/api", "acme/web", "acme/cli"], "hint": "Require a failing boundary test before pushing."}
+        ],
+    },
+    "hook_health": {
+        "hooks": [
+            {"hook": "skill-nudge.sh", "verdict": "friction", "blocked": 12, "retry_loops": 3, "failed": 0, "timed_out": 0, "ongoing": True}
+        ],
+        "summary": ["1 hook caused 3 retry loops: skill-nudge.sh."],
+    },
+    "model_routing": {
+        "recommendations": [
+            {"action": "ADD_CHECK", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "irreversible_side_effect"}
+        ],
+    },
+    "skill_recommendations": [
+        {"action": "remove", "skill": "unused-skill", "reason": "0 loads"},
+    ],
+    "not_tracked": [
+        "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show only bounded, redacted prompt snippets).",
+    ],
+}
+agg["coaching_playbook"] = build_coaching_playbook(agg, {})
+html_no_syn = render_html(agg, syn={})
+assert 'id="section-horizon"' in html_no_syn, "missing #section-horizon when syn is empty"
+assert "missing-edge-test" in html_no_syn and "horizon-card" in html_no_syn, "missing review-escape horizon card"
+assert "acme/api, acme/web +1 more" in html_no_syn, "missing top repos summary in horizon card"
+assert "skill-nudge.sh" in html_no_syn, "missing hook-health horizon card"
+assert "flash-mini" in html_no_syn, "missing model-routing horizon card"
+assert "unused-skill" in html_no_syn, "missing unused-skill horizon card"
+aud = audit_report(agg, html=html_no_syn)
+assert aud["ok"] and aud["checks_failed"] == 0, aud
+# Explicit synthesis still overrides fallback verbatim
+html_with_syn = render_html(agg, syn={"horizon_intro": "Custom intro.", "horizon_workflows": [{"title": "Custom Play", "possible": "Custom impact."}]})
+horizon_blk = html_with_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "Custom Play" in horizon_blk and "missing-edge-test" not in horizon_blk, horizon_blk
+PY
 
 echo ""
 echo "hook-health: ${pass} passed, ${fail} failed"

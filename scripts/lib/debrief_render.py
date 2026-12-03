@@ -212,6 +212,115 @@ def _render_patterns(items):
     return '<div class="patterns-section">' + "\n".join(cards) + "</div>"
 
 
+def _fallback_horizon_workflows(agg):
+    """Build deterministic, evidence-grounded 07 Next cards when --synthesis omits horizon_workflows."""
+    items = []
+    agg = agg if isinstance(agg, dict) else {}
+
+    rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
+    by_cat = [c for c in (rev.get("by_category") or []) if isinstance(c, dict) and str(c.get("category") or "").strip().lower() != "general"]
+    if by_cat:
+        top = by_cat[0]
+        cat = str(top.get("category") or "").strip()
+        p0 = safe_int(top.get("p0"), 0)
+        p1 = safe_int(top.get("p1"), 0)
+        p2 = safe_int(top.get("p2"), 0)
+        cnt = p0 + p1 + p2
+        if cat and cnt >= 2:
+            cat_repos = [str(r).strip() for r in (top.get("repos") or []) if str(r).strip()]
+            repo_note = (
+                f" (top repos: {', '.join(cat_repos[:2])}"
+                + (f" +{len(cat_repos) - 2} more" if len(cat_repos) > 2 else "")
+                + ")"
+                if cat_repos else ""
+            )
+            hint = str(top.get("hint") or "Add a pre-push verification check targeting this defect class.").strip()
+            if hint and not hint.endswith("."):
+                hint += "."
+            items.append({
+                "title": f"Catch '{cat}' defects before push",
+                "possible": f"{cnt:,} post-push PR review catches in '{cat}' ({p0} P0, {p1} P1, {p2} P2){repo_note} can be shifted left into local pre-push checks.",
+                "tip": hint,
+                "prompt": f"Audit our recent '{cat}' PR review findings, add a pre-push check or failing-if-reverted test that catches them locally, and verify it passes.",
+            })
+
+    hh = agg.get("hook_health") if isinstance(agg.get("hook_health"), dict) else {}
+    hooks_list = [h for h in (hh.get("hooks") or []) if isinstance(h, dict)]
+    problem_hooks = [
+        h for h in hooks_list
+        if str(h.get("verdict") or "") in ("broken", "slow", "friction")
+        and (h.get("ongoing") is not False or safe_int(h.get("retry_loops"), 0) > 0 or safe_int(h.get("timed_out"), 0) >= 3)
+    ]
+    if problem_hooks:
+        top_h = problem_hooks[0]
+        hname = str(top_h.get("hook") or "hook").strip()
+        verdict = str(top_h.get("verdict") or "").strip()
+        if verdict == "friction":
+            loops = safe_int(top_h.get("retry_loops"), 0)
+            items.append({
+                "title": f"Break retry loops on {hname}",
+                "possible": f"{hname} triggered {loops:,} retry loop(s) where agents hit the same guard 3+ times in a row.",
+                "tip": "Pre-load the demanded skill in subagent/role briefs or clarify the guard's block message with the exact next command.",
+                "prompt": f"Inspect why {hname} triggered repeated guard blocks, update the relevant role brief or guard message so agents comply on the first try, and add a test.",
+            })
+        elif verdict == "slow":
+            touts = safe_int(top_h.get("timed_out"), 0)
+            items.append({
+                "title": f"Eliminate timeouts in {hname}",
+                "possible": f"{hname} timed out {touts:,} time(s), adding avoidable latency and retries to agent turns.",
+                "tip": "Profile the slow hook path, cache unchanging lookups, or move heavy checks out of per-tool hooks into pre-push gates.",
+                "prompt": f"Profile {hname} to find why it timed out {touts} times, optimize or narrow its matcher, and verify p95 runtime stays well under the hook timeout.",
+            })
+        else:
+            fails = safe_int(top_h.get("failed"), 0)
+            items.append({
+                "title": f"Repair failing hook {hname}",
+                "possible": f"{hname} failed {fails:,} time(s) in this window, creating noisy environment failures.",
+                "tip": "Check the hook script path, exit codes, and JSON output schema, then run a smoke check against a sample tool payload.",
+            })
+
+    mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
+    mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
+    if mr_recs:
+        top_mr = mr_recs[0]
+        action = str(top_mr.get("action") or "").upper()
+        model = str(top_mr.get("model") or "the target model").strip()
+        harness = str(top_mr.get("harness") or "").strip()
+        shape = str(top_mr.get("task_shape") or top_mr.get("shape") or "this workflow").replace("_", " ").strip()
+        where = f" in {harness}" if harness else ""
+        if action == "ADD_CHECK":
+            items.append({
+                "title": f"Gate irreversible actions on {model}",
+                "possible": f"Fast-tier {model}{where} ran unchecked irreversible actions ({shape}) without a verification check or stronger-tier gate.",
+                "tip": "Require a passing test/check command or stronger-tier review before push, deploy, or destructive edits.",
+                "prompt": f"Add a pre-action verification check before irreversible actions when running {model}{where}, and verify it blocks unverified pushes.",
+            })
+        elif action in ("ESCALATE", "DOWNGRADE"):
+            verb = "Route harder tasks up" if action == "ESCALATE" else "Save spend on routine tasks"
+            items.append({
+                "title": f"{verb} for {shape}{where}",
+                "possible": str(top_mr.get("reason") or f"Model routing evidence suggests adjusting {model} on {shape}{where}.").strip(),
+                "tip": str(top_mr.get("suggestion") or "Keep model routing changes within the same harness and verify on the next debrief run.").strip(),
+            })
+
+    if len(items) < 4:
+        srecs = [r for r in (agg.get("skill_recommendations") or []) if isinstance(r, dict)]
+        unused = [r for r in srecs if str(r.get("action") or "").lower() == "remove"]
+        if unused:
+            names = [str(r.get("skill") or r.get("target") or "").strip() for r in unused[:3] if str(r.get("skill") or r.get("target") or "").strip()]
+            if names:
+                items.append({
+                    "title": f"Prune {len(unused)} unused skill(s) to cut prompt overhead",
+                    "possible": f"{', '.join(names)}" + (f" (+{len(unused) - len(names)} more)" if len(unused) > len(names) else "") + " had 0 loads in this window while still consuming always-loaded description tokens.",
+                    "tip": "Confirm whether each zero-load skill is seasonal/rare; retire or archive unused skills so active skills trigger more reliably.",
+                })
+
+    if not items:
+        return "", []
+    intro = "Recommended next workflow improvements based on this window's PR review catches, hook health, model routing, and skill usage."
+    return intro, items[:4]
+
+
 def _render_horizon(items):
     if not items:
         return ""
@@ -379,7 +488,10 @@ def render_html(agg, syn=None, reports_dir=None, snapshots=None, history=None, c
         if patterns_html else ""
     )
     horizon_intro = str(syn.get("horizon_intro") or "").strip()
-    horizon_html = _render_horizon(syn.get("horizon_workflows"))
+    horizon_items = syn.get("horizon_workflows") or []
+    if not horizon_intro and not horizon_items:
+        horizon_intro, horizon_items = _fallback_horizon_workflows(agg)
+    horizon_html = _render_horizon(horizon_items)
     horizon_section = (
         '\n      <h2 id="section-horizon">On the Horizon</h2>\n'
         + (f'      <p class="section-intro">{_e(horizon_intro)}</p>\n' if horizon_intro else "")
