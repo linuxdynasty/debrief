@@ -421,7 +421,7 @@ def format_agent_brief_markdown(agg, syn=None):
             f"{rev['real_p1']} real P1, {rev['real_p2']} real P2"
         )
         rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
-        rev_scope = f" ({', '.join(rev_repos[:2])})" if (rev_repos and not w.get("project")) else ""
+        rev_scope = (f" ({', '.join(rev_repos)})" if len(rev_repos) <= 2 else f" ({len(rev_repos)} repos)") if (rev_repos and not w.get("project")) else ""
         lines.extend([
             "",
             f"## Post-Push PR Review Escapes{rev_scope}",
