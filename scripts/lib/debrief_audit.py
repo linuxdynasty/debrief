@@ -22,9 +22,16 @@ _RAW_DICT_RE = re.compile(r"""\{\s*['"][A-Za-z_][A-Za-z0-9_.-]{0,63}['"]\s*:""")
 _NEG_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])-0\.0+(?![0-9])")
 _SIGNED_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]0\.0+(?:%|(?![0-9.]))")
 _FACET_PROSE_RE = re.compile(r"\bfacets?\b", re.IGNORECASE)
+_SCHEMA_JARGON_RE = re.compile(
+    r"(?:auto-deduplicated\s+ledger|\brun_fingerprint\b|\bdiff_from_prev\b|"
+    r"\bmissing_path_probe\b|\bby_shape_model\b|\bunchecked_side_effects\b|\bskill_metrics\b)",
+    re.IGNORECASE,
+)
+_SNAP_ID_RE = re.compile(r"\bsnap-[A-Za-z0-9_-]+")
 _NAN_UNDEF_RE = re.compile(r"\b(?:NaN|undefined)\b")
 _FAST_TIER_RE = re.compile(r"fast[- ]tier", re.IGNORECASE)
 _PRIO_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
 
 
 class _HtmlInspector(HTMLParser):
@@ -35,42 +42,95 @@ class _HtmlInspector(HTMLParser):
         self.ids = set()
         self.href_anchors = []
         self.visible_parts = []
+        self.history_visible_parts = []
+        self.delta_visible_parts = []
+        self.css_chunks = []
         self.agent_brief_raw = None
         self.headings = []  # [{"id": ..., "title": ..., "has_body": bool}]
+        self.has_tablist = False
+        self.tab_views = set()
+        self.masthead_views = set()
+        self.nav_views = set()
+        self.delta_strip_unchanged = None
+        self.delta_metrics = {}
+        self.history_kpis = {}
         self._skip_depth = 0
+        self._in_style = False
         self._in_brief_script = False
         self._brief_chunks = []
         self._in_h2 = False
         self._h2_chunks = []
         self._h2_id = ""
         self._active_h2 = None
+        self._history_depth = 0
+        self._delta_depth = 0
+        self._active_history_kpi = None
+        self._history_kpi_chunks = []
 
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
         amap = {k.lower(): (v or "") for k, v in attrs}
-        if amap.get("id"):
-            self.ids.add(amap["id"])
+        el_id = amap.get("id", "")
+        if el_id:
+            self.ids.add(el_id)
+        is_void = t in _VOID_TAGS
+        if self._history_depth > 0 and not is_void:
+            self._history_depth += 1
+        elif el_id == "panel-history" and not is_void:
+            self._history_depth = 1
+        if self._delta_depth > 0 and not is_void:
+            self._delta_depth += 1
+        elif el_id == "section-delta-strip" and not is_void:
+            self._delta_depth = 1
+            self.delta_strip_unchanged = amap.get("data-unchanged", "")
+        if amap.get("data-delta-metric"):
+            self.delta_metrics[amap["data-delta-metric"]] = {
+                "value": amap.get("data-delta-value"),
+                "prev": amap.get("data-delta-prev"),
+                "curr": amap.get("data-delta-curr"),
+            }
+        if amap.get("data-history-kpi"):
+            self._active_history_kpi = amap["data-history-kpi"]
+            self._history_kpi_chunks = []
+        if amap.get("role") == "tablist" and "mode-switcher" in amap.get("class", ""):
+            self.has_tablist = True
+        if amap.get("role") == "tab" and amap.get("data-view"):
+            self.tab_views.add(amap["data-view"])
+        if t == "dl" and "masthead-meta" in amap.get("class", "") and amap.get("data-view-panel"):
+            self.masthead_views.add(amap["data-view-panel"])
+        if t == "div" and "nav-links" in amap.get("class", "") and amap.get("data-view-panel"):
+            self.nav_views.add(amap["data-view-panel"])
         if t == "a":
             href = amap.get("href", "").strip()
             if href.startswith("#") and len(href) > 1:
                 self.href_anchors.append(href[1:])
         if t == "script":
             self._skip_depth += 1
-            if amap.get("id") == "debrief-agent-brief":
+            if el_id == "debrief-agent-brief":
                 self._in_brief_script = True
                 self._brief_chunks = []
             return
         if t == "style":
             self._skip_depth += 1
+            self._in_style = True
             return
         if t == "h2":
             self._in_h2 = True
             self._h2_chunks = []
-            self._h2_id = amap.get("id", "")
+            self._h2_id = el_id
             self._active_h2 = None
 
     def handle_endtag(self, tag):
         t = tag.lower()
+        if t not in _VOID_TAGS:
+            if self._history_depth > 0:
+                self._history_depth -= 1
+            if self._delta_depth > 0:
+                self._delta_depth -= 1
+        if t == "dd" and self._active_history_kpi is not None:
+            self.history_kpis[self._active_history_kpi] = "".join(self._history_kpi_chunks).strip()
+            self._active_history_kpi = None
+            self._history_kpi_chunks = []
         if t == "script":
             if self._in_brief_script:
                 self.agent_brief_raw = "".join(self._brief_chunks)
@@ -78,6 +138,7 @@ class _HtmlInspector(HTMLParser):
             self._skip_depth = max(0, self._skip_depth - 1)
             return
         if t == "style":
+            self._in_style = False
             self._skip_depth = max(0, self._skip_depth - 1)
             return
         if t == "h2" and self._in_h2:
@@ -93,17 +154,38 @@ class _HtmlInspector(HTMLParser):
         if self._in_brief_script:
             self._brief_chunks.append(data)
             return
+        if self._in_style:
+            self.css_chunks.append(data)
+            return
         if self._skip_depth > 0:
             return
         if self._in_h2:
             self._h2_chunks.append(data)
         elif self._active_h2 is not None and data.strip():
             self._active_h2["has_body"] = True
+        if self._active_history_kpi is not None:
+            self._history_kpi_chunks.append(data)
+        if self._history_depth > 0:
+            self.history_visible_parts.append(data)
+        if self._delta_depth > 0:
+            self.delta_visible_parts.append(data)
         self.visible_parts.append(data)
 
     @property
     def visible_text(self):
         return " ".join(self.visible_parts)
+
+    @property
+    def history_visible_text(self):
+        return " ".join(self.history_visible_parts)
+
+    @property
+    def delta_visible_text(self):
+        return " ".join(self.delta_visible_parts)
+
+    @property
+    def css_text(self):
+        return "\n".join(self.css_chunks)
 
 
 def _add_finding(findings, code, section, message):
@@ -341,6 +423,15 @@ def _check_html(agg, html, findings):
     if _FACET_PROSE_RE.search(vis):
         _add_finding(findings, "html_facets_jargon", "html", "found internal 'facet(s)' jargon in visible HTML text")
         hyg_err = True
+    m_jargon = _SCHEMA_JARGON_RE.search(vis)
+    if m_jargon:
+        _add_finding(findings, "html_schema_jargon", "html", f"found internal schema jargon {m_jargon.group(0)!r} in visible HTML text")
+        hyg_err = True
+    for surface_name, surface_txt in (("history", insp.history_visible_text), ("delta_strip", insp.delta_visible_text)):
+        m_snap = _SNAP_ID_RE.search(surface_txt)
+        if m_snap:
+            _add_finding(findings, "html_snapshot_id_jargon", surface_name, f"found raw snapshot ID {m_snap.group(0)!r} in plain-English {surface_name} text")
+            hyg_err = True
     # Check visible text + <title> tooltips for rendered -0.0 / -0.00 / +0.00 / +0.0% / -0.0%
     if _NEG_ZERO_RE.search(vis) or _SIGNED_ZERO_RE.search(vis):
         m = _NEG_ZERO_RE.search(vis) or _SIGNED_ZERO_RE.search(vis)
@@ -419,6 +510,98 @@ def _check_html(agg, html, findings):
             _add_finding(findings, "guessed_fast_tier_in_html", "model_routing", "HTML hardcodes 'fast-tier' on heuristic unchecked side-effect session")
             lbl_err = True
     if not lbl_err:
+        passed += 1
+
+    # 15. Delta Strip presence & mathematical consistency
+    delta_err = False
+    diff = agg.get("diff_from_prev") if isinstance(agg.get("diff_from_prev"), dict) else {}
+    has_diff = bool(diff and diff.get("prev_snapshot_id"))
+    is_unchanged = bool(
+        (diff.get("unchanged_since_prev") if has_diff else False)
+        or (meta.get("unchanged_since_prev") is True and has_diff)
+    )
+    if "section-delta-strip" in insp.ids:
+        if is_unchanged:
+            if insp.delta_strip_unchanged != "true" or "Nothing Changed Since Your Last Run" not in insp.delta_visible_text:
+                _add_finding(findings, "delta_strip_unchanged_mismatch", "delta_strip", "unchanged_since_prev=True must render calm 'Nothing Changed Since Your Last Run' state")
+                delta_err = True
+            nc_entry = insp.delta_metrics.get("new-chats")
+            if nc_entry and safe_int(nc_entry.get("value"), 0) != 0:
+                _add_finding(findings, "delta_strip_fake_chats_on_unchanged", "delta_strip", f"unchanged run claimed new-chats={nc_entry.get('value')!r}")
+                delta_err = True
+        elif has_diff:
+            kd = diff.get("kpi_deltas") if isinstance(diff.get("kpi_deltas"), dict) else {}
+            nc_entry = insp.delta_metrics.get("new-chats")
+            ts_kd = kd.get("top_level_sessions") if isinstance(kd.get("top_level_sessions"), dict) else {}
+            if nc_entry and ts_kd.get("prev") is not None and ts_kd.get("curr") is not None:
+                exp_nc = safe_int(ts_kd["curr"], 0) - safe_int(ts_kd["prev"], 0)
+                got_nc = safe_int(nc_entry.get("value"), exp_nc + 1)
+                if got_nc != exp_nc:
+                    _add_finding(findings, "delta_strip_chats_mismatch", "delta_strip", f"Delta Strip new-chats={got_nc} != diff_from_prev expected {exp_nc}")
+                    delta_err = True
+            vf_entry = insp.delta_metrics.get("verified-fixes")
+            if vf_entry is not None:
+                acct_rows = diff.get("accountability")
+                if isinstance(acct_rows, list) and acct_rows:
+                    exp_vf = sum(1 for r in acct_rows if isinstance(r, dict) and r.get("status") == "implemented_verified")
+                else:
+                    exp_vf = safe_int((diff.get("accountability_counts") or {}).get("implemented_verified"), 0)
+                got_vf = safe_int(vf_entry.get("value"), -1)
+                if got_vf != exp_vf:
+                    _add_finding(findings, "delta_strip_verified_fixes_mismatch", "delta_strip", f"Delta Strip verified-fixes={got_vf} != diff_from_prev expected {exp_vf}")
+                    delta_err = True
+            epc_entry = insp.delta_metrics.get("errors-per-chat")
+            epc_kd = kd.get("errors_per_chat") if isinstance(kd.get("errors_per_chat"), dict) else {}
+            if epc_kd.get("prev") is None or epc_kd.get("curr") is None:
+                epc_kd = kd.get("errors_per_session") if isinstance(kd.get("errors_per_session"), dict) else {}
+            if epc_entry and epc_kd.get("prev") is not None and epc_kd.get("curr") is not None:
+                exp_p = round(safe_float(epc_kd["prev"], 0.0), 2)
+                exp_c = round(safe_float(epc_kd["curr"], 0.0), 2)
+                got_p = safe_float(epc_entry.get("prev"), -999.0)
+                got_c = safe_float(epc_entry.get("curr"), -999.0)
+                if abs(got_p - exp_p) > 0.011 or abs(got_c - exp_c) > 0.011:
+                    _add_finding(findings, "delta_strip_errors_mismatch", "delta_strip", f"Delta Strip errors/chat ({got_p} -> {got_c}) != expected ({exp_p} -> {exp_c})")
+                    delta_err = True
+    elif is_unchanged and has_diff:
+        _add_finding(findings, "missing_delta_strip_unchanged", "delta_strip", "unchanged_since_prev=True with diff_from_prev but #section-delta-strip is missing")
+        delta_err = True
+    if not delta_err:
+        passed += 1
+
+    # 16. Two-tab / History & Progress structural integrity
+    hist_err = False
+    has_hist_tab = "tab-history" in insp.ids
+    has_hist_panel = "panel-history" in insp.ids
+    if has_hist_tab != has_hist_panel:
+        _add_finding(findings, "broken_history_tabs", "history", f"mismatched history tab ({has_hist_tab}) vs panel ({has_hist_panel})")
+        hist_err = True
+    elif has_hist_panel:
+        if not insp.has_tablist or not {"current", "history"}.issubset(insp.tab_views):
+            _add_finding(findings, "invalid_mode_switcher", "history", "History tab present without accessible role='tablist' current/history tabs")
+            hist_err = True
+        css_low = insp.css_text.lower()
+        for tok in ("--direction", "--subtle", "--line", "#ffffff"):
+            if tok not in css_low:
+                _add_finding(findings, "missing_high_contrast_tab_tokens", "history", f"CSS missing required mode-switcher theme token {tok!r}")
+                hist_err = True
+                break
+        if not {"current", "history"}.issubset(insp.masthead_views):
+            _add_finding(findings, "missing_history_masthead", "history", f"expected both current and history masthead KPI sets, got {sorted(insp.masthead_views)}")
+            hist_err = True
+        if not {"current", "history"}.issubset(insp.nav_views):
+            _add_finding(findings, "missing_history_nav", "history", f"expected both current and history .site-nav link sets, got {sorted(insp.nav_views)}")
+            hist_err = True
+        req_hist_sections = ("history-start-now", "history-mistakes", "history-pr-bugs", "history-fixes")
+        missing_hs = [sid for sid in req_hist_sections if sid not in insp.ids]
+        if missing_hs:
+            _add_finding(findings, "missing_history_sections", "history", f"missing History sections: {', '.join(missing_hs)}")
+            hist_err = True
+        cp_txt = (insp.history_kpis.get("checkpoints") or "").replace(",", "").strip()
+        cp_val = safe_int(cp_txt, 0)
+        if cp_val < 2:
+            _add_finding(findings, "invalid_history_checkpoint_count", "history", f"History tab rendered with checkpoints={cp_val} (<2)")
+            hist_err = True
+    if not hist_err:
         passed += 1
 
     return passed, parsed_brief

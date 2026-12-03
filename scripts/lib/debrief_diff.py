@@ -153,6 +153,37 @@ def _extract_kpis(agg):
     f1s = [safe_float(r.get("trigger_f1"), -1.0) for r in skills if r.get("trigger_f1") is not None]
     f1s = [f for f in f1s if 0.0 <= f <= 1.0]
     rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
+    prs_rev = safe_int(rev.get("prs_reviewed"), 0) if rev else 0
+    serious_pr_bugs = (
+        safe_int(rev.get("real_p0"), 0) + safe_int(rev.get("real_p1"), 0)
+        if (rev and prs_rev > 0)
+        else None
+    )
+    if rev and prs_rev > 0:
+        if rev.get("prs_with_serious_escapes") is not None:
+            prs_serious = max(0, min(prs_rev, safe_int(rev.get("prs_with_serious_escapes"), 0)))
+        elif serious_pr_bugs == 0:
+            prs_serious = 0
+        else:
+            prs_serious = max(0, min(prs_rev, safe_int(rev.get("prs_with_real_escapes"), 0)))
+        if rev.get("clean_prs_pct") is not None:
+            clean_prs_pct = round(max(0.0, min(100.0, safe_float(rev.get("clean_prs_pct"), 0.0))), 1)
+        else:
+            clean_prs_pct = round(100.0 * max(0, prs_rev - prs_serious) / float(prs_rev), 1)
+    else:
+        prs_serious = None
+        clean_prs_pct = None
+    forced_num = 0.0
+    forced_den = 0
+    for r in skills:
+        hl = safe_int(r.get("hook_loads"), 0)
+        fp = r.get("forced_pct")
+        if hl >= 1 and fp is not None:
+            fp_f = safe_float(fp, -1.0)
+            if 0.0 <= fp_f <= 100.0:
+                forced_num += hl * fp_f
+                forced_den += hl
+    skills_self_loaded_pct = round(100.0 - (forced_num / float(forced_den)), 1) if forced_den > 0 else None
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
     has_mr = safe_int(mr.get("sessions_analyzed"), 0) > 0
     mr_esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
@@ -161,24 +192,29 @@ def _extract_kpis(agg):
         "top_level_sessions": top_sess,
         "total_errors": tot_errs,
         "errors_per_session": round(tot_errs / tot_sess, 4) if tot_sess > 0 else None,
+        "errors_per_chat": round(tot_errs / top_sess, 4) if top_sess > 0 else None,
         "hook_blocked": safe_int(hook_tot.get("blocked"), 0),
         "hook_failed": safe_int(hook_tot.get("failed"), 0),
         "hook_timed_out": safe_int(hook_tot.get("timed_out"), 0),
         "hook_retry_loops": safe_int(hook_tot.get("retry_loops"), 0),
         "redirect_goal": redirs,
         "redirect_per_session": round(redirs / top_sess, 4) if top_sess > 0 else None,
+        "skills_self_loaded_pct": skills_self_loaded_pct,
         "median_gap_s": charts.get("median_response_gap_s"),
         "total_tokens": tot_tokens,
         "cache_hit_pct": cache_hit_pct,
         "eval_mean_win_rate": round(sum(eval_wrs) / len(eval_wrs), 4) if eval_wrs else None,
         "trigger_mean_f1": round(sum(f1s) / len(f1s), 4) if f1s else None,
-        "review_prs_reviewed": safe_int(rev.get("prs_reviewed"), 0) if rev else None,
+        "review_prs_reviewed": prs_rev if rev else None,
+        "review_prs_with_serious_escapes": prs_serious,
+        "clean_prs_pct": clean_prs_pct,
+        "serious_pr_bugs": serious_pr_bugs,
         "review_escape_rate_pct": rev.get("escape_rate_pct"),
         "review_repeat_p1_rate_pct": rev.get("repeat_p1_rate_pct"),
         "review_timing_noise_p1": rev.get("timing_noise_p1"),
         "review_timing_noise_rate": (
-            round(safe_float(rev.get("timing_noise_p1"), 0.0) / float(safe_int(rev.get("prs_reviewed"), 0)), 4)
-            if rev and safe_int(rev.get("prs_reviewed"), 0) > 0 and rev.get("timing_noise_p1") is not None
+            round(safe_float(rev.get("timing_noise_p1"), 0.0) / float(prs_rev), 4)
+            if rev and prs_rev > 0 and rev.get("timing_noise_p1") is not None
             else None
         ),
         "review_unanswered_pct": rev.get("unanswered_pct"),
@@ -463,11 +499,115 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     for item in (syn or {}).get("agents_md_additions") or []:
         add_rec("agents_rule", "add_rule", item.get("target") or "AGENTS.md", item.get("why") or item.get("snippet") or "")
 
+    # Carry forward implemented_pending_data recommendations with their original baseline & pre-edit SHA
+    # so they automatically verify once >=5 post-edit samples accumulate on a later run.
+    for rid, prev_r in prev_acct.items():
+        if prev_r.get("status") != "implemented_pending_data" or rid in seen:
+            continue
+        seen.add(rid)
+        pm = prev_r.get("metric") if isinstance(prev_r.get("metric"), dict) else {}
+        orig_tm = prev_r.get("target_metric") if isinstance(prev_r.get("target_metric"), dict) else {
+            "name": pm.get("name"),
+            "baseline": pm.get("prev"),
+            "direction": pm.get("direction") or "min",
+            "skill": prev_r.get("target") if prev_r.get("kind") == "skill_lifecycle" else None,
+        }
+        pending_rec = {
+            "rec_id": rid,
+            "kind": prev_r.get("kind") or "skill_lifecycle",
+            "action": prev_r.get("action") or "modify",
+            "target": prev_r.get("target") or "",
+            "target_sha": prev_r.get("prev_target_sha"),
+            "target_metric": orig_tm,
+            "summary": str(prev_r.get("summary") or "")[:320],
+            "first_seen_at": prev_r.get("first_seen_at") or now_iso,
+            "carry_over_count": 0,
+        }
+        if prev_r.get("location"):
+            pending_rec["location"] = prev_r["location"]
+        if prev_r.get("location_path"):
+            pending_rec["location_path"] = prev_r["location_path"]
+        recs.append(pending_rec)
+
     pareto = agg.get("pareto") or {}
     pareto_sum = pareto.get("summary") or {}
     pareto_hv = pareto_sum.get("mean_version_hv")
     pareto_portfolio_hv = pareto_sum.get("mean_portfolio_hv")
-    return {
+
+    serious_pr_bugs_by_repo = None
+    review_summary = None
+    if rev_obj and safe_int(rev_obj.get("prs_reviewed"), 0) > 0:
+        by_repo_raw = rev_obj.get("by_repo") if isinstance(rev_obj.get("by_repo"), dict) else {}
+        serious_by_repo = {}
+        for rslug, entry in sorted(by_repo_raw.items()):
+            if not isinstance(entry, dict):
+                continue
+            rk = entry.get("kpis") if isinstance(entry.get("kpis"), dict) else entry
+            if safe_int(rk.get("prs_reviewed"), 0) > 0 or safe_int(rk.get("real_p0"), 0) + safe_int(rk.get("real_p1"), 0) > 0:
+                serious_by_repo[str(rslug)] = max(
+                    0, safe_int(rk.get("real_p0"), 0) + safe_int(rk.get("real_p1"), 0)
+                )
+        if not serious_by_repo:
+            rev_repos = [str(r).strip() for r in (rev_obj.get("repos") or []) if str(r).strip()]
+            tot_serious = max(0, safe_int(rev_obj.get("real_p0"), 0) + safe_int(rev_obj.get("real_p1"), 0))
+            if len(rev_repos) == 1:
+                serious_by_repo[rev_repos[0]] = tot_serious
+            elif tot_serious > 0:
+                serious_by_repo["workspace"] = tot_serious
+        serious_pr_bugs_by_repo = serious_by_repo
+        review_summary = {
+            "prs_reviewed": safe_int(rev_obj.get("prs_reviewed"), 0),
+            "prs_with_serious_escapes": kpis.get("review_prs_with_serious_escapes"),
+            "clean_prs_pct": kpis.get("clean_prs_pct"),
+            "real_p0": safe_int(rev_obj.get("real_p0"), 0),
+            "real_p1": safe_int(rev_obj.get("real_p1"), 0),
+            "timing_noise_p1": safe_int(rev_obj.get("timing_noise_p1"), 0),
+            "serious_by_repo": serious_by_repo,
+        }
+
+    acct_summary = []
+    for row in ((agg.get("diff_from_prev") or {}).get("accountability") or []):
+        if not isinstance(row, dict):
+            continue
+        st = str(row.get("status") or "")
+        if st in ("implemented_verified", "implemented_ineffective", "implemented_pending_data", "resolved_externally"):
+            acct_summary.append({
+                "rec_id": row.get("rec_id"),
+                "target": row.get("target") or "",
+                "action": row.get("action") or "modify",
+                "summary": str(row.get("summary") or "")[:240],
+                "status": st,
+                "metric": dict(row.get("metric") or {}),
+                "recorded_at": now_iso,
+            })
+
+    cp_summary = []
+    cp_obj = agg.get("changepoints") if isinstance(agg.get("changepoints"), dict) else {}
+    for sk, entry in sorted((cp_obj.get("skills") or {}).items()):
+        if not isinstance(entry, dict) or not (entry.get("edited_at") or entry.get("edited_sha")):
+            continue
+        cp_summary.append({
+            "kind": "skill",
+            "target": str(sk),
+            "edited_at": entry.get("edited_at"),
+            "edited_sha": entry.get("edited_sha"),
+            "verdict": entry.get("verdict"),
+            "pre": dict(entry.get("pre") or {}),
+            "post": dict(entry.get("post") or {}),
+        })
+    hooks_cp = cp_obj.get("hooks") if isinstance(cp_obj.get("hooks"), dict) else None
+    if hooks_cp and (hooks_cp.get("edited_at") or hooks_cp.get("edited_sha")):
+        cp_summary.append({
+            "kind": "hooks",
+            "target": "hooks/",
+            "edited_at": hooks_cp.get("edited_at"),
+            "edited_sha": hooks_cp.get("edited_sha"),
+            "verdict": hooks_cp.get("verdict"),
+            "pre": dict(hooks_cp.get("pre") or {}),
+            "post": dict(hooks_cp.get("post") or {}),
+        })
+
+    snap_payload = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "snapshot_id": sid,
         "recorded_at": now_iso,
@@ -477,12 +617,19 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "resolved_repo_ids": resolved_repo_ids,
         "kpis": kpis,
         "review_cat_counts": review_cat_counts,
+        "serious_pr_bugs_by_repo": serious_pr_bugs_by_repo,
+        "review_summary": review_summary,
         "radar": radar,
         "pareto_hv": pareto_hv,
         "pareto_portfolio_hv": pareto_portfolio_hv,
         "skill_metrics": sm_map,
         "recommendations": recs,
     }
+    if acct_summary:
+        snap_payload["accountability_summary"] = acct_summary
+    if cp_summary:
+        snap_payload["changepoints_summary"] = cp_summary
+    return snap_payload
 
 
 def save_snapshot(snapshot, reports_dir=None, explicit_out=""):
@@ -789,6 +936,9 @@ def _verify_recommendation(
         "first_seen_at": rec.get("first_seen_at"),
         "carry_over_count": carry,
     }
+    if status == "implemented_pending_data":
+        out_row["prev_target_sha"] = prev_sha
+        out_row["target_metric"] = dict(tm)
     if loc_lbl:
         out_row["location"] = loc_lbl
     if loc_path:
@@ -827,6 +977,15 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
             warnings.append(f"Resolved repos shifted: prev={sorted(p_keys)} vs curr={sorted(c_keys)}")
 
     pk, ck = prev_snap.get("kpis") or {}, curr_snap.get("kpis") or {}
+
+    def _epc(kdict):
+        if kdict.get("errors_per_chat") is not None:
+            return kdict.get("errors_per_chat")
+        top_s = safe_int(kdict.get("top_level_sessions"), 0)
+        if top_s > 0 and kdict.get("total_errors") is not None:
+            return round(safe_float(kdict.get("total_errors"), 0.0) / float(top_s), 4)
+        return kdict.get("errors_per_session")
+
     kpi_specs = (
         ("errors_per_session", "min"),
         ("hook_failed", "min"),
@@ -840,8 +999,13 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         ("routing_escalation_rate_pct", "min"),
         ("routing_overrouted_frontier_pct", "min"),
         ("routing_unchecked_side_effects", "min"),
+        ("top_level_sessions", "max"),
+        ("review_prs_reviewed", "max"),
+        ("serious_pr_bugs", "min"),
+        ("clean_prs_pct", "max"),
     )
     kpi_deltas = {name: _kpi_delta(pk.get(name), ck.get(name), d) for name, d in kpi_specs}
+    kpi_deltas["errors_per_chat"] = _kpi_delta(_epc(pk), _epc(ck), "min")
 
     radar_diff = compare_radar_profiles(prev_snap.get("radar"), curr_snap.get("radar"))
     hv_prev, hv_curr = prev_snap.get("pareto_hv"), curr_snap.get("pareto_hv")

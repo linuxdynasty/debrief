@@ -293,7 +293,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
                 seen_pnum.add(pnum)
                 metas_by_pr_num[pnum].append(m)
 
-    prs_reviewed = prs_real_escape = prs_multi_round = prs_repeat_p1 = 0
+    prs_reviewed = prs_real_escape = prs_serious_escape = prs_multi_round = prs_repeat_p1 = 0
     prs_repeat_p1_real = prs_repeat_p1_timing = 0
     real_p0 = real_p1 = real_p2 = real_ungraded = timing_p1 = 0
     repeat_p1_real = repeat_p1_timing = 0
@@ -308,6 +308,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
             "prs_total": 0,
             "prs_reviewed": 0,
             "prs_real_escape": 0,
+            "prs_serious_escape": 0,
             "prs_multi_round": 0,
             "prs_repeat_p1": 0,
             "prs_repeat_p1_real": 0,
@@ -471,6 +472,10 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
             prs_real_escape += 1
             if r_acc is not None:
                 r_acc["prs_real_escape"] += 1
+        if pr_real_p0 + pr_real_p1 > 0:
+            prs_serious_escape += 1
+            if r_acc is not None:
+                r_acc["prs_serious_escape"] += 1
         if has_rep_p1:
             prs_repeat_p1 += 1
             if r_acc is not None:
@@ -611,6 +616,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
                 "prs_total": ra["prs_total"],
                 "prs_reviewed": r_rev,
                 "prs_with_real_escapes": ra["prs_real_escape"],
+                "prs_with_serious_escapes": ra["prs_serious_escape"],
+                "clean_prs_pct": round(100.0 * (r_rev - ra["prs_serious_escape"]) / r_rev, 1) if r_rev else None,
                 "escape_rate_pct": round(100.0 * ra["prs_real_escape"] / r_rev, 1) if r_rev else None,
                 "prs_multi_round": r_multi,
                 "prs_with_repeat_p1": ra["prs_repeat_p1"],
@@ -700,6 +707,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
         "prs_total": len(prs),
         "prs_reviewed": prs_reviewed,
         "prs_with_real_escapes": prs_real_escape,
+        "prs_with_serious_escapes": prs_serious_escape,
+        "clean_prs_pct": round(100.0 * (prs_reviewed - prs_serious_escape) / prs_reviewed, 1) if prs_reviewed else None,
         "escape_rate_pct": round(100.0 * prs_real_escape / prs_reviewed, 1) if prs_reviewed else None,
         "prs_multi_round": prs_multi_round,
         "prs_with_repeat_p1": prs_repeat_p1,

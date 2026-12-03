@@ -27,8 +27,16 @@ from debrief_diff import (  # noqa: E402
     save_snapshot,
     snapshot_recommendations_match,
 )
+from debrief_history import build_history_model  # noqa: E402
 from debrief_pareto import render_pareto_card  # noqa: E402
 from debrief_radar import render_diff_accountability_card, render_radar_card  # noqa: E402
+from debrief_render_history import (  # noqa: E402
+    render_delta_strip,
+    render_history_masthead,
+    render_history_nav_links,
+    render_history_panel,
+    render_mode_switcher,
+)
 from debrief_render_reviews import render_review_escapes_card  # noqa: E402
 from debrief_render_skills import render_friction_cards, render_harness_skill_section  # noqa: E402
 from debrief_render_trends import render_skill_trends_card  # noqa: E402
@@ -226,9 +234,32 @@ def _render_horizon(items):
     return '<div class="horizon-section">' + "\n".join(cards) + "</div>"
 
 
-def render_html(agg, syn=None):
+def render_html(agg, syn=None, reports_dir=None, snapshots=None, history=None, current_snap=None):
     agg = agg if isinstance(agg, dict) else {}
     syn = syn if isinstance(syn, dict) else {}
+    hist = (
+        history
+        if isinstance(history, dict)
+        else build_history_model(
+            agg,
+            reports_dir=reports_dir,
+            snapshots=snapshots,
+            current_snap=current_snap,
+        )
+    )
+    has_history = bool(hist.get("has_history"))
+    mode_switcher_html = render_mode_switcher(agg, hist)
+    history_subtitle_html, history_kpi_html = render_history_masthead(agg, hist)
+    history_nav_html = render_history_nav_links(hist)
+    history_panel_html = render_history_panel(hist)
+    delta_strip_html = render_delta_strip(hist.get("delta_strip"))
+    cur_panel_attr = ' data-view-panel="current"' if has_history else ""
+    cur_panel_open = (
+        '\n  <div id="panel-current" role="tabpanel" aria-labelledby="tab-current" data-view-panel="current">\n'
+        if has_history
+        else "\n"
+    )
+    cur_panel_close = "\n  </div>\n" if has_history else "\n"
     meta = agg.get("meta") or {}
     charts = agg.get("charts") or {}
     briefing = resolve_briefing(agg, syn)
@@ -413,8 +444,10 @@ def render_html(agg, syn=None):
       </div>
     </div>
     <h1>Multi-Harness Agent Debrief</h1>
-    <p class="subtitle">{_e(meta.get("from"))} to {_e(meta.get("to"))} &middot; Harnesses: {_e(harnesses_lbl)}{proj_lbl}</p>
-    <dl class="masthead-meta">
+    {mode_switcher_html}
+    <p class="subtitle"{cur_panel_attr}>{_e(meta.get("from"))} to {_e(meta.get("to"))} &middot; Harnesses: {_e(harnesses_lbl)}{proj_lbl}</p>
+    {history_subtitle_html}
+    <dl class="masthead-meta"{cur_panel_attr}>
       <div><dt>Prompts</dt><dd>{m_prompts:,}</dd></div>
       <div><dt>Tool calls</dt><dd>{m_tools:,}</dd></div>
       <div><dt>Sessions</dt><dd>{m_top:,}{session_sub}</dd></div>
@@ -422,10 +455,11 @@ def render_html(agg, syn=None):
       <div><dt{git_scope_title}>{"Merges" + _e(git_scope_lbl) if repos else "Commits"}</dt><dd>{merges if repos else m_commits:,}</dd></div>
       <div><dt>Active days</dt><dd>{m_days}d</dd></div>
     </dl>
+    {history_kpi_html}
   </header>
 
   <nav class="site-nav" aria-label="Report sections">
-    <div class="nav-links">
+    <div class="nav-links"{cur_panel_attr}>
       <a href="#g-summary" data-index="01">Summary</a>
       <a href="#g-health" data-index="02">Health</a>
       <a href="#g-work" data-index="03">Work</a>
@@ -434,13 +468,13 @@ def render_html(agg, syn=None):
       <a href="#g-coach" data-index="06">Coach</a>
       <a href="#g-next" data-index="07">Next</a>
     </div>
+    {history_nav_html}
     <div class="nav-actions">
       <button class="nav-action nav-action-accent" id="copy-brief-nav" type="button" onclick="copyAgentBrief(this)">Copy brief</button>
-      <button class="nav-action" id="expand-toggle" type="button" aria-expanded="false">Expand all</button>
+      <button class="nav-action" id="expand-toggle" type="button" aria-expanded="false"{cur_panel_attr}>Expand all</button>
     </div>
   </nav>
-
-{render_single_session_banner(agg)}
+{cur_panel_open}{render_single_session_banner(agg)}
 
   <details class="group" id="g-summary" open>
     <summary>
@@ -449,6 +483,7 @@ def render_html(agg, syn=None):
       <span class="group-hint">What the window produced, in the order it matters.</span>
     </summary>
     <div class="group-body">
+      {delta_strip_html}
       <section class="briefing" aria-label="Briefing">
         {insight_banner}
         <div class="briefing-grid">
@@ -619,7 +654,7 @@ def render_html(agg, syn=None):
         <p class="chart-foot">Fixtures excluded from the hook log: {m_fix}. Generated offline with zero external requests.</p>
       </div>
     </div>
-  </details>
+  </details>{cur_panel_close}{history_panel_html}
 </div>
 <script type="application/json" id="debrief-agent-brief">{agent_brief_json}</script>
 <script>
@@ -655,9 +690,10 @@ def main(argv=None):
     else:
         syn = {}
 
-    doc = render_html(agg, syn)
     rdir = args.reports_dir or default_reports_dir()
     eff_repos = repo_paths_from_aggregate(agg, explicit_repos=args.repo)
+    snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
+    doc = render_html(agg, syn, reports_dir=rdir, current_snap=snap)
     snap_path = None
     snapshot_reused = False
     if not args.no_snapshot:
@@ -665,7 +701,6 @@ def main(argv=None):
         agg_fp = str(agg_meta.get("run_fingerprint") or "").strip()
         scope_key = str((agg_meta.get("scope") or {}).get("scope_key") or "").strip()
         existing_path, existing_snap = find_scope_matched_snapshot(reports_dir=rdir, scope_key=scope_key)
-        snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
         can_reuse = (
             not args.force_snapshot
             and existing_snap is not None
@@ -683,7 +718,6 @@ def main(argv=None):
         else:
             snap_path = save_snapshot(snap, reports_dir=rdir, explicit_out=args.snapshot_out)
     elif args.snapshot_out:
-        snap = build_snapshot(agg, syn=syn, repo_paths=eff_repos, skills_dirs=args.skills_dir)
         atomic_write_json(args.snapshot_out, snap)
         snap_path = args.snapshot_out
 
