@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown  # noqa: E402
 from debrief_common import safe_float, safe_int  # noqa: E402
 
-_RAW_DICT_RE = re.compile(r"""(?:\{\s*['"](?:type|error|message|reason)['"]\s*:)""")
+_RAW_DICT_RE = re.compile(r"""\{\s*['"][A-Za-z_][A-Za-z0-9_.-]{0,63}['"]\s*:""")
 _NEG_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])-0\.0+(?![0-9])")
 _SIGNED_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]0\.0+(?:%|(?![0-9.]))")
 _FACET_PROSE_RE = re.compile(r"\bfacets?\b", re.IGNORECASE)

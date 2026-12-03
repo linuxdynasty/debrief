@@ -409,9 +409,11 @@ def codes(res):
 r_neg0 = audit_report(agg_ok, html=html_ok.replace("0.00 &rarr;", "-0.00 &rarr;", 1) if "0.00 &rarr;" in html_ok else html_ok.replace("</body>", "<p>-0.00</p></body>"))
 assert not r_neg0["ok"] and "html_signed_zero" in codes(r_neg0), r_neg0
 
-# Mutant B: raw Python dict repr in visible HTML
+# Mutant B: raw Python dict repr in visible HTML (both standard and non-type/error first keys)
 r_dict = audit_report(agg_ok, html=html_ok.replace("</body>", "<p>{'type': 'permission.rejected', 'message': 'denied'}</p></body>"))
 assert not r_dict["ok"] and "html_raw_dict_error" in codes(r_dict), r_dict
+r_dict2 = audit_report(agg_ok, html=html_ok.replace("</body>", "<p>{'command': 'git push', 'count': 3}</p></body>"))
+assert not r_dict2["ok"] and "html_raw_dict_error" in codes(r_dict2), r_dict2
 
 # Mutant C: dangling internal # anchor
 r_anc = audit_report(agg_ok, html=html_ok.replace("</body>", '<a href="#nonexistent-section">broken</a></body>'))
