@@ -366,6 +366,7 @@ def render_hook_health_card(agg):
         f"{summ_html}"
         '<div class="table-scroll"><table class="skill-table">'
         '<thead><tr><th>Hook</th><th>Verdict</th><th>Failed to Run</th><th class="num">Timed Out</th>'
-        '<th class="num">Guard Blocks</th><th class="num">Retry Loops</th><th class="num">Sessions</th><th class="date">Last Seen</th></tr></thead>'
+        '<th class="num">Guard Blocks</th><th class="num">Retry Loops</th><th class="num">Sessions</th>'
+        '<th class="date" title="Last problem date for hooks with issues; last activity date for guarding/healthy hooks">Last Issue / Activity</th></tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table></div>{foot}{why_html}</div>'
     )

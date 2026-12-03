@@ -268,6 +268,7 @@ def build_agent_brief(agg, syn=None):
     review_brief = None
     if safe_int(rev.get("prs_reviewed"), 0) > 0:
         review_brief = {
+            "repos": [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()],
             "prs_reviewed": safe_int(rev.get("prs_reviewed"), 0),
             "prs_with_real_escapes": safe_int(rev.get("prs_with_real_escapes"), 0),
             "escape_rate_pct": rev.get("escape_rate_pct"),
@@ -419,9 +420,11 @@ def format_agent_brief_markdown(agg, syn=None):
             if rp0 > 0 else
             f"{rev['real_p1']} real P1, {rev['real_p2']} real P2"
         )
+        rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
+        rev_scope = f" ({', '.join(rev_repos[:2])})" if (rev_repos and not w.get("project")) else ""
         lines.extend([
             "",
-            "## Post-Push PR Review Escapes",
+            f"## Post-Push PR Review Escapes{rev_scope}",
             (
                 f"- **Escape rate:** {rev.get('escape_rate_pct')}% ({rev['prs_with_real_escapes']}/{rev['prs_reviewed']} PRs) | "
                 f"{sev_s} | "

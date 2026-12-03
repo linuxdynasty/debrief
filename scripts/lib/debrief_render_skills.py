@@ -112,7 +112,14 @@ def _render_flywheel_summary(agg):
         fixed = safe_int(pc.get("total_fixed"), 0)
         open_val = safe_int(pc.get("total_open"), None)
         open_cnt = max(0, open_val) if open_val is not None else max(0, filed - fixed)
-        tiles.append((f"{open_cnt} open / {fixed} fixed", "Papercut Issues"))
+        pc_repos = [str(r).strip() for r in (pc.get("repos") or []) if str(r).strip()]
+        meta_proj = (agg.get("meta") or {}).get("project") if isinstance(agg.get("meta"), dict) else None
+        pc_scope = (
+            (f" ({', '.join(pc_repos[:2])})" if len(pc_repos) <= 2 else f" ({len(pc_repos)} repos)")
+            if pc_repos and not meta_proj
+            else ""
+        )
+        tiles.append((f"{open_cnt} open / {fixed} fixed", f"Papercut Issues{pc_scope}"))
     ev = agg.get("evals")
     if isinstance(ev, dict):
         ev_cnt = safe_int(ev.get("skills_evaluated"), 0)

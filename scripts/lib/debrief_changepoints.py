@@ -592,8 +592,15 @@ def render_changepoint_card(agg):
         post_blk = hooks["post"].get("hook_problems_per_session")
         pre_s = f'{hooks["pre"]["sessions"]:,} sessions · {pre_blk} hook issues/sess' if pre_blk is not None else f'{hooks["pre"]["sessions"]:,} sessions'
         post_s = f'{hooks["post"]["sessions"]:,} sessions · {post_blk} hook issues/sess' if post_blk is not None else f'{hooks["post"]["sessions"]:,} sessions (none yet)'
+        h_harnesses = [str(h) for h in (hooks.get("harnesses") or []) if str(h).strip()]
+        all_harnesses = {str(h) for h in (agg.get("by_harness") or {}) if str(h).strip()}
+        h_scope = (
+            f' <span class="meta-sub">({_e(", ".join(h_harnesses))} only)</span>'
+            if h_harnesses and (not all_harnesses or set(h_harnesses) < all_harnesses)
+            else ""
+        )
         rows.append(
-            f'<tr><td><strong>hooks/</strong></td>'
+            f'<tr><td><strong>hooks/</strong>{h_scope}</td>'
             f'<td><code>{_e(sha)}</code> ({_e(dt)})</td>'
             f'<td class="mono">{_e(pre_s)}</td>'
             f'<td class="mono">{_e(post_s)}</td>'

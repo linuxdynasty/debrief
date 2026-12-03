@@ -482,8 +482,10 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
         }
 
     top_repeat.sort(key=lambda r: (-(r["repeat_real"] * 3 + r["repeat_timing"] + r["review_rounds"]), -r["number"]))
+    review_repos = sorted({str(p.get("repo") or "").strip() for p in prs if str(p.get("repo") or "").strip()})
     return {
         "sources": sources,
+        "repos": review_repos,
         "prs_total": len(prs),
         "prs_reviewed": prs_reviewed,
         "prs_with_real_escapes": prs_real_escape,
