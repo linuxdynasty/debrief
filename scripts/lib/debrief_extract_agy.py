@@ -71,7 +71,7 @@ def _scan_agy_brain(brain_dir, by_id, since_epoch):
     try:
         with os.scandir(brain_dir) as it:
             for entry in it:
-                if entry.name == ".system_generated":
+                if entry.name.startswith("."):
                     continue
                 try:
                     if not entry.is_dir():
@@ -98,12 +98,11 @@ def discover(roots, since_epoch):
         if len(parts) >= 2 and parts[-2:] == [".system_generated", "logs"]:
             _probe_agy_transcript(os.path.join(root, "transcript.jsonl"), by_id, since_epoch)
             continue
-        if _probe_agy_transcript(
+        _probe_agy_transcript(
             os.path.join(root, ".system_generated", "logs", "transcript.jsonl"),
             by_id,
             since_epoch,
-        ):
-            continue
+        )
         if os.path.basename(norm) == "brain":
             _scan_agy_brain(root, by_id, since_epoch)
             continue
@@ -118,12 +117,11 @@ def discover(roots, since_epoch):
                             continue
                     except OSError:
                         continue
-                    if _probe_agy_transcript(
+                    _probe_agy_transcript(
                         os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl"),
                         by_id,
                         since_epoch,
-                    ):
-                        continue
+                    )
                     if name == "brain":
                         _scan_agy_brain(entry.path, by_id, since_epoch)
                     else:

@@ -55,20 +55,23 @@ def _probe_muse_session_dir(sdir, out, seen, since_epoch, subagent_depth=0):
         pass
     if subagent_depth >= _MUSE_MAX_SUBAGENT_DEPTH:
         return found_here
-    sub_root = os.path.join(sdir, "subagent")
-    try:
-        with os.scandir(sub_root) as it:
-            for entry in it:
-                try:
-                    if not entry.is_dir():
+    for sub_name in ("subagent", "subagents"):
+        sub_root = os.path.join(sdir, sub_name)
+        if not os.path.isdir(sub_root):
+            continue
+        try:
+            with os.scandir(sub_root) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
                         continue
-                except OSError:
-                    continue
-                _probe_muse_session_dir(
-                    entry.path, out, seen, since_epoch, subagent_depth=subagent_depth + 1
-                )
-    except OSError:
-        pass
+                    _probe_muse_session_dir(
+                        entry.path, out, seen, since_epoch, subagent_depth=subagent_depth + 1
+                    )
+        except OSError:
+            pass
     return found_here
 
 
@@ -94,13 +97,12 @@ def discover(roots, since_epoch):
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
-        if _probe_muse_session_dir(root, out, seen, since_epoch, subagent_depth=0):
-            continue
+        _probe_muse_session_dir(root, out, seen, since_epoch, subagent_depth=0)
         try:
             with os.scandir(root) as it:
                 for entry in it:
                     name = entry.name
-                    if name == "subagent":
+                    if name in ("subagent", "subagents"):
                         continue
                     try:
                         if not entry.is_dir():
@@ -109,7 +111,8 @@ def discover(roots, since_epoch):
                         continue
                     if name == "sessions":
                         _scan_muse_sessions_dir(entry.path, out, seen, since_epoch)
-                    elif not _probe_muse_session_dir(entry.path, out, seen, since_epoch, subagent_depth=0):
+                    else:
+                        _probe_muse_session_dir(entry.path, out, seen, since_epoch, subagent_depth=0)
                         nested_sessions = os.path.join(entry.path, "sessions")
                         if os.path.isdir(nested_sessions):
                             _scan_muse_sessions_dir(nested_sessions, out, seen, since_epoch)

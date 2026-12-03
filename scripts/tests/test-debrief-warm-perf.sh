@@ -146,8 +146,56 @@ with open(m_top, "a", encoding="utf-8") as fh:
 os.utime(m_top, (now + 5, now + 5))
 muse_after = dict(EX_MUSE.discover([muse_root], now))
 assert m_top in muse_after and abs(muse_after[m_top] - (now + 5)) < 1.0, muse_after
+
+# Mixed-layout Muse: root holding its own session.jsonl alongside root/sessions/live-sid/session.jsonl
+muse_mix = os.path.join(base, "muse-mixed")
+muse_mix_root_sess = os.path.join(muse_mix, "session.jsonl")
+muse_mix_live_sess = os.path.join(muse_mix, "sessions", "live-sid", "session.jsonl")
+for p in (muse_mix_root_sess, muse_mix_live_sess):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write('{"record_type":"event","payload_type":"runtime.user_intent.accepted","recorded_at":1796119200000000,"stream":{"id":"s"},"payload":{}}\n')
+since_cut = now - 50
+# (a) Stale root/session.jsonl + live root/sessions/live-sid/session.jsonl -> yields live-sid
+os.utime(muse_mix_root_sess, (now - 500, now - 500))
+os.utime(muse_mix_live_sess, (now - 5, now - 5))
+muse_mix_stale = [p for p, _ in EX_MUSE.discover([muse_mix], since_cut)]
+assert muse_mix_stale == [muse_mix_live_sess], f"stale root/session.jsonl dropped nested session: {muse_mix_stale}"
+# (b) Fresh root/session.jsonl + live root/sessions/live-sid/session.jsonl -> yields BOTH
+os.utime(muse_mix_root_sess, (now - 10, now - 10))
+muse_mix_fresh = [p for p, _ in EX_MUSE.discover([muse_mix], since_cut)]
+assert set(muse_mix_fresh) == {muse_mix_root_sess, muse_mix_live_sess} and len(muse_mix_fresh) == 2, (
+    f"fresh root/session.jsonl dropped nested session: {muse_mix_fresh}"
+)
+
+# Mixed-layout Agy: brain holding its own .system_generated/logs/transcript.jsonl alongside brain/conv-1/...
+agy_mix_parent = os.path.join(base, "agy-mixed")
+agy_mix_brain = os.path.join(agy_mix_parent, "brain")
+agy_mix_root_t = os.path.join(agy_mix_brain, ".system_generated", "logs", "transcript.jsonl")
+agy_mix_conv1_t = os.path.join(agy_mix_brain, "conv-1", ".system_generated", "logs", "transcript.jsonl")
+for p in (agy_mix_root_t, agy_mix_conv1_t):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write('{"created_at":"2026-12-01T10:00:00Z","type":"USER_INPUT","content":"hi"}\n')
+# (a) Stale brain/.system_generated/logs/transcript.jsonl + live brain/conv-1/... -> yields conv-1
+os.utime(agy_mix_root_t, (now - 500, now - 500))
+os.utime(agy_mix_conv1_t, (now - 5, now - 5))
+agy_mix_stale_brain = [p for p, _ in EX_AGY.discover([agy_mix_brain], since_cut)]
+agy_mix_stale_parent = [p for p, _ in EX_AGY.discover([agy_mix_parent], since_cut)]
+assert agy_mix_stale_brain == [agy_mix_conv1_t], f"stale brain transcript dropped conv-1: {agy_mix_stale_brain}"
+assert agy_mix_stale_parent == [agy_mix_conv1_t], f"stale brain transcript (via parent) dropped conv-1: {agy_mix_stale_parent}"
+# (b) Fresh brain/.system_generated/logs/transcript.jsonl + live brain/conv-1/... -> yields BOTH
+os.utime(agy_mix_root_t, (now - 10, now - 10))
+agy_mix_fresh_brain = [p for p, _ in EX_AGY.discover([agy_mix_brain], since_cut)]
+agy_mix_fresh_parent = [p for p, _ in EX_AGY.discover([agy_mix_parent], since_cut)]
+assert set(agy_mix_fresh_brain) == {agy_mix_root_t, agy_mix_conv1_t} and len(agy_mix_fresh_brain) == 2, (
+    f"fresh brain transcript dropped conv-1: {agy_mix_fresh_brain}"
+)
+assert set(agy_mix_fresh_parent) == {agy_mix_root_t, agy_mix_conv1_t} and len(agy_mix_fresh_parent) == 2, (
+    f"fresh brain transcript (via parent) dropped conv-1: {agy_mix_fresh_parent}"
+)
 PY
-	ok "fixed-depth agy/muse discovery skips deep decoy subtrees without os.walk and preserves active/subagent parity"
+	ok "fixed-depth agy/muse discovery skips deep decoy subtrees without os.walk and preserves active/subagent/mixed-layout parity"
 else
 	no "fixed-depth agy/muse discovery"
 fi
@@ -812,6 +860,83 @@ else
 	no "run_fingerprint & no-op snapshot dedup"
 fi
 
+# Verify snapshot_recommendations_match detects target_sha/location/location_path changes
+# (unit test + E2E render with an edited external --skills-dir SKILL.md keeping run_fingerprint identical)
+EXT_SKILLS_DIR="${FP_DIR}/ext-skills"
+EXT_REPORTS_DIR="${FP_DIR}/ext-reports"
+mkdir -p "${EXT_SKILLS_DIR}/demo-sk" "${EXT_REPORTS_DIR}"
+printf '# demo-sk external v1\n' >"${EXT_SKILLS_DIR}/demo-sk/SKILL.md"
+
+REXT1_JSON="$(bash "${DEBRIEF}" render --aggregate "${AGG_B}" --reports-dir "${EXT_REPORTS_DIR}" --repo "${FP_REPO}" --skills-dir "${EXT_SKILLS_DIR}" --json)"
+REXT2_JSON="$(bash "${DEBRIEF}" render --aggregate "${AGG_B}" --reports-dir "${EXT_REPORTS_DIR}" --repo "${FP_REPO}" --skills-dir "${EXT_SKILLS_DIR}" --json)"
+printf '# demo-sk external v2 updated content\n' >"${EXT_SKILLS_DIR}/demo-sk/SKILL.md"
+REXT3_JSON="$(bash "${DEBRIEF}" render --aggregate "${AGG_B}" --reports-dir "${EXT_REPORTS_DIR}" --repo "${FP_REPO}" --skills-dir "${EXT_SKILLS_DIR}" --json)"
+
+if python3 -B - "${LIB}" "${REXT1_JSON}" "${REXT2_JSON}" "${REXT3_JSON}" "${EXT_SKILLS_DIR}/demo-sk/SKILL.md" "${EXT_REPORTS_DIR}/snapshots" <<'PY'; then
+import glob, hashlib, json, os, sys
+sys.path.insert(0, sys.argv[1])
+from debrief_diff import snapshot_recommendations_match
+
+r1, r2, r3 = (json.loads(x) for x in sys.argv[2:5])
+skill_md, sdir = sys.argv[5], sys.argv[6]
+
+# Unit assertions on snapshot_recommendations_match
+base_rec = {
+    "rec_id": "rec_abc123456789",
+    "kind": "skill_lifecycle",
+    "action": "modify",
+    "target": "demo-sk",
+    "target_sha": "aaa111",
+    "location": "global",
+    "location_path": "~/.agents/skills/demo-sk/SKILL.md",
+    "summary": "Fix command failures",
+    "first_seen_at": "2026-12-01T00:00:00+00:00",
+    "carry_over_count": 0,
+}
+# Volatile carry-over fields must NOT trigger mismatch
+assert snapshot_recommendations_match(
+    {"recommendations": [base_rec]},
+    {"recommendations": [{**base_rec, "first_seen_at": "2026-12-02T00:00:00+00:00", "carry_over_count": 3}]},
+) is True
+# target_sha, location, and location_path changes MUST trigger mismatch
+assert snapshot_recommendations_match(
+    {"recommendations": [base_rec]},
+    {"recommendations": [{**base_rec, "target_sha": "bbb222"}]},
+) is False, "snapshot_recommendations_match ignored target_sha change"
+assert snapshot_recommendations_match(
+    {"recommendations": [base_rec]},
+    {"recommendations": [{**base_rec, "location": "repo"}]},
+) is False, "snapshot_recommendations_match ignored location change"
+assert snapshot_recommendations_match(
+    {"recommendations": [base_rec]},
+    {"recommendations": [{**base_rec, "location_path": "skills/demo-sk/SKILL.md"}]},
+) is False, "snapshot_recommendations_match ignored location_path change"
+
+# E2E render assertions: external SKILL.md edit forces a new snapshot with updated target_sha
+assert r1.get("snapshot_reused") is not True, r1
+assert r2.get("snapshot_reused") is True and r2["snapshot"] == r1["snapshot"], (r2, r1)
+assert r3.get("snapshot_reused") is not True, f"external SKILL.md target_sha edit wrongly reused snapshot: {r3}"
+assert r3["snapshot"] != r1["snapshot"], (r3, r1)
+
+snap1 = json.load(open(r1["snapshot"], encoding="utf-8"))
+snap3 = json.load(open(r3["snapshot"], encoding="utf-8"))
+assert snap1["run_fingerprint"] == snap3["run_fingerprint"], "test setup requires identical run_fingerprint"
+
+rec1 = [rc for rc in snap1.get("recommendations", []) if rc.get("target") == "demo-sk"]
+rec3 = [rc for rc in snap3.get("recommendations", []) if rc.get("target") == "demo-sk"]
+assert len(rec1) == 1 and len(rec3) == 1, (rec1, rec3)
+expected_sha2 = hashlib.sha256(open(skill_md, "rb").read()).hexdigest()
+assert rec1[0]["target_sha"] and rec1[0]["target_sha"] != expected_sha2, (rec1[0], expected_sha2)
+assert rec3[0]["target_sha"] == expected_sha2, (rec3[0], expected_sha2)
+
+snaps = sorted(glob.glob(os.path.join(sdir, "snap-*.json")))
+assert len(snaps) == 2, f"expected 2 snap-*.json (initial + post-edit), got {snaps}"
+PY
+	ok "snapshot_recommendations_match invalidates reuse on target_sha/location/location_path changes (unit + E2E external --skills-dir render)"
+else
+	no "snapshot_recommendations_match target_sha invalidation"
+fi
+
 # Verify run_fingerprint sensitivity to ALL 5 input classes:
 # (1) new session, (2) new facet, (3) new git commit, (4) updated GitHub cache, (5) updated hook log
 get_fp() {
@@ -950,6 +1075,9 @@ recent_iso_2 = "2026-12-01T10:01:00.000Z"
 
 # Generate 2,000 synthetic sessions: 700 claude + 700 agy + 600 muse
 # Plus decoy artifact dirs inside 50 agy & 50 muse sessions (1,000 decoy files)
+# Also seed 5 cached facets & realistic redirect/error turns on the first 5 Claude sessions
+# so warm facet reuse, What You Wanted, and Coaching Playbook are exercised end-to-end.
+os.makedirs(os.path.join(cache_dir, "facets"), exist_ok=True)
 for i in range(700):
     sid = f"cl-b-{i:04d}"
     p = os.path.join(cl_root, f"{sid}.jsonl")
@@ -957,9 +1085,22 @@ for i in range(700):
     with open(p, "w", encoding="utf-8") as fh:
         fh.write(f'{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"Task {i}"}}]}},"timestamp":"{recent_iso}","sessionId":"{sid}"}}\n')
         fh.write(f'{{"type":"assistant","message":{{"role":"assistant","model":"claude-sonnet-4-5","usage":{{"input_tokens":100,"output_tokens":30}},"content":[{{"type":"tool_use","id":"t1","name":"Skill","input":{{"skill":"{sk}"}}}},{{"type":"tool_use","id":"t2","name":"Read","input":{{"file_path":"a.py"}}}},{{"type":"tool_use","id":"t3","name":"Read","input":{{"file_path":"b.py"}}}}]}},"timestamp":"{recent_iso}","sessionId":"{sid}"}}\n')
-        fh.write(f'{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"Done {i}"}}]}},"timestamp":"{recent_iso_2}","sessionId":"{sid}"}}\n')
+        if i < 5:
+            fh.write(f'{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"Command exited with code 1"}}]}},"timestamp":"{recent_iso}","sessionId":"{sid}"}}\n')
+            fh.write(f'{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"Wait, actually stop and instead fix the test failure {i}"}}]}},"timestamp":"{recent_iso_2}","sessionId":"{sid}"}}\n')
+        else:
+            fh.write(f'{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"Done {i}"}}]}},"timestamp":"{recent_iso_2}","sessionId":"{sid}"}}\n')
     mt = now - 7200 + i
     os.utime(p, (mt, mt))
+    if i < 5:
+        with open(os.path.join(cache_dir, "facets", f"claude__{sid}.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "session_id": sid, "harness": "claude", "source_mtime": mt,
+                "underlying_goal": f"Verify benchmark task {i}", "goal_categories": {"testing": 1},
+                "outcome": "partially_achieved", "satisfaction": "unsure",
+                "friction_counts": {"tool_failure": 1}, "primary_success": "good_debugging",
+                "session_type": "single_task", "brief_summary": f"Benchmark session {i}",
+            }, fh)
 
 for i in range(700):
     cid = f"ag-b-{i:04d}"
@@ -1049,6 +1190,11 @@ assert agg_warm["meta"]["total_sessions"] == 2000, agg_warm["meta"]
 # Exact parity between cold and warm aggregate outputs!
 assert agg_warm == agg_cold, "cold vs warm aggregate output diverged!"
 
+with open(os.path.join(base, "agg-cold.json"), "w", encoding="utf-8") as fh:
+    json.dump(agg_cold, fh)
+with open(os.path.join(base, "agg-warm.json"), "w", encoding="utf-8") as fh:
+    json.dump(agg_warm, fh)
+
 t_cold_tot = t_prep_cold + t_agg_cold
 t_warm_tot = t_prep_warm + t_agg_warm
 speedup_prep = t_prep_cold / max(t_prep_warm, 1e-6)
@@ -1068,6 +1214,26 @@ PY
 	ok "2,000-session cold vs warm benchmark proves dramatic warm speedup with exact output parity"
 else
 	no "2,000-session benchmark"
+fi
+
+# E2E cold vs warm rendered HTML parity + debrief audit (0 findings on both)
+BENCH_HTML_COLD="${BENCH_DIR}/report-cold.html"
+BENCH_HTML_WARM="${BENCH_DIR}/report-warm.html"
+bash "${DEBRIEF}" render --aggregate "${BENCH_DIR}/agg-cold.json" --out "${BENCH_HTML_COLD}" --no-snapshot --json >/dev/null
+bash "${DEBRIEF}" render --aggregate "${BENCH_DIR}/agg-warm.json" --out "${BENCH_HTML_WARM}" --no-snapshot --json >/dev/null
+
+if bash "${DEBRIEF}" audit --aggregate "${BENCH_DIR}/agg-cold.json" --html "${BENCH_HTML_COLD}" >/dev/null &&
+	bash "${DEBRIEF}" audit --aggregate "${BENCH_DIR}/agg-warm.json" --html "${BENCH_HTML_WARM}" >/dev/null &&
+	python3 -B - "${BENCH_HTML_COLD}" "${BENCH_HTML_WARM}" <<'PY'; then
+import sys
+html_cold = open(sys.argv[1], encoding="utf-8").read()
+html_warm = open(sys.argv[2], encoding="utf-8").read()
+assert len(html_cold) > 5000, f"unexpectedly small rendered HTML ({len(html_cold)} bytes)"
+assert html_cold == html_warm, "cold vs warm rendered HTML diverged!"
+PY
+	ok "E2E cold vs warm rendered HTML is byte-identical and passes debrief audit with 0 findings on both"
+else
+	no "E2E cold vs warm rendered HTML parity and debrief audit"
 fi
 
 echo "PASS test-debrief-warm-perf: ${PASS} passed, ${FAIL} failed"

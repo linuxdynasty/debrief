@@ -546,12 +546,15 @@ def _rec_signature(rec):
         str(rec.get("kind") or ""),
         str(rec.get("action") or ""),
         str(rec.get("target") or ""),
+        str(rec.get("target_sha") or ""),
+        str(rec.get("location") or ""),
+        str(rec.get("location_path") or ""),
         str(rec.get("summary") or ""),
     )
 
 
 def snapshot_recommendations_match(existing_snap, candidate_snap):
-    """Return True iff both snapshots have identical recommendation identities and summaries."""
+    """Return True iff both snapshots have identical recommendation identities, target metadata, and summaries."""
     if not isinstance(existing_snap, dict) or not isinstance(candidate_snap, dict):
         return False
     prev_sigs = [_rec_signature(r) for r in (existing_snap.get("recommendations") or [])]
