@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 
 from debrief_common import safe_int
-from debrief_evidence import _humanize_dict_error
+from debrief_evidence import sanitize_error_reason
 from debrief_routing import _SIMPLE_SHAPES
 
 MIN_ROUTING_FACETS = 5
@@ -87,7 +87,7 @@ def _top_failures_from_items(items, limit=3):
             rec = min(cnt, max(0, safe_int(row.get("recovered"), 0)))
             tool = str(row.get("tool") or "").strip()
             cmd = str(row.get("command") or tool).strip()
-            rsn = _humanize_dict_error(str(row.get("reason") or "").strip())
+            rsn = sanitize_error_reason(str(row.get("reason") or "").strip())
             sig = (tool, cat, cmd, rsn)
             cur = acc.get(sig)
             if cur is None:

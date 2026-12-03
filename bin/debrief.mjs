@@ -25,6 +25,7 @@ const PIPELINE_CMDS = new Set([
   "diff",
   "render",
   "summary",
+  "audit",
 ]);
 
 function readVersion() {
@@ -57,6 +58,7 @@ Pipeline commands:
   debrief diff [opts]            Compare two snapshots or snapshot vs aggregate
   debrief render [opts]          Render offline interactive HTML report + human-legible summary (--json for paths)
   debrief summary [opts]         Print a human-legible terminal summary from aggregate (+ synthesis) JSON
+  debrief audit [opts]           Verify deterministic report-truth invariants on aggregate JSON (+ HTML)
 
 Install options:
   --harness <list|all>           Harnesses: claude, codex, opencode, agy, muse, cursor, pi (default: auto-detect)

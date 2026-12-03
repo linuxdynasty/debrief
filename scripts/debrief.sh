@@ -21,7 +21,7 @@ LIB="${SCRIPT_DIR}/lib"
 
 usage() {
 	cat >&2 <<'EOF'
-Usage: bash scripts/debrief.sh <sessions|prepare|sync-github|cache-write|aggregate|sample-routing|diff|render|summary> [options...]
+Usage: bash scripts/debrief.sh <sessions|prepare|sync-github|cache-write|aggregate|sample-routing|diff|render|summary|audit> [options...]
 
 Examples:
   bash scripts/debrief.sh sessions --days 14 --harness opencode --limit 20
@@ -35,6 +35,7 @@ Examples:
   bash scripts/debrief.sh diff --prev snap-a.json --curr agg-b.json --repo /path/to/repo
   bash scripts/debrief.sh render --aggregate agg.json [--synthesis syn.json]
   bash scripts/debrief.sh summary --aggregate agg.json [--synthesis syn.json]
+  bash scripts/debrief.sh audit --aggregate agg.json [--html report.html] [--json]
 EOF
 }
 
@@ -59,6 +60,9 @@ render)
 	;;
 summary)
 	exec python3 -B "${LIB}/debrief_summary.py" "$@"
+	;;
+audit)
+	exec python3 -B "${LIB}/debrief_audit.py" "$@"
 	;;
 -h | --help)
 	usage

@@ -280,6 +280,7 @@ def cmd_aggregate(args):
     prompt_dist, interjections = interjection_stats(top_metas)
     ij_reasons, ij_by_skill, ij_unattr = interjection_reason_stats(top_metas, metas.values())
     interjections["reasons"] = ij_reasons
+    interjections["unattributed_reasons"] = ij_unattr
     skill_sizes = load_skill_sizes(skills_dirs=skills_dirs, repo_paths=repo_paths)
     skill_costs = attribute_skill_costs(metas.values(), skill_sizes=skill_sizes)
     for h, c in (skill_costs.get("by_harness") or {}).items():
