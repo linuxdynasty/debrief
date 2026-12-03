@@ -517,11 +517,19 @@ def collect_git_stats_batch(repo_paths, since_str, max_workers=6, timeout=20):
             deduped.append(p)
     if not deduped:
         return []
+
+    def _safe_collect(rp):
+        try:
+            return _collect_git_stats(rp, since_str, timeout=timeout)
+        except Exception:
+            fallback_name = os.path.basename(os.path.normpath(str(rp or ""))) or str(rp or "")
+            return {"path": rp, "name": fallback_name, "unreadable": True}
+
     if len(deduped) == 1:
-        return [_collect_git_stats(deduped[0], since_str, timeout=timeout)]
+        return [_safe_collect(deduped[0])]
     workers = max(1, min(int(max_workers or 1), len(deduped)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda rp: _collect_git_stats(rp, since_str, timeout=timeout), deduped))
+        return list(pool.map(_safe_collect, deduped))
 
 
 def _compute_overlap(metas):

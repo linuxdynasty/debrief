@@ -813,5 +813,244 @@ else
 	no "adversarial regressions: slug isolation, since/days TTL & out-papercuts, decode bounds, harness PWD scope, bare canonical_id, global_hooks"
 fi
 
+# 7. PR #63 review regressions:
+#    - 15m TTL age bound (>900s expired) & future clock skew (>60s) unit + E2E sync-github proof
+#    - Ambiguous short-name repos (org-a/api & org-b/api) in repo_stats & render_repo_activity_section
+#    - Unresolved/deleted-path fail-closed guard when same-name repos exist across orgs (session_matches_repo_slug & debrief_reviews)
+#    - Canonical repo identity for same-basename cross-repo skill collisions (a/foo vs b/foo)
+#    - ThreadPoolExecutor per-repo exception isolation in collect_git_stats_batch
+ORG_A_API="${REPOS_ROOT}/org-a/api"
+ORG_B_API="${REPOS_ROOT}/org-b/api"
+init_repo "${ORG_A_API}" "https://github.com/org-a/api.git"
+init_repo "${ORG_B_API}" "https://github.com/org-b/api.git"
+
+FOO_A="${TMP}/same-base/a/foo"
+FOO_B="${TMP}/same-base/b/foo"
+mkdir -p "${FOO_A}/skills/dup-skill" "${FOO_B}/skills/dup-skill"
+printf -- '---\nname: dup-skill\ndescription: Use when working on a/foo.\n---\n# a/foo\n' >"${FOO_A}/skills/dup-skill/SKILL.md"
+printf -- '---\nname: dup-skill\ndescription: Use when working on b/foo.\n---\n# b/foo\n' >"${FOO_B}/skills/dup-skill/SKILL.md"
+mkdir -p "${ORG_A_API}/skills/dup-git-skill" "${ORG_B_API}/skills/dup-git-skill"
+printf -- '---\nname: dup-git-skill\ndescription: Use when working on org-a/api.\n---\n# org-a/api\n' >"${ORG_A_API}/skills/dup-git-skill/SKILL.md"
+printf -- '---\nname: dup-git-skill\ndescription: Use when working on org-b/api.\n---\n# org-b/api\n' >"${ORG_B_API}/skills/dup-git-skill/SKILL.md"
+
+if (
+	export PATH="${FAKE_BIN}:${PATH}"
+	export GH_CALLS_LOG="${GH_CALLS}"
+
+	TTL_CACHE="${TMP}/ttl-age-cache"
+	mkdir -p "${TTL_CACHE}/meta" "${TTL_CACHE}/github"
+	# Seed initial 30d sync for ALPHA
+	: >"${GH_CALLS}"
+	bash "${DEBRIEF}" sync-github --days 30 --cache-dir "${TTL_CACHE}" --repo "${ALPHA}" --best-effort >/dev/null
+	REV_ALPHA="${TTL_CACHE}/github/acme__alpha-app.reviews.json"
+
+	# Backdate to 60s ago (still fresh within 900s TTL, unchanged 30d window) -> cached_fresh & 0 gh calls
+	python3 -B - "${REV_ALPHA}" "-60" <<'PY'
+import datetime, json, sys
+p, delta_s = sys.argv[1], int(sys.argv[2])
+d = json.load(open(p, encoding="utf-8"))
+d["synced_at"] = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delta_s)).isoformat()
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(d, fh)
+PY
+	: >"${GH_CALLS}"
+	out_ttl_fresh="$(cd "${NON_REPO}" && bash "${DEBRIEF}" sync-github --days 30 --cache-dir "${TTL_CACHE}" --repo "${ALPHA}" --best-effort)"
+	calls_ttl_fresh="$(wc -l <"${GH_CALLS}" | tr -d ' ')"
+
+	# Backdate to 1000s ago (>900s TTL, unchanged 30d window) -> MUST refetch (synced & >0 gh calls)
+	python3 -B - "${REV_ALPHA}" "-1000" <<'PY'
+import datetime, json, sys
+p, delta_s = sys.argv[1], int(sys.argv[2])
+d = json.load(open(p, encoding="utf-8"))
+d["synced_at"] = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delta_s)).isoformat()
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(d, fh)
+PY
+	: >"${GH_CALLS}"
+	out_ttl_stale="$(cd "${NON_REPO}" && bash "${DEBRIEF}" sync-github --days 30 --cache-dir "${TTL_CACHE}" --repo "${ALPHA}" --best-effort)"
+	calls_ttl_stale="$(wc -l <"${GH_CALLS}" | tr -d ' ')"
+
+	python3 -B - "${LIB}" "${TMP}" "${ALPHA}" "${BETA}" "${ORG_A_API}" "${ORG_B_API}" "${FOO_A}" "${FOO_B}" "${TTL_CACHE}" "${out_ttl_fresh}" "${calls_ttl_fresh}" "${out_ttl_stale}" "${calls_ttl_stale}" <<'PY'
+import datetime, json, os, re, sys
+sys.path.insert(0, sys.argv[1])
+import debrief_github as gh
+import debrief_hooks as dh
+import debrief_insights as di
+import debrief_repos as dr
+import debrief_reviews as rv
+from debrief_evidence import load_skill_inventory
+from debrief_skill_costs import load_skill_sizes, summarize_skill_collisions
+
+(
+    tmp, alpha, beta, org_a_api, org_b_api, foo_a, foo_b, ttl_cache,
+    out_ttl_fresh_s, calls_ttl_fresh_s, out_ttl_stale_s, calls_ttl_stale_s,
+) = sys.argv[2:14]
+dr.clear_caches()
+
+# 7a. 15m TTL age bound (>900s expired) + future clock skew (>60s) unit + E2E sync-github
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+now_ep = now_dt.timestamp()
+since_30 = (now_dt - datetime.timedelta(days=30)).date().isoformat()
+unit_cache = os.path.join(ttl_cache, "ttl-unit.reviews.json")
+
+def _write_ttl(offset_s):
+    with open(unit_cache, "w", encoding="utf-8") as fh:
+        json.dump({
+            "schema_version": 1,
+            "repo": "acme/alpha-app",
+            "synced_at": (now_dt + datetime.timedelta(seconds=offset_s)).isoformat(),
+            "since": since_30,
+            "days": 30,
+            "all_time": False,
+            "prs": [],
+        }, fh)
+
+_write_ttl(-60)
+is_ok, cached_obj = gh.is_cache_fresh(unit_cache, requested_days=30, now_epoch=now_ep)
+assert is_ok is True and isinstance(cached_obj, dict), (is_ok, cached_obj)
+
+_write_ttl(-1000)
+assert gh.is_cache_fresh(unit_cache, requested_days=30, now_epoch=now_ep) == (False, None)
+
+_write_ttl(120)
+assert gh.is_cache_fresh(unit_cache, requested_days=30, now_epoch=now_ep) == (False, None)
+
+o_fresh = json.loads(out_ttl_fresh_s)
+o_stale = json.loads(out_ttl_stale_s)
+assert o_fresh["repos"][0]["status"] == "cached_fresh" and int(calls_ttl_fresh_s) == 0, (o_fresh, calls_ttl_fresh_s)
+assert o_stale["repos"][0]["status"] == "synced" and int(calls_ttl_stale_s) > 0, (o_stale, calls_ttl_stale_s)
+
+# 7b. Ambiguous short-name repos (org-a/api & org-b/api) in debrief_insights
+rev_by_repo_ambig = {
+    "org-a/api": {"repo": "org-a/api", "short_name": "api", "kpis": {"prs_reviewed": 3, "prs_with_real_escapes": 1, "escape_rate_pct": 33.3}},
+    "org-b/api": {"repo": "org-b/api", "short_name": "api", "kpis": {"prs_reviewed": 4, "prs_with_real_escapes": 2, "escape_rate_pct": 50.0}},
+    "acme/alpha-app": {"repo": "acme/alpha-app", "short_name": "alpha-app", "kpis": {"prs_reviewed": 2, "prs_with_real_escapes": 1, "escape_rate_pct": 50.0}},
+}
+meta_ambig = {
+    "repos": [
+        {"path": org_a_api, "name": "api", "canonical_id": "org-a/api", "github_slug": "org-a/api", "commits": 11, "added": 110, "deleted": 11},
+        {"path": org_b_api, "name": "api", "canonical_id": "org-b/api", "github_slug": "org-b/api", "commits": 22, "added": 220, "deleted": 22},
+        {"path": alpha, "name": "alpha-app", "canonical_id": "acme/alpha-app", "github_slug": "acme/alpha-app", "commits": 5, "added": 50, "deleted": 5},
+    ],
+    "resolved_repos": [
+        {"path": org_a_api, "name": "api", "canonical_id": "org-a/api", "github_slug": "org-a/api"},
+        {"path": org_b_api, "name": "api", "canonical_id": "org-b/api", "github_slug": "org-b/api"},
+        {"path": alpha, "name": "alpha-app", "canonical_id": "acme/alpha-app", "github_slug": "acme/alpha-app"},
+    ],
+}
+
+# Combined bare "api" row must NOT falsely attach org-a/api's git churn or PR metrics, while unambiguous alpha-app still resolves.
+agg_combined = {
+    "meta": meta_ambig,
+    "repositories": [
+        {"repo": "api", "main_sessions": 4, "total_sessions": 4, "errors": 0, "top_skills": []},
+        {"repo": "alpha-app", "main_sessions": 2, "total_sessions": 2, "errors": 0, "top_skills": []},
+    ],
+    "review_escapes": {"repos": sorted(rev_by_repo_ambig), "by_repo": rev_by_repo_ambig},
+}
+html_combined = di.render_repo_activity_section(agg_combined)
+m_api_row = re.search(r"<tr><td><code[^>]*>api</code></td>.*?</tr>", html_combined)
+m_alpha_row = re.search(r"<tr><td><code[^>]*>alpha-app</code></td>.*?</tr>", html_combined)
+assert m_api_row and m_alpha_row, html_combined
+assert "11 (+110/-11)" not in m_api_row.group(0) and "22 (+220/-22)" not in m_api_row.group(0), m_api_row.group(0)
+assert ">3<" not in m_api_row.group(0) and ">4<" not in m_api_row.group(0), m_api_row.group(0)
+assert m_api_row.group(0).count(">—<") == 3, m_api_row.group(0)
+assert "5 (+50/-5)" in m_alpha_row.group(0) and ">2<" in m_alpha_row.group(0), m_alpha_row.group(0)
+
+# Disambiguated repo_stats + render_repo_activity_section splits org-a/api and org-b/api with exact per-repo metrics.
+metas_ambig = {
+    "claude__oa1": {"id": "oa1", "harness": "claude", "project": org_a_api, "prompts": 2, "tool_calls": 4, "errors": {}},
+    "claude__oa2": {"id": "oa2", "harness": "claude", "project": org_a_api, "prompts": 2, "tool_calls": 4, "errors": {}},
+    "claude__ob1": {"id": "ob1", "harness": "claude", "project": org_b_api, "prompts": 3, "tool_calls": 6, "errors": {}},
+    "claude__al1": {"id": "al1", "harness": "claude", "project": alpha, "prompts": 1, "tool_calls": 2, "errors": {}},
+}
+repos_disambig = di.repo_stats(metas_ambig, set(), resolved_repos=meta_ambig["resolved_repos"])
+repo_names_disambig = {r["repo"] for r in repos_disambig}
+assert repo_names_disambig == {"org-a/api", "org-b/api", "alpha-app"}, repos_disambig
+html_disambig = di.render_repo_activity_section({
+    "meta": meta_ambig,
+    "repositories": repos_disambig,
+    "review_escapes": {"repos": sorted(rev_by_repo_ambig), "by_repo": rev_by_repo_ambig},
+})
+m_oa = re.search(r"<tr><td><code[^>]*>org-a/api</code></td>.*?</tr>", html_disambig)
+m_ob = re.search(r"<tr><td><code[^>]*>org-b/api</code></td>.*?</tr>", html_disambig)
+assert m_oa and m_ob, html_disambig
+assert "11 (+110/-11)" in m_oa.group(0) and ">3<" in m_oa.group(0), m_oa.group(0)
+assert "22 (+220/-22)" in m_ob.group(0) and ">4<" in m_ob.group(0), m_ob.group(0)
+
+# 7c. Unresolved/deleted path fails closed when same-name repos exist across orgs
+deleted_api_meta = {"id": "del1", "harness": "claude", "project": "/Users/nobody/deleted/api", "branch": "feat/shared"}
+assert dr.session_matches_repo_slug(deleted_api_meta, "org-a/api", ambiguous_repo_names={"api"}) is False
+assert dr.session_matches_repo_slug(deleted_api_meta, "org-b/api", ambiguous_repo_names={"api"}) is False
+assert dr.session_matches_repo_slug(deleted_api_meta, "org-a/api") is True
+assert dr.session_matches_repo_slug({"project": org_a_api}, "org-a/api", ambiguous_repo_names={"api"}) is True
+assert dr.session_matches_repo_slug({"project": org_a_api}, "org-b/api", ambiguous_repo_names={"api"}) is False
+
+rev_a_path = os.path.join(tmp, "org-a__api.reviews.json")
+rev_b_path = os.path.join(tmp, "org-b__api.reviews.json")
+now_iso = now_dt.isoformat()
+for path, slug, num in [(rev_a_path, "org-a/api", 10), (rev_b_path, "org-b/api", 20)]:
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({
+            "schema_version": 1, "repo": slug, "synced_at": now_iso, "days": 30,
+            "prs": [{
+                "repo": slug, "number": num, "state": "OPEN", "branch": "feat/shared",
+                "created_at": now_iso, "updated_at": now_iso, "first_review_at": now_iso,
+                "commits": [],
+                "reviews": [{"reviewer_source": "reviewd", "state": "COMMENTED", "submitted_at": now_iso, "counts": {"P0": 0, "P1": 1, "P2": 0, "P3": 0}}],
+                "threads": [{"reviewer_source": "reviewd", "severity": "P1", "category": "missing-coverage", "is_advisory": False, "is_timing_noise": False, "is_repeat": False, "path": "x.py", "reply_count": 0, "is_resolved": False}],
+            }],
+        }, fh)
+
+del_metas = {"claude__del1": deleted_api_meta}
+# Both org-a/api and org-b/api synced -> deleted/api MUST NOT join either!
+res_both = rv.review_escape_stats([rev_a_path, rev_b_path], metas=del_metas)
+assert res_both["joined_prs"] == 0, res_both
+# Only org-a/api synced, but both active_github_repos -> deleted/api MUST NOT join!
+res_active_both = rv.review_escape_stats([rev_a_path], metas=del_metas, active_github_repos=["org-a/api", "org-b/api"])
+assert res_active_both["joined_prs"] == 0, res_active_both
+# Only org-a/api active -> deleted/api fallback still matches!
+res_only_a = rv.review_escape_stats([rev_a_path], metas=del_metas, active_github_repos=["org-a/api"])
+assert res_only_a["joined_prs"] == 1, res_only_a
+
+# 7d. Same-basename cross-repo skill collisions (a/foo vs b/foo and org-a/api vs org-b/api)
+colls_plain = {}
+load_skill_sizes(repo_paths=[foo_a, foo_b], collisions_out=colls_plain)
+csum_plain = summarize_skill_collisions(colls_plain, repo_paths=[foo_a, foo_b])
+assert csum_plain["dup-skill"]["cross_repo"] is True, csum_plain
+assert csum_plain["dup-skill"]["repos"] == ["a/foo", "b/foo"], csum_plain
+inv_plain = load_skill_inventory(repo_paths=[foo_a, foo_b])
+assert inv_plain["dup-skill"].get("cross_repo_collision") is True, inv_plain["dup-skill"]
+assert inv_plain["dup-skill"].get("collision_repos") == ["a/foo", "b/foo"], inv_plain["dup-skill"]
+
+colls_git = {}
+load_skill_sizes(repo_paths=[org_a_api, org_b_api], collisions_out=colls_git)
+csum_git = summarize_skill_collisions(colls_git, repo_paths=[org_a_api, org_b_api])
+assert csum_git["dup-git-skill"]["cross_repo"] is True, csum_git
+assert csum_git["dup-git-skill"]["repos"] == ["org-a/api", "org-b/api"], csum_git
+
+# 7e. collect_git_stats_batch degrades an unexpected worker exception to unreadable without aborting sibling repos
+orig_collect = dh._collect_git_stats
+def _flaky_collect(path, since_str, timeout=20):
+    if os.path.realpath(path) == os.path.realpath(beta):
+        raise RuntimeError("simulated unexpected worker failure")
+    return orig_collect(path, since_str, timeout=timeout)
+
+dh._collect_git_stats = _flaky_collect
+try:
+    batch_res = dh.collect_git_stats_batch([alpha, beta], "")
+finally:
+    dh._collect_git_stats = orig_collect
+assert len(batch_res) == 2, batch_res
+assert not batch_res[0].get("unreadable") and batch_res[0]["commits"] >= 1, batch_res[0]
+assert batch_res[1].get("unreadable") is True and batch_res[1]["name"] == "beta-app", batch_res[1]
+PY
+)
+then
+	ok "PR #63 regressions: 15m TTL age/skew, ambiguous short-name disambiguation, cross-org deleted-path guard, same-basename skill collisions, batch worker isolation"
+else
+	no "PR #63 regressions: 15m TTL age/skew, ambiguous short-name disambiguation, cross-org deleted-path guard, same-basename skill collisions, batch worker isolation"
+fi
+
 printf '\ndebrief-multi-repo: %s passed, %s failed\n' "${PASS}" "${FAIL}"
 [ "${FAIL}" -eq 0 ]

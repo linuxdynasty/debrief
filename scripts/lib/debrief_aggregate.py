@@ -324,7 +324,7 @@ def cmd_aggregate(args):
             by_harness[h]["attributed_tokens_in"] = c.get("attributed_tokens_in", 0.0)
             by_harness[h]["attributed_tokens_out"] = c.get("attributed_tokens_out", 0.0)
     mined_skills = Counter(skill_costs["mined_skills"])
-    repositories = repo_stats(metas, children)
+    repositories = repo_stats(metas, children, resolved_repos=repo_res.get("repos"))
 
     goal_cats = Counter()
     session_types = Counter()

@@ -17,12 +17,14 @@ Scope rules:
   beside the global median. No cross-harness cost ranking is emitted anywhere.
 """
 
+import hashlib
 import math
 import os
 import re
 from collections import Counter, defaultdict
 
 from debrief_common import canon_skill, gap_bucket, safe_int  # noqa: E402
+from debrief_repos import resolve_git_repo  # noqa: E402
 
 _HOME_DIR_PREFIX_RE = re.compile(r"^(?:(?:/Users|/home)/[^/]+|[A-Za-z]:[/\\]Users[/\\][^/\\]+)(?=[/\\]|$)", re.I)
 _HARNESS_PATH_MARKERS = (
@@ -35,6 +37,28 @@ _HARNESS_PATH_MARKERS = (
     ("/.cursor/skills", "cursor"),
     ("/.pi/agent/skills", "pi"),
 )
+
+
+def _canonical_project_repo_id(rp_abs, rp_real):
+    """Return (canonical_repo_id, redacted_display_label) for a project checkout."""
+    rname = os.path.basename(rp_abs) or os.path.basename(rp_real)
+    ginfo = resolve_git_repo(rp_real) if os.path.isdir(rp_real) else None
+    if isinstance(ginfo, dict):
+        slug = str(ginfo.get("github_slug") or "").strip()
+        cid = str(ginfo.get("canonical_id") or "").strip()
+        if slug:
+            return slug.lower(), slug
+        if cid:
+            return cid.lower(), cid
+    digest = hashlib.sha1(rp_real.encode("utf-8")).hexdigest()[:12]
+    parent_dir = os.path.dirname(rp_real)
+    parent_base = os.path.basename(parent_dir)
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    if parent_base and parent_dir != real_home and not _HOME_DIR_PREFIX_RE.fullmatch(parent_dir.replace("\\", "/")):
+        disp = f"{parent_base}/{rname}"
+    else:
+        disp = f"{rname} ({digest[:6]})"
+    return f"dir:{digest}", disp
 
 
 def classify_skill_path(md_path, repo_paths=None):
@@ -65,10 +89,13 @@ def classify_skill_path(md_path, repo_paths=None):
                 if os.path.commonpath([real_raw, rp_real]) == rp_real:
                     rname = os.path.basename(rp_abs)
                     rel = os.path.relpath(real_raw, rp_real).replace("\\", "/")
+                    repo_id, repo_display = _canonical_project_repo_id(rp_abs, rp_real)
                     return {
                         "scope": "project",
                         "harness": harness,
                         "project": rname,
+                        "repo_id": repo_id,
+                        "repo_display": repo_display,
                         "label": f"Project ({rname})",
                         "path": f"{rname}/{rel}",
                         "is_system": False,
@@ -214,16 +241,28 @@ def summarize_skill_collisions(collisions, repo_paths=None):
         if not sk or not isinstance(raw_paths, (list, tuple)) or len(raw_paths) < 2:
             continue
         classified = [classify_skill_path(p, repo_paths=repo_paths) for p in raw_paths]
+        by_repo_id = {}
+        short_counts = Counter()
+        for c in classified:
+            if c.get("scope") != "project":
+                continue
+            pname = str(c.get("project") or "").strip()
+            rid = str(c.get("repo_id") or pname).strip()
+            if not rid:
+                continue
+            if rid not in by_repo_id:
+                by_repo_id[rid] = (pname, str(c.get("repo_display") or pname or rid).strip())
+                if pname:
+                    short_counts[pname.lower()] += 1
         proj_repos = sorted({
-            str(c.get("project") or "").strip()
-            for c in classified
-            if c.get("scope") == "project" and str(c.get("project") or "").strip()
+            disp if (not pname or short_counts[pname.lower()] > 1) else pname
+            for pname, disp in by_repo_id.values()
         })
         out[sk] = {
             "winner": classified[0],
             "shadowed": classified[1:],
             "repos": proj_repos,
-            "cross_repo": len(proj_repos) >= 2,
+            "cross_repo": len(by_repo_id) >= 2,
         }
     return out
 

@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 
 from debrief_common import VALID_HARNESSES, canon_skill, safe_float, safe_int
 from debrief_format import fmt_tokens as _fmt_tok, html_escape as _e
-from debrief_repos import SYNTHETIC_REPOS as _SYNTHETIC_REPOS, normalize_repo_name
+from debrief_repos import SYNTHETIC_REPOS as _SYNTHETIC_REPOS, normalize_repo_name, resolve_session_repo
 
 INTERJECTION_LABELS = {
     "redirect_goal": "Redirecting / Re-following Goal",
@@ -22,8 +22,26 @@ _REVIEW_DIAGNOSTIC_SKILLS = frozenset({"code-review", "diagnostic-rigor", "resol
 }
 
 
-def repo_stats(metas, children):
-    """Aggregate session, prompt, tool, error, token, skill, and interjection stats per repository."""
+def repo_stats(metas, children, resolved_repos=None):
+    """Aggregate session, prompt, tool, error, token, skill, and interjection stats per repository.
+
+    When ``resolved_repos`` contains >=2 distinct canonical repos sharing a short
+    name (e.g. ``org-a/api`` and ``org-b/api``), sessions belonging to those
+    colliding names are disambiguated by their canonical GitHub slug or ID.
+    """
+    short_to_cids = defaultdict(set)
+    for rr in (resolved_repos or ()):
+        if not isinstance(rr, dict):
+            continue
+        cid = str(rr.get("canonical_id") or rr.get("github_slug") or rr.get("path") or "").strip().lower()
+        if not cid:
+            continue
+        for s in (rr.get("name"), str(rr.get("github_slug") or "").split("/")[-1]):
+            sl = str(s or "").strip().lower()
+            if sl:
+                short_to_cids[sl].add(cid)
+    ambiguous_shorts = {s for s, cids in short_to_cids.items() if len(cids) > 1}
+
     acc = defaultdict(lambda: {
         "main_sessions": 0,
         "total_sessions": 0,
@@ -40,6 +58,8 @@ def repo_stats(metas, children):
         "interjections": 0,
         "reasons": Counter(),
         "skills": Counter(),
+        "canonical_id": "",
+        "github_slug": "",
     })
     by_key = {
         (str(m.get("harness") or ""), str(m.get("id"))): m
@@ -47,6 +67,7 @@ def repo_stats(metas, children):
         if m.get("id")
     }
     for k, m in metas.items():
+        repo_meta = m
         repo = normalize_repo_name(m.get("project") or "")
         pid = m.get("parent_session")
         if repo in ("(subagent sandbox)", "(no repo recorded)") and pid:
@@ -55,7 +76,23 @@ def repo_stats(metas, children):
                 parent_repo = normalize_repo_name(parent.get("project") or "")
                 if parent_repo not in _SYNTHETIC_REPOS:
                     repo = parent_repo
+                    repo_meta = parent
+        row_cid = ""
+        row_slug = ""
+        if ambiguous_shorts and repo.strip().lower() in ambiguous_shorts:
+            ginfo = resolve_session_repo(repo_meta, allow_excluded=True)
+            if ginfo:
+                row_cid = str(ginfo.get("canonical_id") or "").strip()
+                row_slug = str(ginfo.get("github_slug") or "").strip()
+                if row_slug:
+                    repo = row_slug
+                elif row_cid:
+                    repo = row_cid
         row = acc[repo]
+        if row_cid and not row["canonical_id"]:
+            row["canonical_id"] = row_cid
+        if row_slug and not row["github_slug"]:
+            row["github_slug"] = row_slug
         is_main = k not in children
         row["total_sessions"] += 1
         if is_main:
@@ -89,7 +126,7 @@ def repo_stats(metas, children):
     out = []
     for repo, r in acc.items():
         top_reason = r["reasons"].most_common(1)[0][0] if r["reasons"] else None
-        out.append({
+        item = {
             "repo": repo,
             "main_sessions": r["main_sessions"],
             "total_sessions": r["total_sessions"],
@@ -107,7 +144,12 @@ def repo_stats(metas, children):
             "interjection_reasons": dict(r["reasons"]),
             "top_interjection_reason": top_reason,
             "top_skills": [sk for sk, _ in r["skills"].most_common(3)],
-        })
+        }
+        if r["canonical_id"]:
+            item["canonical_id"] = r["canonical_id"]
+        if r["github_slug"]:
+            item["github_slug"] = r["github_slug"]
+        out.append(item)
     out.sort(key=lambda x: (-x["total_sessions"], -x["prompts"], x["repo"]))
     return out
 
@@ -709,23 +751,52 @@ def render_repo_activity_section(agg):
         )
 
     meta = agg.get("meta") if isinstance(agg.get("meta"), dict) else {}
-    git_by_key = {}
+
+    def _entry_ident(d):
+        return str(
+            d.get("github_slug") or d.get("canonical_id") or d.get("path") or d.get("name") or ""
+        ).strip().lower()
+
+    git_by_exact = {}
+    git_by_short = defaultdict(list)
+    git_short_seen = defaultdict(set)
+    short_to_slugs = defaultdict(set)
     for g in (meta.get("repos") or []):
         if not isinstance(g, dict) or g.get("unreadable"):
             continue
-        for k in (g.get("github_slug"), g.get("canonical_id"), g.get("name")):
-            ks = str(k or "").strip().lower()
-            if ks and ks not in git_by_key:
-                git_by_key[ks] = g
+        g_slug = str(g.get("github_slug") or "").strip().lower()
+        g_cid = str(g.get("canonical_id") or "").strip().lower()
+        g_name = str(g.get("name") or "").strip().lower()
+        if g_slug:
+            git_by_exact.setdefault(g_slug, g)
+            short_to_slugs[g_slug.split("/")[-1].strip()].add(g_slug)
+        if g_cid and (g_cid != g_name or "/" in g_cid or ":" in g_cid):
+            git_by_exact.setdefault(g_cid, g)
+        if g_name:
+            ident = _entry_ident(g)
+            if ident not in git_short_seen[g_name]:
+                git_short_seen[g_name].add(ident)
+                git_by_short[g_name].append(g)
 
-    resolved_by_key = {}
+    resolved_by_exact = {}
+    resolved_by_short = defaultdict(list)
+    res_short_seen = defaultdict(set)
     for rr in (meta.get("resolved_repos") or []):
         if not isinstance(rr, dict):
             continue
-        for k in (rr.get("github_slug"), rr.get("canonical_id"), rr.get("name")):
-            ks = str(k or "").strip().lower()
-            if ks and ks not in resolved_by_key:
-                resolved_by_key[ks] = rr
+        r_slug = str(rr.get("github_slug") or "").strip().lower()
+        r_cid = str(rr.get("canonical_id") or "").strip().lower()
+        r_name = str(rr.get("name") or "").strip().lower()
+        if r_slug:
+            resolved_by_exact.setdefault(r_slug, rr)
+            short_to_slugs[r_slug.split("/")[-1].strip()].add(r_slug)
+        if r_cid and (r_cid != r_name or "/" in r_cid or ":" in r_cid):
+            resolved_by_exact.setdefault(r_cid, rr)
+        if r_name:
+            ident = _entry_ident(rr)
+            if ident not in res_short_seen[r_name]:
+                res_short_seen[r_name].add(ident)
+                resolved_by_short[r_name].append(rr)
 
     rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
     by_repo_rev = rev.get("by_repo") if isinstance(rev.get("by_repo"), dict) else {}
@@ -733,9 +804,12 @@ def render_repo_activity_section(agg):
     short_to_revs = defaultdict(list)
     for rslug, rv in by_repo_rev.items():
         if isinstance(rv, dict):
-            sname = str(rv.get("short_name") or str(rslug).split("/")[-1]).strip().lower()
+            rslug_low = str(rslug).strip().lower()
+            sname = str(rv.get("short_name") or rslug_low.split("/")[-1]).strip().lower()
             if sname:
                 short_to_revs[sname].append(rv)
+                if rslug_low:
+                    short_to_slugs[sname].add(rslug_low)
 
     cov = (
         rev.get("coverage")
@@ -744,16 +818,54 @@ def render_repo_activity_section(agg):
     )
     synced_slugs = {str(s).strip().lower() for s in (cov.get("synced_github_repos") or []) if str(s or "").strip()}
     synced_slugs.update(str(s).strip().lower() for s in (rev.get("repos") or []) if str(s or "").strip())
+    for raw_s in list(synced_slugs) + [
+        str(x).strip().lower() for x in (cov.get("active_github_repos") or []) if str(x or "").strip()
+    ]:
+        sn = raw_s.split("/")[-1].strip()
+        if sn:
+            short_to_slugs[sn].add(raw_s)
+
+    ambiguous_shorts = {
+        sname
+        for sname in (set(git_by_short) | set(resolved_by_short) | set(short_to_revs) | set(short_to_slugs))
+        if (
+            len(git_by_short.get(sname, ())) > 1
+            or len(resolved_by_short.get(sname, ())) > 1
+            or len(short_to_revs.get(sname, ())) > 1
+            or len(short_to_slugs.get(sname, ())) > 1
+        )
+    }
 
     trows = []
     for r in repos[:12]:
         rname = str(r.get("repo") or "")
         rlow = rname.strip().lower()
-        res_info = resolved_by_key.get(rlow)
-        gh_slug = str((res_info or {}).get("github_slug") or "").strip()
-        git_info = git_by_key.get(gh_slug.lower()) if gh_slug else None
-        if git_info is None:
-            git_info = git_by_key.get(rlow)
+        row_slug = str(r.get("github_slug") or "").strip().lower()
+        row_cid = str(r.get("canonical_id") or "").strip().lower()
+        is_ambiguous_short = rlow in ambiguous_shorts
+
+        res_info = (
+            (resolved_by_exact.get(row_slug) if row_slug else None)
+            or (resolved_by_exact.get(row_cid) if row_cid else None)
+            or resolved_by_exact.get(rlow)
+        )
+        if res_info is None and not is_ambiguous_short:
+            res_cands = resolved_by_short.get(rlow) or []
+            if len(res_cands) == 1:
+                res_info = res_cands[0]
+
+        gh_slug = str((res_info or {}).get("github_slug") or r.get("github_slug") or "").strip()
+        res_cid = str((res_info or {}).get("canonical_id") or row_cid or "").strip().lower()
+
+        git_info = (
+            (git_by_exact.get(gh_slug.lower()) if gh_slug else None)
+            or (git_by_exact.get(res_cid) if res_cid else None)
+            or git_by_exact.get(rlow)
+        )
+        if git_info is None and not is_ambiguous_short:
+            git_cands = git_by_short.get(rlow) or []
+            if len(git_cands) == 1:
+                git_info = git_cands[0]
 
         if git_info is not None:
             g_commits = safe_int(git_info.get("commits"), 0)
@@ -763,8 +875,8 @@ def render_repo_activity_section(agg):
         else:
             churn_cell = "—"
 
-        rv_match = rev_by_slug.get(gh_slug.lower()) if gh_slug else None
-        if rv_match is None and rlow not in _SYNTHETIC_REPOS:
+        rv_match = (rev_by_slug.get(gh_slug.lower()) if gh_slug else None) or rev_by_slug.get(rlow)
+        if rv_match is None and rlow not in _SYNTHETIC_REPOS and not is_ambiguous_short:
             cands = short_to_revs.get(rlow) or []
             if len(cands) == 1:
                 rv_match = cands[0]

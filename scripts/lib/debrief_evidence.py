@@ -455,6 +455,7 @@ def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_
     roots = [os.path.expanduser(str(d)) for d in raw_roots if str(d).strip()] or default_skill_dirs(repo_paths=repo_paths, kit_root=kit_root)
     skill_guards, inv = _collect_hook_demands(hook_health), {}
     first_paths, seen_real = {}, {}
+    repo_ids_by_sk = {}
 
     def _record(sk, md_path):
         if not sk:
@@ -474,14 +475,19 @@ def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_
                 "path": shadow_loc.get("path"),
                 "repo": shadow_loc.get("project"),
             })
-            repos_set = set(inv[sk].get("collision_repos") or [])
-            if inv[sk].get("repo"):
-                repos_set.add(inv[sk]["repo"])
-            if shadow_loc.get("project"):
-                repos_set.add(shadow_loc["project"])
-            if len(repos_set) >= 2:
+            rmap = repo_ids_by_sk.setdefault(sk, {})
+            if shadow_loc.get("scope") == "project":
+                sp = str(shadow_loc.get("project") or "").strip()
+                srid = str(shadow_loc.get("repo_id") or sp).strip()
+                if srid and srid not in rmap:
+                    rmap[srid] = (sp, str(shadow_loc.get("repo_display") or sp or srid).strip())
+            if len(rmap) >= 2:
+                short_counts = Counter(p.lower() for p, _ in rmap.values() if p)
                 inv[sk]["cross_repo_collision"] = True
-                inv[sk]["collision_repos"] = sorted(repos_set)
+                inv[sk]["collision_repos"] = sorted({
+                    disp if (not p or short_counts[p.lower()] > 1) else p
+                    for p, disp in rmap.values()
+                })
             return
         try:
             sz = os.path.getsize(md_path)
@@ -493,6 +499,11 @@ def load_skill_inventory(kit_root=None, skills_dirs=None, repo_paths=None, hook_
         guard_hooks = sorted(h for h in guards if h)
         first_paths[sk] = md_path
         seen_real[sk] = {real_md}
+        if loc.get("scope") == "project":
+            lp = str(loc.get("project") or "").strip()
+            lrid = str(loc.get("repo_id") or lp).strip()
+            if lrid:
+                repo_ids_by_sk[sk] = {lrid: (lp, str(loc.get("repo_display") or lp or lrid).strip())}
         entry = {
             "bytes": sz, "has_frontmatter": fm["has_frontmatter"], "description": fm["description"],
             "description_words": fm["description_words"], "has_trigger_cues": fm["has_trigger_cues"],

@@ -70,9 +70,14 @@ def _canon_pr_key(pr):
     return f"{repo}#{num}" if repo else f"#{num}"
 
 
-def _session_matches_repo(meta, repo_slug, require_project=False):
+def _session_matches_repo(meta, repo_slug, require_project=False, ambiguous_repo_names=None):
     """Return True when session project/workspaces match the PR's repository name."""
-    return session_matches_repo_slug(meta, repo_slug, require_project=require_project)
+    return session_matches_repo_slug(
+        meta,
+        repo_slug,
+        require_project=require_project,
+        ambiguous_repo_names=ambiguous_repo_names,
+    )
 
 
 def _format_pr_refs(pr_entries, multi_repo=False, short_counts=None, limit=8):
@@ -148,6 +153,7 @@ def _match_pr_sessions(
     metas_by_commit7=None,
     metas_by_repo_pr=None,
     metas_by_pr_num=None,
+    ambiguous_repo_names=None,
 ):
     """Join a PR record to local Stage 1 sessions by branch, commit SHA, or PR ref."""
     matched = {}
@@ -155,7 +161,12 @@ def _match_pr_sessions(
     br = str(pr.get("branch") or "").strip()
     if br and br not in ("main", "master", "HEAD"):
         for m in metas_by_branch.get(br, []):
-            if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
+            if _session_matches_repo(
+                m,
+                repo_slug,
+                require_project=bool(repo_slug),
+                ambiguous_repo_names=ambiguous_repo_names,
+            ):
                 matched[(m["harness"], m["id"])] = m
     for sha in pr.get("commits") or []:
         s = str(sha or "").strip().lower()
@@ -172,7 +183,12 @@ def _match_pr_sessions(
                 matched[(m["harness"], m["id"])] = m
         if metas_by_pr_num:
             for m in metas_by_pr_num.get(pr_num, []):
-                if _session_matches_repo(m, repo_slug, require_project=bool(repo_slug)):
+                if _session_matches_repo(
+                    m,
+                    repo_slug,
+                    require_project=bool(repo_slug),
+                    ambiguous_repo_names=ambiguous_repo_names,
+                ):
                     matched[(m["harness"], m["id"])] = m
     return list(matched.values())
 
@@ -215,6 +231,18 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
 
     if not prs and not sources:
         return None
+
+    # Compute short repo names shared across >=2 distinct slugs/orgs so
+    # deleted/unresolved paths fail closed rather than joining to the wrong org.
+    short_to_slugs = defaultdict(set)
+    for raw_slug in list(synced_repos_all) + list(active_github_repos or ()):
+        sl = str(raw_slug or "").strip().lower()
+        if not sl:
+            continue
+        short = sl.split("/")[-1].strip()
+        if short:
+            short_to_slugs[short].add(sl)
+    ambiguous_repo_names = {short for short, slugs in short_to_slugs.items() if len(slugs) >= 2}
 
     metas_by_branch = defaultdict(list)
     metas_by_commit8 = defaultdict(list)
@@ -474,6 +502,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
             metas_by_commit7=metas_by_commit7,
             metas_by_repo_pr=metas_by_repo_pr,
             metas_by_pr_num=metas_by_pr_num,
+            ambiguous_repo_names=ambiguous_repo_names,
         )
         if matched:
             joined_prs += 1

@@ -546,11 +546,19 @@ def session_repo_identity(meta):
     }
 
 
-def session_matches_repo_slug(meta, repo_slug, require_project=False):
+def session_matches_repo_slug(meta, repo_slug, require_project=False, ambiguous_repo_names=None):
     """Return True when session project/workspaces match a GitHub repo_slug.
 
     Decodes Claude hyphen-encoded paths and collapses worktree paths so Claude
     sessions join accurately to PRs while preventing cross-repo mismatches.
+
+    Limitation for same-name repos across orgs: when a checkout still exists on
+    disk with a GitHub remote, matching uses the full canonical ``owner/repo``
+    slug. For deleted or unresolved paths (no local git metadata), the fallback
+    can only inspect the org-stripped repo basename; pass
+    ``ambiguous_repo_names`` (short repo names present under >=2 distinct
+    slugs/orgs) so those colliding names fail closed instead of joining to the
+    wrong org's PRs.
     """
     if not repo_slug:
         return True
@@ -558,6 +566,11 @@ def session_matches_repo_slug(meta, repo_slug, require_project=False):
     repo_name = slug_low.split("/")[-1].strip()
     if not repo_name:
         return True
+    ambig_low = {
+        str(n).strip().lower()
+        for n in (ambiguous_repo_names or ())
+        if str(n or "").strip()
+    }
 
     raw_paths = _candidate_raw_paths(meta)
     if not raw_paths:
@@ -578,12 +591,15 @@ def session_matches_repo_slug(meta, repo_slug, require_project=False):
                         return True
                     continue
                 g_name = str(ginfo.get("name") or "").strip().lower()
-                if g_name == repo_name:
+                if g_name == repo_name and repo_name not in ambig_low:
                     return True
                 continue
         fallback_paths.append(raw)
 
     # 2. Deleted-checkout / unresolved path fallback (exact normalized repo name only).
+    #    Refuse org-stripped fallback when repo_name is shared across >=2 active orgs/slugs.
+    if repo_name in ambig_low:
+        return False
     for raw in fallback_paths:
         norm = normalize_repo_name(raw).strip().lower()
         if norm and norm not in SYNTHETIC_REPOS and norm == repo_name:
