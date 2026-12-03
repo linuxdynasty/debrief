@@ -1102,6 +1102,22 @@ exps = hook_explanations({
 })
 assert exps and "False-positive protected-branch match" in exps[0]["suggestions"][0], exps
 assert "git merge-base" in exps[0]["suggestions"][0] and "git merge-tree" in exps[0]["suggestions"][0], exps
+# Sub-threshold readonly noise must NOT suppress the dominant mutating-trigger suggestion.
+exps_dom = hook_explanations({
+    "hooks": [{
+        "hook": "PreToolUse:Bash hook",
+        "blocked": 101,
+        "why": {
+            "explained": 101,
+            "causes": [],
+            "reason": {"BLOCKED: Cannot commit/merge directly on 'main'. You are on a protected branch.": 101},
+            "trigger": {"git commit": 100, "git status": 1},
+            "demands": {},
+            "phase": {},
+        },
+    }]
+})
+assert exps_dom and "`git commit` appears to have triggered" in exps_dom[0]["suggestions"][0], exps_dom
 
 # 13b. 'general' catch-all is suppressed from actionable review_escape_guard and skill_recommendations; repo tag rendered.
 agg_b = {

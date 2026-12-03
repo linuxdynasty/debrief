@@ -283,7 +283,9 @@ def hook_explanations(hook_health, rows=None):
                 if any(tk_l == p or tk_l.startswith(p + " ") for p in _READONLY_GIT_PREFIXES):
                     ro_trigs.append((tk, safe_int(tv, 0)))
         ro_tot = sum(v for _, v in ro_trigs)
+        ro_suggested = False
         if ro_trigs and (ro_tot >= 5 or ro_tot / trig_total >= 0.20):
+            ro_trigs.sort(key=lambda kv: -kv[1])
             ro_lbl = ", ".join(f"{k} ({v:,})" for k, v in ro_trigs[:3])
             sug.append(
                 f"False-positive protected-branch match: read-only git commands ({ro_lbl}) triggered "
@@ -292,7 +294,8 @@ def hook_explanations(hook_health, rows=None):
                 "example `git commit` or `git merge ` with a trailing word boundary) and excludes read-only "
                 "subcommands like `git merge-base` / `git merge-tree`."
             )
-        if top_trig and " " in top_trig and top_n / trig_total >= 0.25 and not ro_trigs:
+            ro_suggested = True
+        if top_trig and " " in top_trig and top_n / trig_total >= 0.25 and not ro_suggested:
             sug.append(
                 f"`{top_trig}` appears to have triggered {round(100 * top_n / trig_total)}% of blocks. That is inferred"
                 " from the hook's message, so verify it in a few sessions; if the hook's matcher is not meant to"
