@@ -435,7 +435,7 @@ def _build_weekly_pr_bugs_from_events(deduped):
             continue
         snap_min_week = _snapshot_min_iso_week(snap)
         for wkey, rmap in wk_map.items():
-            if snap_min_week and wkey < snap_min_week and sum(rmap.values()) == 0:
+            if snap_min_week and wkey < snap_min_week:
                 continue
             all_weeks.add(wkey)
             cov = _snapshot_week_coverage(snap, wkey)

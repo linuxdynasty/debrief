@@ -1724,11 +1724,12 @@ snap_newer = {
     "kpis": {"top_level_sessions": 12, "errors": 4},
     "review_summary": {
         "weekly_serious_by_repo": {
+            "2026-W36": {"acme/stale-nonzero-pr": 2},
             "2026-W40": {"acme/stale-old-pr": 0},
             "2026-W45": {"acme/api": 0},
             "2026-W46": {"acme/api": 2},
         },
-        "weekly_timing_noise_p1": {"2026-W40": 0, "2026-W45": 0, "2026-W46": 0},
+        "weekly_timing_noise_p1": {"2026-W36": 1, "2026-W40": 0, "2026-W45": 0, "2026-W46": 0},
     },
 }
 pr_b2, pr_r2 = _build_weekly_pr_bugs_from_events([snap_older, snap_newer])
