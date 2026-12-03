@@ -410,11 +410,15 @@ def _snapshot_min_iso_week(snap):
             return wk
     days = safe_int(scope.get("days"), 0)
     rec_ep = ts_to_epoch(snap.get("recorded_at"))
-    if days > 0 and rec_ep > 0.0:
+    if days > 0 and rec_ep is not None and rec_ep > 0.0:
         win_start = rec_ep - (days * 86400.0)
-        dt = datetime.datetime.fromtimestamp(win_start, tz=datetime.timezone.utc)
-        iso_y, iso_w, _ = dt.isocalendar()
-        return f"{iso_y:04d}-W{iso_w:02d}"
+        if win_start > 0.0:
+            try:
+                dt = datetime.datetime.fromtimestamp(win_start, tz=datetime.timezone.utc)
+                iso_y, iso_w, _ = dt.isocalendar()
+                return f"{iso_y:04d}-W{iso_w:02d}"
+            except (OverflowError, OSError, ValueError):
+                return None
     return None
 
 

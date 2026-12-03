@@ -1668,7 +1668,9 @@ assert "2026-W36" in rev_unbounded["weekly_serious_by_repo"], rev_unbounded["wee
 
 # Per-snapshot min_week pruning: older snap0 (since=2026-09-20) must NOT prevent pruning
 # snap1's stale pre-window all-zero week (2026-W40 < snap1.since=2026-11-03)
-from debrief_history import _build_weekly_pr_bugs_from_events
+from debrief_history import _build_weekly_pr_bugs_from_events, _snapshot_min_iso_week
+assert _snapshot_min_iso_week({"scope": {"days": 30, "all_time": False}, "recorded_at": None}) is None
+assert _snapshot_min_iso_week({"scope": {"days": 30, "all_time": False}, "recorded_at": "invalid"}) is None
 snap_older = {
     "snapshot_id": "snap-older-0",
     "recorded_at": "2026-10-20T10:00:00+00:00",
