@@ -1610,7 +1610,8 @@ assert h_live["pr_bug_repos"] == ["acme/api"], h_live["pr_bug_repos"]
 
 # Under all_time=True, pre-window weeks are NOT dropped
 snaps_all_time = json.loads(json.dumps(snaps_pre_v3))
-snaps_all_time[0]["scope"]["all_time"] = True
+for _s in snaps_all_time:
+    _s["scope"]["all_time"] = True
 h_at = build_history_model(agg_live, snapshots=snaps_all_time)
 assert [b["week"] for b in h_at["weekly_pr_bugs"]] == ["2026-W36", "2026-W45", "2026-W46"], h_at["weekly_pr_bugs"]
 
@@ -1664,6 +1665,51 @@ assert "2026-W36" not in rev_bounded["weekly_timing_noise_p1"], rev_bounded["wee
 # Without since_str (all-time), 2026-W36 remains included
 rev_unbounded = review_escape_stats([rev_bound_path], since_str="")
 assert "2026-W36" in rev_unbounded["weekly_serious_by_repo"], rev_unbounded["weekly_serious_by_repo"]
+
+# Per-snapshot min_week pruning: older snap0 (since=2026-09-20) must NOT prevent pruning
+# snap1's stale pre-window all-zero week (2026-W40 < snap1.since=2026-11-03)
+from debrief_history import _build_weekly_pr_bugs_from_events
+snap_older = {
+    "snapshot_id": "snap-older-0",
+    "recorded_at": "2026-10-20T10:00:00+00:00",
+    "scope": {"since": "2026-09-20", "days": 30, "all_time": False},
+    "kpis": {"top_level_sessions": 10, "errors": 5},
+}
+snap_newer = {
+    "snapshot_id": "snap-newer-1",
+    "recorded_at": "2026-12-03T10:00:00+00:00",
+    "scope": {"since": "2026-11-03", "days": 30, "all_time": False},
+    "kpis": {"top_level_sessions": 12, "errors": 4},
+    "review_summary": {
+        "weekly_serious_by_repo": {
+            "2026-W40": {"acme/stale-old-pr": 0},
+            "2026-W45": {"acme/api": 0},
+            "2026-W46": {"acme/api": 2},
+        },
+        "weekly_timing_noise_p1": {"2026-W40": 0, "2026-W45": 0, "2026-W46": 0},
+    },
+}
+pr_b2, pr_r2 = _build_weekly_pr_bugs_from_events([snap_older, snap_newer])
+assert [b["week"] for b in pr_b2] == ["2026-W45", "2026-W46"], pr_b2
+assert pr_r2 == ["acme/api"], pr_r2
+
+# TZ=Asia/Tokyo (UTC+9) must NOT shift Monday YYYY-MM-DD since_str back into previous ISO week
+import subprocess
+tz_res = subprocess.run(
+    [
+        sys.executable, "-B", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from debrief_reviews import _iso_week_from_ts; "
+        "assert _iso_week_from_ts('2026-11-02') == '2026-W45', _iso_week_from_ts('2026-11-02'); "
+        "assert _iso_week_from_ts('2026-11-02T00:00:00') == '2026-W45', _iso_week_from_ts('2026-11-02T00:00:00')",
+        lib_dir,
+    ],
+    env={**os.environ, "TZ": "Asia/Tokyo"},
+    capture_output=True,
+    text=True,
+    check=False,
+)
+assert tz_res.returncode == 0, f"TZ=Asia/Tokyo ISO week failed: {tz_res.stderr}"
 PY
 then
 	ok "Issue #66 regressions passed (measured pre-v3 baselines + audit guards, and >= since ISO week PR bucketing)"

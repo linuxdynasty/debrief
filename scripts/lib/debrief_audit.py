@@ -671,6 +671,7 @@ def _check_html(agg, html, findings):
             ("errors-per-chat", "errors-per-chat"),
             ("clean-prs", "clean-prs-pct"),
             ("skills-self-loaded", "skills-self-loaded-pct"),
+            ("fixes-verified", "fixes-verified"),
         ):
             if kpi_key in insp.history_kpis and card_key in insp.journey_cards:
                 kpi_v = " ".join(insp.history_kpis[kpi_key].split())

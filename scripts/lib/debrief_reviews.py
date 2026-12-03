@@ -57,22 +57,32 @@ def _pr_first_review_epoch(pr):
 
 
 def _iso_week_from_ts(raw):
-    """Return ISO week key 'YYYY-Www' from an ISO timestamp or YYYY-MM-DD date string, or ''."""
+    """Return UTC ISO week key 'YYYY-Www' from an ISO timestamp or YYYY-MM-DD date string, or ''."""
     s = str(raw or "").strip()
     if not s:
         return ""
+    if len(s) == 10 and s[4:5] == "-" and s[7:8] == "-":
+        try:
+            d = datetime.date.fromisoformat(s)
+            iso_y, iso_w, _ = d.isocalendar()
+            return f"{iso_y:04d}-W{iso_w:02d}"
+        except ValueError:
+            return ""
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        else:
+            dt = dt.astimezone(datetime.timezone.utc)
+        iso_y, iso_w, _ = dt.isocalendar()
+        return f"{iso_y:04d}-W{iso_w:02d}"
+    except ValueError:
+        pass
     ep = parse_iso_epoch(s)
     if ep > 0.0:
         dt = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc)
         iso_y, iso_w, _ = dt.isocalendar()
         return f"{iso_y:04d}-W{iso_w:02d}"
-    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
-        try:
-            d = datetime.date.fromisoformat(s[:10])
-            iso_y, iso_w, _ = d.isocalendar()
-            return f"{iso_y:04d}-W{iso_w:02d}"
-        except ValueError:
-            return ""
     return ""
 
 
