@@ -330,11 +330,13 @@ def build_skill_recommendations(
     harness_filter=None,
     skill_inventory=None,
     failure_evidence=None,
+    skill_locations=None,
 ):
     """Generate evidence-backed Create / Create Hook / Modify / Remove skill recommendations."""
     recs = []
     seen = set()
     skill_inv = skill_inventory if isinstance(skill_inventory, dict) else {}
+    skill_locs = skill_locations if isinstance(skill_locations, dict) else {}
 
     def add(action, target, reason, suggestion, **extra):
         key = (action, target)
@@ -342,6 +344,11 @@ def build_skill_recommendations(
             return
         seen.add(key)
         item = {"action": action, "target": target, "reason": reason, "suggestion": suggestion}
+        loc = skill_locs.get(target) if isinstance(skill_locs.get(target), dict) else None
+        if loc:
+            item.setdefault("scope", loc.get("scope"))
+            item.setdefault("location", loc.get("label"))
+            item.setdefault("location_path", loc.get("path"))
         for ek, ev in extra.items():
             if ev is not None:
                 item[ek] = ev
@@ -638,6 +645,8 @@ def build_skill_recommendations(
                 f"{timing_p1} CI-pending/sandbox P1(s) ({rep_timing} repeat-P1 PRs) fired before live CI completed.",
                 "Have your PR reviewer wait for required CI checks (or mark pending CI non-blocking) so real defects are not buried under timing noise.",
             )
+        rev_repos = [str(r).strip() for r in (review_escapes.get("repos") or []) if str(r).strip()]
+        rev_repo_lbl = ", ".join(rev_repos[:2]) if rev_repos else ""
         emitted_cats = 0
         for crow in (review_escapes.get("by_category") or []):
             if emitted_cats >= 3:
@@ -652,21 +661,37 @@ def build_skill_recommendations(
             if cnt >= 2:
                 prs_lbl = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0, {p1} P1, {p2} P2" if p0 > 0 else f"{p1} P1, {p2} P2"
+                cat_repos = [str(r).strip() for r in (crow.get("repos") or []) if str(r).strip()] or rev_repos
+                repo_str = ", ".join(cat_repos[:2]) if cat_repos else ""
+                files_list = [str(f).strip() for f in (crow.get("files") or [])[:3] if str(f).strip()]
+                files_bit = f"; files: {', '.join(files_list)}" if files_list else ""
+                repo_bit = f" in {repo_str}" if (repo_str and files_list) else ""
+                hint_txt = str(crow.get("hint") or "Add a pre-push check targeting this defect class.").strip()
+                if hint_txt:
+                    hint_txt = hint_txt[0].upper() + hint_txt[1:]
+                    if not hint_txt.endswith("."):
+                        hint_txt += "."
                 add(
                     "modify",
                     f"pre-push guard ({cat})",
-                    f"{cnt} post-push review catch(es) in '{cat}' ({sev_lbl}; PRs {prs_lbl}).",
-                    str(crow.get("hint") or "Add a pre-push check targeting this defect class.").capitalize() + ".",
+                    f"{cnt} post-push review catch(es) in '{cat}'{repo_bit} ({sev_lbl}; PRs {prs_lbl}{files_bit}).",
+                    hint_txt,
+                    repo=repo_str or None,
+                    location=(f"Repo: {repo_str}" if repo_str else None),
+                    review_category=cat,
                 )
                 emitted_cats += 1
         unans_pct = review_escapes.get("unanswered_pct")
         unres_m = safe_int(review_escapes.get("threads_unresolved_on_merged"), 0)
         if (unans_pct is not None and safe_float(unans_pct, 0.0) >= 40.0 and safe_int(review_escapes.get("threads_total"), 0) >= 5) or unres_m >= 5:
+            repo_in = f" in {rev_repo_lbl}" if rev_repo_lbl else ""
             add(
                 "create",
                 "pre-push unanswered-thread guard",
-                f"{unans_pct}% of inline PR review threads got zero replies ({unres_m} still open after merge).",
-                "Block a second git push via hook when open P0/P1 threads remain unanswered, and arm a PR watcher after gh pr create.",
+                f"{unans_pct}% of inline PR review threads{repo_in} got zero replies ({unres_m} still open after merge).",
+                "Reply to and resolve every open PR review thread before pushing or merging; optionally block a second git push via hook while P0/P1 threads remain unanswered.",
+                repo=rev_repo_lbl or None,
+                location=(f"Repo: {rev_repo_lbl}" if rev_repo_lbl else None),
             )
 
     # 2. CREATE: active repos with many skill-less MAIN sessions + unattributed friction (skip repos with established kits).
@@ -720,9 +745,13 @@ def build_skill_recommendations(
             "Ensure your debugging skill triggers automatically or add repo-specific troubleshooting commands to AGENTS.md.",
         )
 
-    # 3. REMOVE / RETIRE: shipped kit skills with zero loads across a >=14-day unfiltered window.
+    # 3. REMOVE / RETIRE: user/project skills with zero loads across a >=14-day unfiltered window.
+    # Never recommend removing harness-managed .system / builtin skills.
     if allow_remove:
-        unused = sorted(sk for sk in (skill_sizes or {}) if sk not in used_skills)
+        unused = sorted(
+            sk for sk in (skill_sizes or {})
+            if sk not in used_skills and not (skill_locs.get(sk) or {}).get("is_system")
+        )
         for sk in unused[:5]:
             sz = safe_int(skill_sizes.get(sk), 0)
             add(
@@ -875,10 +904,16 @@ def render_skill_recommendations_card(agg):
             cls = "act-modify"
             label = act.upper()
         proof_html = _render_skill_rec_proof(r)
+        loc_parts = []
+        if r.get("location"):
+            loc_parts.append(_e(r["location"]))
+        if r.get("location_path"):
+            loc_parts.append(f'<code>{_e(r["location_path"])}</code>')
+        loc_html = f'<div class="card-hint">{" &middot; ".join(loc_parts)}</div>' if loc_parts else ""
         rows.append(
             f'<tr>'
             f'<td><span class="action-pill {cls}">{_e(label)}</span></td>'
-            f'<td><code>{_e(r.get("target"))}</code></td>'
+            f'<td><code>{_e(r.get("target"))}</code>{loc_html}</td>'
             f'<td>{_e(r.get("reason"))}{proof_html}</td>'
             f'<td>{_e(r.get("suggestion"))}</td></tr>'
         )

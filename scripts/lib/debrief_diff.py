@@ -10,6 +10,7 @@ import sys
 from debrief_common import atomic_write_json, default_reports_dir, read_json, safe_float, safe_int, ts_to_epoch
 from debrief_format import extract_cache_pct
 from debrief_radar import compare_radar_profiles, compute_radar_profile
+from debrief_skill_costs import classify_skill_path, default_skill_dirs
 
 SNAPSHOT_SCHEMA_VERSION = 1
 
@@ -22,8 +23,19 @@ _METRIC_MIN_MARGINS = {
     "redirect_per_session": 0.05,
     "eval_win_rate": 0.02,
     "trigger_f1": 0.02,
+    "review_unanswered_pct": 5.0,
+    "review_timing_noise_p1": 1.0,
+    "skill_on_disk_bytes": 1.0,
 }
-_EVAL_METRICS = frozenset({"eval_win_rate", "trigger_f1", "eval_mean_win_rate", "trigger_mean_f1"})
+_EVAL_METRICS = frozenset({
+    "eval_win_rate",
+    "trigger_f1",
+    "eval_mean_win_rate",
+    "trigger_mean_f1",
+    "review_unanswered_pct",
+    "review_timing_noise_p1",
+    "skill_on_disk_bytes",
+})
 
 
 def _fail(msg, code=2):
@@ -85,11 +97,15 @@ def _resolve_target_path(target, repo_paths=None, skills_dirs=None):
     t = str(target).strip()
     if os.path.isfile(t):
         return t, None
-    # Skill name lookup in skills_dirs or repo_paths/skills/**/<t>/SKILL.md
-    search_skill_dirs = list(skills_dirs or [])
-    for rp in repo_paths or []:
-        if rp and os.path.isdir(os.path.join(rp, "skills")):
-            search_skill_dirs.append(os.path.join(rp, "skills"))
+    # Skill name lookup in explicit skills_dirs, DEBRIEF_SKILLS_DIRS, or auto-discovered skill dirs
+    if skills_dirs:
+        search_skill_dirs = [os.path.expanduser(str(d)) for d in skills_dirs if str(d).strip()]
+        for rp in repo_paths or []:
+            if rp and os.path.isdir(os.path.join(rp, "skills")):
+                search_skill_dirs.append(os.path.join(rp, "skills"))
+    else:
+        env_dirs = [os.path.expanduser(d) for d in (os.environ.get("DEBRIEF_SKILLS_DIRS") or "").split(os.pathsep) if d.strip()]
+        search_skill_dirs = env_dirs or default_skill_dirs(repo_paths=repo_paths)
     for sd in search_skill_dirs:
         if not sd or not os.path.isdir(sd):
             continue
@@ -219,7 +235,18 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
     return out
 
 
-def _pick_target_metric(action, target, sm_map, kpis):
+def _pick_target_metric(action, target, sm_map, kpis, review_cat_counts=None, skill_bytes=None):
+    t_low = str(target or "").strip().lower()
+    if t_low.startswith("pre-push guard (") and t_low.endswith(")"):
+        cat = t_low[len("pre-push guard ("):-1].strip()
+        base_c = (review_cat_counts or {}).get(cat)
+        return {"name": f"review_cat:{cat}", "baseline": base_c, "direction": "min", "skill": None, "category": cat}
+    if t_low == "pre-push unanswered-thread guard":
+        return {"name": "review_unanswered_pct", "baseline": kpis.get("review_unanswered_pct"), "direction": "min", "skill": None}
+    if t_low == "pr reviewer / ci timing":
+        return {"name": "review_timing_noise_p1", "baseline": kpis.get("review_timing_noise_p1"), "direction": "min", "skill": None}
+    if action == "remove":
+        return {"name": "skill_on_disk_bytes", "baseline": skill_bytes, "direction": "min", "skill": target}
     sm = sm_map.get(target)
     if sm:
         if sm.get("forced_pct") is not None and safe_float(sm["forced_pct"], 0) >= 25.0:
@@ -243,6 +270,11 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     kpis = _extract_kpis(agg)
     sm_map = _skill_metrics_map(agg, skills_dirs=skills_dirs, repo_paths=repo_paths)
     radar = agg.get("radar_profile") or compute_radar_profile(agg)
+    review_cat_counts = {
+        str(c.get("category") or "").strip().lower(): safe_int(c.get("p0"), 0) + safe_int(c.get("p1"), 0) + safe_int(c.get("p2"), 0)
+        for c in ((agg.get("review_escapes") or {}).get("by_category") or [])
+        if isinstance(c, dict) and str(c.get("category") or "").strip()
+    }
     repo_heads = {}
     for rp in repo_paths or []:
         head = _git_head(rp)
@@ -258,27 +290,53 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     recs = []
     seen = set()
 
-    def add_rec(kind, action, target, summary):
+    def add_rec(kind, action, target, summary, location=None, location_path=None):
         rid = _rec_id(kind, action, target)
         if rid in seen:
             return
         seen.add(rid)
         fp, _ = _resolve_target_path(target, repo_paths=repo_paths, skills_dirs=skills_dirs)
+        sk_bytes = os.path.getsize(fp) if (fp and os.path.isfile(fp)) else None
+        if fp and not location:
+            loc_info = classify_skill_path(fp, repo_paths=repo_paths)
+            location = loc_info.get("label")
+            location_path = loc_info.get("path")
         prev_r = prev_acct.get(rid) or {}
-        recs.append({
+        rec_obj = {
             "rec_id": rid,
             "kind": kind,
             "action": action,
             "target": target,
             "target_sha": _file_sha256(fp) or (sm_map.get(target) or {}).get("skill_sha"),
-            "target_metric": _pick_target_metric(action, target, sm_map, kpis),
-            "summary": str(summary or "")[:240],
+            "target_metric": _pick_target_metric(
+                action, target, sm_map, kpis, review_cat_counts=review_cat_counts, skill_bytes=sk_bytes
+            ),
+            "summary": str(summary or "")[:320],
             "first_seen_at": prev_r.get("first_seen_at") or now_iso,
             "carry_over_count": safe_int(prev_r.get("carry_over_count"), 0),
-        })
+        }
+        if location:
+            rec_obj["location"] = location
+        if location_path:
+            rec_obj["location_path"] = location_path
+        recs.append(rec_obj)
 
     for item in agg.get("skill_recommendations") or []:
-        add_rec("skill_lifecycle", item.get("action") or "modify", item.get("target") or "", item.get("suggestion") or item.get("reason") or "")
+        tgt = item.get("target") or ""
+        reason_s = str(item.get("reason") or "").strip()
+        sug_s = str(item.get("suggestion") or "").strip()
+        if str(tgt).lower().startswith("pre-push ") and reason_s and sug_s:
+            summ = f"{reason_s} {sug_s}"
+        else:
+            summ = sug_s or reason_s
+        add_rec(
+            "skill_lifecycle",
+            item.get("action") or "modify",
+            tgt,
+            summ,
+            location=item.get("location"),
+            location_path=item.get("location_path"),
+        )
     for item in (syn or {}).get("agents_md_additions") or []:
         add_rec("agents_rule", "add_rule", item.get("target") or "AGENTS.md", item.get("why") or item.get("snippet") or "")
 
@@ -293,6 +351,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "scope": (agg.get("meta") or {}).get("scope") or {},
         "repo_heads": repo_heads,
         "kpis": kpis,
+        "review_cat_counts": review_cat_counts,
         "radar": radar,
         "pareto_hv": pareto_hv,
         "pareto_portfolio_hv": pareto_portfolio_hv,
@@ -389,7 +448,18 @@ def _verify_recommendation(
     base_v = tm.get("baseline")
     direction = tm.get("direction") or "min"
     sk = tm.get("skill")
-    if sk:
+    is_review_cat = bool(isinstance(mname, str) and mname.startswith("review_cat:"))
+    if mname == "skill_on_disk_bytes":
+        curr_v = os.path.getsize(fp) if (fp and os.path.isfile(fp)) else 0
+        sample_n = 1
+        noise = 0.0
+    elif is_review_cat:
+        cat_k = tm.get("category") or mname.split(":", 1)[1]
+        curr_cats = curr_snap.get("review_cat_counts")
+        curr_v = curr_cats.get(cat_k, 0) if isinstance(curr_cats, dict) else None
+        sample_n = 1
+        noise = 0.0
+    elif sk:
         if mname == "redirect_interjections":
             # Upgrade legacy raw-count snapshots to per-session redirect rate so fewer sessions never falsely verify.
             p_loads = safe_int((prev_sm or {}).get("mined_loads"), 0)
@@ -416,7 +486,7 @@ def _verify_recommendation(
         sample_n = safe_int(kpis_curr.get("top_level_sessions"), safe_int(kpis_curr.get("total_sessions"), 0))
         noise = 0.0
 
-    needs_sample_floor = mname not in _EVAL_METRICS
+    needs_sample_floor = (mname not in _EVAL_METRICS) and (not is_review_cat)
     # When a skill was edited, prefer post-edit changepoint sessions over the diluted 30d window
     # so recent post-fix sessions show the difference immediately without waiting for old runs to age out.
     if changed and sk and isinstance(curr_sm, dict) and curr_sm.get("cp_post_loads") is not None:
@@ -443,6 +513,8 @@ def _verify_recommendation(
         metric_delta = round(float(curr_v) - float(base_v), 4)
         if mname == "overhead_per_load":
             base_margin = max(1000.0, abs(float(base_v)) * 0.05)
+        elif is_review_cat:
+            base_margin = 1.0
         else:
             base_margin = _METRIC_MIN_MARGINS.get(mname, 0.05)
         margin = max(noise, base_margin)
@@ -476,7 +548,20 @@ def _verify_recommendation(
             status = "not_done"
             carry = prev_carry + 1
 
-    return {
+    if not changed and not evidence:
+        if is_review_cat or mname == "review_timing_noise_p1":
+            evidence.append("tracked via PR review catches")
+        elif mname == "review_unanswered_pct":
+            evidence.append("tracked via PR review threads")
+
+    loc_lbl = rec.get("location")
+    loc_path = rec.get("location_path")
+    if fp and not loc_lbl:
+        loc_info = classify_skill_path(fp, repo_paths=repo_paths)
+        loc_lbl = loc_info.get("label")
+        loc_path = loc_info.get("path")
+
+    out_row = {
         "rec_id": rec.get("rec_id"),
         "kind": rec.get("kind"),
         "action": action,
@@ -489,6 +574,11 @@ def _verify_recommendation(
         "first_seen_at": rec.get("first_seen_at"),
         "carry_over_count": carry,
     }
+    if loc_lbl:
+        out_row["location"] = loc_lbl
+    if loc_path:
+        out_row["location_path"] = loc_path
+    return out_row
 
 
 def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):

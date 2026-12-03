@@ -19,9 +19,69 @@ Scope rules:
 
 import math
 import os
+import re
 from collections import Counter, defaultdict
 
 from debrief_common import canon_skill, gap_bucket, safe_int  # noqa: E402
+
+_HOME_DIR_PREFIX_RE = re.compile(r"^(?:(?:/Users|/home)/[^/]+|[A-Za-z]:[/\\]Users[/\\][^/\\]+)(?=[/\\]|$)", re.I)
+_HARNESS_PATH_MARKERS = (
+    ("/.claude/", "claude"),
+    ("/.codex/", "codex"),
+    ("/opencode/skill", "opencode"),
+    ("/.gemini/config/skills", "agy"),
+    ("/.gemini/antigravity-cli/", "agy"),
+    ("/.agents/skills", "muse"),
+    ("/.cursor/skills", "cursor"),
+    ("/.pi/agent/skills", "pi"),
+)
+
+
+def classify_skill_path(md_path, repo_paths=None):
+    """Classify a SKILL.md path as system, project-level, or global with home-redacted display path."""
+    raw = os.path.abspath(os.path.expanduser(str(md_path or "")))
+    posix = raw.replace("\\", "/")
+    parts = [p for p in posix.split("/") if p]
+    is_system = (".system" in parts) or ("/builtin/skills/" in posix.lower())
+    harness = None
+    low = posix.lower()
+    for marker, hname in _HARNESS_PATH_MARKERS:
+        if marker in low:
+            harness = hname
+            break
+
+    # Check if inside any configured project repo first (unless harness system dir).
+    if not is_system:
+        for rp in repo_paths or []:
+            rp_s = str(rp or "").strip()
+            if not rp_s:
+                continue
+            rp_abs = os.path.abspath(os.path.expanduser(rp_s))
+            try:
+                if os.path.commonpath([raw, rp_abs]) == rp_abs:
+                    rname = os.path.basename(rp_abs)
+                    rel = os.path.relpath(raw, rp_abs).replace("\\", "/")
+                    return {
+                        "scope": "project",
+                        "harness": harness,
+                        "project": rname,
+                        "label": f"Project ({rname})",
+                        "path": f"{rname}/{rel}",
+                        "is_system": False,
+                    }
+            except ValueError:
+                continue
+
+    home = os.path.abspath(os.path.expanduser("~")).replace("\\", "/")
+    if posix == home or posix.startswith(home + "/"):
+        disp = "~" + posix[len(home):]
+    else:
+        disp = _HOME_DIR_PREFIX_RE.sub("~", posix)
+    if is_system:
+        lbl = f"System ({harness})" if harness else "System"
+        return {"scope": "system", "harness": harness, "project": None, "label": lbl, "path": disp, "is_system": True}
+    lbl = f"Global ({harness})" if harness else "Global"
+    return {"scope": "global", "harness": harness, "project": None, "label": lbl, "path": disp, "is_system": False}
 
 
 def default_skill_dirs(repo_paths=None, kit_root=None):
@@ -66,7 +126,7 @@ def default_skill_dirs(repo_paths=None, kit_root=None):
     return roots
 
 
-def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collisions_out=None):
+def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collisions_out=None, locations_out=None):
     """Map canonical skill name -> SKILL.md byte size across flat or layered skill dirs.
 
     Deterministic first-seen priority in canonical search order (direct children before
@@ -96,6 +156,8 @@ def load_skill_sizes(kit_root=None, skills_dirs=None, repo_paths=None, collision
         try:
             sizes[sk] = os.path.getsize(md_path)
             first_paths[sk] = md_path
+            if isinstance(locations_out, dict):
+                locations_out[sk] = classify_skill_path(md_path, repo_paths=repo_paths)
         except OSError:
             pass
 

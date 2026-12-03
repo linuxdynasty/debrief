@@ -1378,6 +1378,130 @@ else
 	no "outlier drill-downs, Skill Context Footprint, and Diff upgrades"
 fi
 
+# 15. Skill scope/location (Global vs Project vs .system excluded from REMOVE), plain-English PR-review recs
+#     with repo/files, and domain-accurate Diff metrics (review_cat:*, review_unanswered_pct, skill_on_disk_bytes).
+if python3 -B - "${LIB}" <<'PY'
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from debrief_diff import build_snapshot, diff_snapshots
+from debrief_insights import build_skill_recommendations, render_skill_recommendations_card
+from debrief_radar import render_diff_accountability_card
+from debrief_reviews import review_escape_stats
+from debrief_skill_costs import classify_skill_path, load_skill_sizes
+
+with tempfile.TemporaryDirectory() as td:
+    fake_home = os.path.join(td, "home")
+    codex_sys = os.path.join(fake_home, ".codex", "skills", ".system", "create-statusline")
+    claude_glob = os.path.join(fake_home, ".claude", "skills", "unused-global")
+    proj_repo = os.path.join(td, "my-app")
+    proj_sk = os.path.join(proj_repo, "skills", "unused-proj")
+    for d in (codex_sys, claude_glob, proj_sk):
+        os.makedirs(d, exist_ok=True)
+    with open(os.path.join(codex_sys, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# system skill\n" + ("x" * 1024))
+    with open(os.path.join(claude_glob, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# global skill\n" + ("y" * 2048))
+    with open(os.path.join(proj_sk, "SKILL.md"), "w", encoding="utf-8") as fh:
+        fh.write("# proj skill\n" + ("z" * 1024))
+
+    sdirs = [os.path.join(proj_repo, "skills"), os.path.join(fake_home, ".claude", "skills"), os.path.join(fake_home, ".codex", "skills")]
+    locs = {}
+    sizes = load_skill_sizes(skills_dirs=sdirs, repo_paths=[proj_repo], locations_out=locs)
+    assert locs["create-statusline"]["is_system"] is True and locs["create-statusline"]["scope"] == "system", locs["create-statusline"]
+    assert locs["unused-global"]["scope"] == "global" and locs["unused-global"]["label"] == "Global (claude)", locs["unused-global"]
+    assert locs["unused-proj"]["scope"] == "project" and locs["unused-proj"]["label"] == "Project (my-app)", locs["unused-proj"]
+    # Home-path redaction on classify_skill_path
+    c_mac = classify_skill_path("/Users/alice/.claude/skills/foo/SKILL.md")
+    assert c_mac["path"] == "~/.claude/skills/foo/SKILL.md" and "/Users/alice" not in c_mac["path"], c_mac
+
+    # Review escape stats emit files + repos + plain-English hint.
+    rev_file = os.path.join(td, "rev.json")
+    with open(rev_file, "w", encoding="utf-8") as fh:
+        json.dump({
+            "repo": "org/demo-repo",
+            "prs": [
+                {
+                    "number": 17, "state": "MERGED",
+                    "reviews": [{"author": "reviewd", "state": "COMMENTED"}],
+                    "threads": [
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "README.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "scripts/lib/foo.py", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "README.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "evidence-overclaim", "path": "SKILL.md", "reply_count": 0, "is_resolved": False},
+                        {"severity": "P2", "category": "missing-coverage", "path": "a.py", "reply_count": 0, "is_resolved": False},
+                    ],
+                },
+            ],
+        }, fh)
+    rev = review_escape_stats([rev_file])
+    ev_row = next(c for c in rev["by_category"] if c["category"] == "evidence-overclaim")
+    assert ev_row["repos"] == ["org/demo-repo"] and "README.md" in ev_row["files"], ev_row
+    assert "overstated" in ev_row["hint"], ev_row
+
+    recs = build_skill_recommendations([], [], sizes, {}, days_active=30, review_escapes=rev, skill_locations=locs)
+    by_tgt = {r["target"]: r for r in recs}
+    # .system skill MUST NOT be recommended for REMOVE!
+    assert "create-statusline" not in by_tgt, by_tgt
+    assert "unused-global" in by_tgt and by_tgt["unused-global"]["location"] == "Global (claude)", by_tgt["unused-global"]
+    assert "unused-proj" in by_tgt and by_tgt["unused-proj"]["location"] == "Project (my-app)", by_tgt["unused-proj"]
+    eo_rec = by_tgt["pre-push guard (evidence-overclaim)"]
+    assert "org/demo-repo" in eo_rec["reason"] and "README.md" in eo_rec["reason"] and "PRs #17" in eo_rec["reason"], eo_rec
+    assert eo_rec["location"] == "Repo: org/demo-repo", eo_rec
+    rec_card = render_skill_recommendations_card({"skill_recommendations": recs})
+    assert "Global (claude)" in rec_card and "Project (my-app)" in rec_card and "Repo: org/demo-repo" in rec_card, rec_card
+
+    # Diff snapshots track real metrics per rec type + detect global skill deletion immediately.
+    agg1 = {
+        "meta": {"total_sessions": 20, "top_level_sessions": 20, "scope": {"mode": "window", "harnesses": ["claude"], "project": None}},
+        "by_harness": {"claude": {"sessions": 20, "errors": 40}},
+        "review_escapes": rev,
+        "skill_table": [],
+        "skill_recommendations": recs,
+    }
+    prev_env = os.environ.get("DEBRIEF_SKILLS_DIRS")
+    try:
+        os.environ["DEBRIEF_SKILLS_DIRS"] = os.pathsep.join(sdirs)
+        s1 = build_snapshot(agg1, repo_paths=[proj_repo], snapshot_id="s-prev")
+        s1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        r1 = {r["target"]: r for r in s1["recommendations"]}
+        assert r1["pre-push guard (evidence-overclaim)"]["target_metric"]["name"] == "review_cat:evidence-overclaim", r1
+        assert r1["pre-push unanswered-thread guard"]["target_metric"]["name"] == "review_unanswered_pct", r1
+        assert r1["unused-global"]["target_metric"]["name"] == "skill_on_disk_bytes", r1
+        assert "PRs #17" in r1["pre-push guard (evidence-overclaim)"]["summary"], r1["pre-push guard (evidence-overclaim)"]
+
+        # Delete unused-global from disk and drop evidence-overclaim catches to 0 (even only 1h later!).
+        os.remove(os.path.join(claude_glob, "SKILL.md"))
+        agg2 = {
+            "meta": {"total_sessions": 20, "top_level_sessions": 20, "scope": {"mode": "window", "harnesses": ["claude"], "project": None}},
+            "by_harness": {"claude": {"sessions": 20, "errors": 40}},
+            "review_escapes": {"prs_reviewed": 1, "unanswered_pct": 100.0, "threads_unresolved_on_merged": 5, "by_category": []},
+            "skill_table": [],
+            "skill_recommendations": [by_tgt["pre-push unanswered-thread guard"], by_tgt["unused-proj"]],
+        }
+        s2 = build_snapshot(agg2, repo_paths=[proj_repo], snapshot_id="s-curr")
+        s2["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d = diff_snapshots(s1, s2, repo_paths=[proj_repo])
+        acc = {r["target"]: r for r in d["accountability"]}
+        assert acc["unused-global"]["status"] == "implemented_verified" and acc["unused-global"]["metric"]["curr"] == 0, acc["unused-global"]
+        assert acc["pre-push guard (evidence-overclaim)"]["status"] == "resolved_externally", acc["pre-push guard (evidence-overclaim)"]
+        assert acc["pre-push unanswered-thread guard"]["evidence"] == ["tracked via PR review threads"], acc["pre-push unanswered-thread guard"]
+        d_html = render_diff_accountability_card({"diff_from_prev": d})
+        assert "evidence-overclaim catches: 4 -&gt; 0" in d_html, d_html
+        assert "unanswered threads: 100.0% -&gt; 100.0%" in d_html, d_html
+        assert "on disk: 2.0 KB -&gt; removed" in d_html, d_html
+        assert "Global (claude)" in d_html and "Project (my-app)" in d_html, d_html
+    finally:
+        if prev_env is None:
+            os.environ.pop("DEBRIEF_SKILLS_DIRS", None)
+        else:
+            os.environ["DEBRIEF_SKILLS_DIRS"] = prev_env
+PY
+then
+	ok "skill scope/location, .system REMOVE exclusion, plain-English PR-review recs, and domain-accurate Diff metrics"
+else
+	no "skill scope/location, PR-review clarity, and Diff metrics"
+fi
+
 echo ""
 echo "debrief-report-accuracy: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

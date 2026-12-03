@@ -509,19 +509,46 @@ def render_diff_accountability_card(agg):
         "no_longer_flagged": ("No longer flagged", "status-neutral"),
         "resolved_externally": ("RESOLVED", "status-neutral"),
     }
+    def _fmt_metric_move(m):
+        mname = str(m.get("name") or "")
+        if not mname:
+            return "n/a"
+        pv, cv = m.get("prev"), m.get("curr")
+        if mname.startswith("review_cat:"):
+            cat = mname.split(":", 1)[1]
+            return f"{cat} catches: {pv} -> {cv}"
+        if mname == "review_unanswered_pct":
+            p_s = f"{pv}%" if pv is not None else "n/a"
+            c_s = f"{cv}%" if cv is not None else "n/a"
+            return f"unanswered threads: {p_s} -> {c_s}"
+        if mname == "review_timing_noise_p1":
+            return f"timing-noise P1s: {pv} -> {cv}"
+        if mname == "skill_on_disk_bytes":
+            def _kb(v):
+                if v is None:
+                    return "n/a"
+                return "removed" if safe_int(v, 0) == 0 else f"{safe_float(v, 0.0) / 1024.0:.1f} KB"
+            return f"on disk: {_kb(pv)} -> {_kb(cv)}"
+        return f"{mname}: {pv} -> {cv}"
+
     rows = []
     for r in diff.get("accountability") or []:
         st = r.get("status") or "not_done"
         lbl, badge_cls = badge_styles.get(st, (st.upper(), "status-neutral"))
         if st == "not_done" and safe_int(r.get("carry_over_count"), 0) > 1:
             lbl += f" (x{r['carry_over_count']})"
-        m = r.get("metric") or {}
-        m_txt = f"{m.get('name')}: {m.get('prev')} -> {m.get('curr')}" if m.get("name") else "n/a"
+        m_txt = _fmt_metric_move(r.get("metric") or {})
         ev_txt = "; ".join(r.get("evidence") or []) or "no target change detected"
+        loc_parts = []
+        if r.get("location"):
+            loc_parts.append(_e(r["location"]))
+        if r.get("location_path"):
+            loc_parts.append(f'<code>{_e(r["location_path"])}</code>')
+        loc_html = f'<div class="card-hint">{" &middot; ".join(loc_parts)}</div>' if loc_parts else ""
         rows.append(
             f'<tr>'
             f'<td><span class="status-badge {badge_cls}">{_e(lbl)}</span></td>'
-            f'<td><strong>{_e(r.get("target"))}</strong><div class="card-hint">{_e(r.get("summary"))}</div></td>'
+            f'<td><strong>{_e(r.get("target"))}</strong>{loc_html}<div class="card-hint">{_e(r.get("summary"))}</div></td>'
             f'<td>{_e(ev_txt)}</td>'
             f'<td class="mono">{_e(m_txt)}</td></tr>'
         )
