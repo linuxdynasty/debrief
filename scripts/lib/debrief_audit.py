@@ -562,6 +562,33 @@ def _check_html(agg, html, findings):
                 if abs(got_p - exp_p) > 0.011 or abs(got_c - exp_c) > 0.011:
                     _add_finding(findings, "delta_strip_errors_mismatch", "delta_strip", f"Delta Strip errors/chat ({got_p} -> {got_c}) != expected ({exp_p} -> {exp_c})")
                     delta_err = True
+            pr_entry = insp.delta_metrics.get("new-pr-catches")
+            sp_kd = kd.get("serious_pr_bugs") if isinstance(kd.get("serious_pr_bugs"), dict) else {}
+            if pr_entry and sp_kd.get("prev") is not None and sp_kd.get("curr") is not None:
+                exp_pr = safe_int(sp_kd["curr"], 0) - safe_int(sp_kd["prev"], 0)
+                got_pr = safe_int(pr_entry.get("value"), exp_pr + 1)
+                if got_pr != exp_pr:
+                    _add_finding(findings, "delta_strip_pr_catches_mismatch", "delta_strip", f"Delta Strip new-pr-catches={got_pr} != diff_from_prev expected {exp_pr}")
+                    delta_err = True
+            hs_entry = insp.delta_metrics.get("health-score")
+            rd = diff.get("radar_diff") if isinstance(diff.get("radar_diff"), dict) else {}
+            mp = rd.get("mean_score_prev") if rd.get("mean_score_prev") is not None else rd.get("area_prev")
+            mc = rd.get("mean_score_curr") if rd.get("mean_score_curr") is not None else rd.get("area_curr")
+            if hs_entry and mp is not None and mc is not None:
+                exp_sp = round(safe_float(mp, 0.0) * 100.0, 1)
+                exp_sc = round(safe_float(mc, 0.0) * 100.0, 1)
+                exp_sd = round(exp_sc - exp_sp, 1)
+                got_sp = safe_float(hs_entry.get("prev"), -999.0)
+                got_sc = safe_float(hs_entry.get("curr"), -999.0)
+                got_sd = safe_float(hs_entry.get("value"), -999.0)
+                if abs(got_sp - exp_sp) > 0.11 or abs(got_sc - exp_sc) > 0.11 or abs(got_sd - exp_sd) > 0.11:
+                    _add_finding(
+                        findings,
+                        "delta_strip_health_score_mismatch",
+                        "delta_strip",
+                        f"Delta Strip health-score ({got_sp} -> {got_sc}, delta={got_sd}) != expected ({exp_sp} -> {exp_sc}, delta={exp_sd})",
+                    )
+                    delta_err = True
     elif is_unchanged and has_diff:
         _add_finding(findings, "missing_delta_strip_unchanged", "delta_strip", "unchanged_since_prev=True with diff_from_prev but #section-delta-strip is missing")
         delta_err = True

@@ -449,6 +449,21 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     recs = []
     seen = set()
 
+    def _carried_pending_metric(prev_r, fallback_target, fallback_kind):
+        pm = prev_r.get("metric") if isinstance(prev_r.get("metric"), dict) else {}
+        prev_tm = prev_r.get("target_metric") if isinstance(prev_r.get("target_metric"), dict) else None
+        if prev_tm is not None:
+            orig_tm = dict(prev_tm)
+            if orig_tm.get("baseline") is None and pm.get("prev") is not None:
+                orig_tm["baseline"] = pm.get("prev")
+            return orig_tm
+        return {
+            "name": pm.get("name"),
+            "baseline": pm.get("prev"),
+            "direction": pm.get("direction") or "min",
+            "skill": fallback_target if fallback_kind == "skill_lifecycle" else None,
+        }
+
     def add_rec(kind, action, target, summary, location=None, location_path=None):
         rid = _rec_id(kind, action, target)
         if rid in seen:
@@ -461,18 +476,30 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             location = loc_info.get("label")
             location_path = loc_info.get("path")
         prev_r = prev_acct.get(rid) or {}
+        if prev_r.get("status") == "implemented_pending_data":
+            target_sha = (
+                prev_r.get("prev_target_sha")
+                if "prev_target_sha" in prev_r
+                else (_file_sha256(fp) or (sm_map.get(target) or {}).get("skill_sha"))
+            )
+            target_metric = _carried_pending_metric(prev_r, target, kind)
+            carry_over = 0
+        else:
+            target_sha = _file_sha256(fp) or (sm_map.get(target) or {}).get("skill_sha")
+            target_metric = _pick_target_metric(
+                action, target, sm_map, kpis, review_cat_counts=review_cat_counts, skill_bytes=sk_bytes
+            )
+            carry_over = safe_int(prev_r.get("carry_over_count"), 0)
         rec_obj = {
             "rec_id": rid,
             "kind": kind,
             "action": action,
             "target": target,
-            "target_sha": _file_sha256(fp) or (sm_map.get(target) or {}).get("skill_sha"),
-            "target_metric": _pick_target_metric(
-                action, target, sm_map, kpis, review_cat_counts=review_cat_counts, skill_bytes=sk_bytes
-            ),
+            "target_sha": target_sha,
+            "target_metric": target_metric,
             "summary": str(summary or "")[:320],
             "first_seen_at": prev_r.get("first_seen_at") or now_iso,
-            "carry_over_count": safe_int(prev_r.get("carry_over_count"), 0),
+            "carry_over_count": carry_over,
         }
         if location:
             rec_obj["location"] = location
@@ -505,13 +532,9 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         if prev_r.get("status") != "implemented_pending_data" or rid in seen:
             continue
         seen.add(rid)
-        pm = prev_r.get("metric") if isinstance(prev_r.get("metric"), dict) else {}
-        orig_tm = prev_r.get("target_metric") if isinstance(prev_r.get("target_metric"), dict) else {
-            "name": pm.get("name"),
-            "baseline": pm.get("prev"),
-            "direction": pm.get("direction") or "min",
-            "skill": prev_r.get("target") if prev_r.get("kind") == "skill_lifecycle" else None,
-        }
+        orig_tm = _carried_pending_metric(
+            prev_r, prev_r.get("target") or "", prev_r.get("kind") or "skill_lifecycle"
+        )
         pending_rec = {
             "rec_id": rid,
             "kind": prev_r.get("kind") or "skill_lifecycle",

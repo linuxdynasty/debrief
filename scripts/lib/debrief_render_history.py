@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Offline HTML & inline-SVG renderers for /debrief v3 Delta Strip & History & Progress tab."""
+import math
+
 from debrief_common import safe_float, safe_int
 from debrief_format import html_escape as _e
 from debrief_history import fmt_plain_num
@@ -249,7 +251,16 @@ def render_delta_strip(delta_strip):
     )
 
 
-def _render_line_trend_svg(title, chart_id, points, value_key, unit_label, stroke_var="var(--direction)"):
+def _render_line_trend_svg(
+    title,
+    chart_id,
+    points,
+    value_key,
+    unit_label,
+    stroke_var="var(--direction)",
+    total_checkpoints=None,
+    granularity=None,
+):
     """Render an offline inline SVG line/area trend chart with exact data point tooltips."""
     valid = [p for p in (points or []) if p.get(value_key) is not None]
     if not valid:
@@ -268,13 +279,13 @@ def _render_line_trend_svg(title, chart_id, points, value_key, unit_label, strok
     vals = [safe_float(p.get(value_key), 0.0) for p in valid]
     raw_max = max(vals)
     y_max = max(0.5, raw_max * 1.2)
-    # Choose clean rounded top tick
+    # Choose clean rounded top tick that ALWAYS stays strictly above raw_max
     if y_max <= 1.0:
         y_max = round(max(1.0, raw_max * 1.2), 1)
     elif y_max <= 5.0:
         y_max = float(int(y_max) + 1)
     else:
-        step = max(1.0, round(y_max / 4.0))
+        step = max(1.0, float(math.ceil(y_max / 4.0)))
         y_max = step * 4.0
 
     n = len(valid)
@@ -342,18 +353,33 @@ def _render_line_trend_svg(title, chart_id, points, value_key, unit_label, strok
             )
 
     svg.append("</svg>")
+    tot_cp = safe_int(total_checkpoints, 0) if total_checkpoints is not None else 0
+    wk_noun = "week" if n == 1 else "weeks"
+    if granularity == "week":
+        if tot_cp > 0:
+            cp_noun = "checkpoint" if tot_cp == 1 else "checkpoints"
+            foot_scope = f"measured across {n:,} {wk_noun} ({tot_cp:,} {cp_noun})."
+        else:
+            foot_scope = f"measured across {n:,} {wk_noun}."
+    elif tot_cp > 0 and tot_cp != n:
+        cp_noun = "checkpoint" if tot_cp == 1 else "checkpoints"
+        foot_scope = f"measured across {n:,} of {tot_cp:,} {cp_noun}."
+    else:
+        cp_noun = "checkpoint" if n == 1 else "checkpoints"
+        foot_scope = f"measured across {n:,} {cp_noun}."
     return (
         f'<div class="chart-card history-chart-card" data-chart="{_e(chart_id)}">'
         f'<div class="chart-title">{_e(title)}</div>'
         f'<div class="plot-scroll">{"".join(svg)}</div>'
-        f'<p class="chart-foot">Lower is better &middot; measured across {n:,} checkpoints.</p>'
+        f'<p class="chart-foot">Lower is better &middot; {foot_scope}</p>'
         '</div>'
     )
 
 
 def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
     """Render an offline inline SVG weekly stacked bar chart of serious P0/P1 PR bugs by repo."""
-    if not weekly_pr_bugs:
+    measured = [b for b in (weekly_pr_bugs or []) if isinstance(b, dict) and isinstance(b.get("by_repo"), dict)]
+    if not measured:
         return (
             '<div class="chart-card history-empty-card" data-chart="weekly-pr-bugs">'
             '<div class="chart-title">Serious PR Bugs Caught After Push (P0 / P1)</div>'
@@ -368,12 +394,11 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
     plot_w = w - pl - pr
     plot_h = h - pt - pb
 
-    max_tot = max((safe_int(b.get("total"), 0) for b in weekly_pr_bugs), default=0)
-    y_max = float(max(4, max_tot + (1 if max_tot >= 3 else 0)))
-    # Choose integer grid steps
-    y_steps = min(4, int(y_max))
-    if y_steps < 1:
-        y_steps = 1
+    max_tot = max((safe_int(b.get("total"), 0) for b in measured), default=0)
+    raw_top = max(4, max_tot + (1 if max_tot >= 4 else 0))
+    y_steps = 4
+    tick_step = max(1, int(math.ceil(raw_top / float(y_steps))))
+    y_max = float(tick_step * y_steps)
 
     svg = [
         f'<svg viewBox="0 0 {int(w)} {int(h)}" width="680" height="250" role="img" '
@@ -382,9 +407,8 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
 
     base_y = pt + plot_h
     for si in range(y_steps + 1):
-        frac = si / float(y_steps)
-        yv = round(y_max * frac)
-        yy = base_y - (yv / y_max) * plot_h
+        yv = si * tick_step
+        yy = base_y - (float(yv) / y_max) * plot_h
         svg.append(f'<line x1="{pl:.1f}" y1="{yy:.1f}" x2="{w - pr:.1f}" y2="{yy:.1f}" class="plot-grid" stroke-width="1"/>')
         svg.append(
             f'<text x="{pl - 8:.1f}" y="{yy:.1f}" text-anchor="end" dy="0.35em" '
@@ -393,11 +417,11 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
 
     svg.append(f'<line x1="{pl:.1f}" y1="{base_y:.1f}" x2="{w - pr:.1f}" y2="{base_y:.1f}" class="plot-axis" stroke-width="1"/>')
 
-    n = len(weekly_pr_bugs)
+    n = len(measured)
     slot_w = plot_w / float(max(1, n))
     bar_w = min(56.0, max(18.0, slot_w * 0.56))
 
-    for idx, bucket in enumerate(weekly_pr_bugs):
+    for idx, bucket in enumerate(measured):
         cx = pl + slot_w * (idx + 0.5)
         bx = cx - bar_w / 2.0
         lbl = str(bucket.get("week_label") or bucket.get("week") or "")
@@ -441,7 +465,7 @@ def _render_pr_bugs_stacked_svg(weekly_pr_bugs, repos):
         )
     legend_html = f'<div class="history-legend">{"".join(legend_items)}</div>' if legend_items else ""
 
-    tot_noise_excl = sum(safe_int(b.get("timing_noise_excluded"), 0) for b in weekly_pr_bugs)
+    tot_noise_excl = sum(safe_int(b.get("timing_noise_excluded"), 0) for b in measured)
     noise_note = (
         f" ({tot_noise_excl:,} CI-timing/sandbox false alarm{'s' if tot_noise_excl != 1 else ''} excluded across checkpoints)"
         if tot_noise_excl > 0
@@ -515,11 +539,26 @@ def render_history_panel(history):
 
     # 02: Fewer Mistakes SVG charts
     mistakes = history.get("weekly_mistakes") or []
+    gran = history.get("bucket_granularity")
     err_chart = _render_line_trend_svg(
-        "Tool Errors per Chat", "errors-per-chat", mistakes, "errors_per_chat", "errors/chat", stroke_var="var(--adverse)"
+        "Tool Errors per Chat",
+        "errors-per-chat",
+        mistakes,
+        "errors_per_chat",
+        "errors/chat",
+        stroke_var="var(--adverse)",
+        total_checkpoints=cp_n,
+        granularity=gran,
     )
     red_chart = _render_line_trend_svg(
-        "Goal Redirects per Chat", "redirects-per-chat", mistakes, "redirects_per_chat", "redirects/chat", stroke_var="var(--direction)"
+        "Goal Redirects per Chat",
+        "redirects-per-chat",
+        mistakes,
+        "redirects_per_chat",
+        "redirects/chat",
+        stroke_var="var(--direction)",
+        total_checkpoints=cp_n,
+        granularity=gran,
     )
 
     # 03: Cleaner PRs stacked bar chart

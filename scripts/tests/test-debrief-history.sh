@@ -929,28 +929,337 @@ assert not m4["ok"] and "html_snapshot_id_jargon" in codes(m4), m4
 # Mutant 5: render History tab with Checkpoints == 1
 m5 = audit_report(agg3, html=html_ok.replace('data-history-kpi="checkpoints">3<', 'data-history-kpi="checkpoints">1<'))
 assert not m5["ok"] and "invalid_history_checkpoint_count" in codes(m5), m5
+
+# Mutant 6: misreport Delta Strip new-pr-catches (-1 mutated to +5)
+m6 = audit_report(agg3, html=html_ok.replace('data-delta-metric="new-pr-catches" data-delta-value="-1"', 'data-delta-metric="new-pr-catches" data-delta-value="5"'))
+assert not m6["ok"] and "delta_strip_pr_catches_mismatch" in codes(m6), m6
+
+# Mutant 7: misreport Delta Strip health-score value
+import re as _re
+m7_html = _re.sub(
+    r'(data-delta-metric="health-score"[^>]*data-delta-value=")[^"]+(")',
+    r'\g<1>99.9\2',
+    html_ok,
+    count=1,
+)
+assert m7_html != html_ok, "health-score tile not found for mutation"
+m7 = audit_report(agg3, html=m7_html)
+assert not m7["ok"] and "delta_strip_health_score_mismatch" in codes(m7), m7
 PY
 then
-	ok "negative mutant tests prove debrief audit catches jargon, broken History anchors, Delta Strip drift, snapshot ID leaks, and <2 checkpoints"
+	ok "negative mutant tests prove debrief audit catches jargon, broken History anchors, Delta Strip drift (chats, PR catches, health score), snapshot ID leaks, and <2 checkpoints"
 else
 	no "negative mutant tests on v3 dashboard"
 fi
 
-# Verify CLI `debrief audit` exits 1 on a mutated dashboard
+# Verify CLI `debrief audit` exits 1 on mutated dashboards (jargon, new-pr-catches, health-score)
 MUT_HTML="${MULTI_DIR}/mutated.html"
-python3 -B -c '
-import sys
+MUT_PR_HTML="${MULTI_DIR}/mutated-pr.html"
+MUT_HS_HTML="${MULTI_DIR}/mutated-hs.html"
+python3 -B - "${MULTI_DIR}/final-dashboard.html" "${MUT_HTML}" "${MUT_PR_HTML}" "${MUT_HS_HTML}" <<'PY'
+import re, sys
 s = open(sys.argv[1], encoding="utf-8").read()
 open(sys.argv[2], "w", encoding="utf-8").write(s.replace("1 unchanged run skipped", "auto-deduplicated ledger"))
-' "${MULTI_DIR}/final-dashboard.html" "${MUT_HTML}"
+s_pr = s.replace('data-delta-metric="new-pr-catches" data-delta-value="-1"', 'data-delta-metric="new-pr-catches" data-delta-value="7"')
+assert s_pr != s
+open(sys.argv[3], "w", encoding="utf-8").write(s_pr)
+s_hs = re.sub(
+    r'(data-delta-metric="health-score"[^>]*data-delta-curr=")[^"]+(")',
+    r'\g<1>12.3\2',
+    s,
+    count=1,
+)
+assert s_hs != s
+open(sys.argv[4], "w", encoding="utf-8").write(s_hs)
+PY
 set +e
 bash "${DEBRIEF}" audit --aggregate "${MULTI_DIR}/agg3.json" --html "${MUT_HTML}" >/dev/null 2>&1
 rc_mut=$?
+bash "${DEBRIEF}" audit --aggregate "${MULTI_DIR}/agg3.json" --html "${MUT_PR_HTML}" >/dev/null 2>&1
+rc_mut_pr=$?
+bash "${DEBRIEF}" audit --aggregate "${MULTI_DIR}/agg3.json" --html "${MUT_HS_HTML}" >/dev/null 2>&1
+rc_mut_hs=$?
 set -e
-if [ "${rc_mut}" -eq 1 ]; then
-	ok "debrief audit CLI exits 1 on mutated History dashboard"
+if [ "${rc_mut}" -eq 1 ] && [ "${rc_mut_pr}" -eq 1 ] && [ "${rc_mut_hs}" -eq 1 ]; then
+	ok "debrief audit CLI exits 1 on mutated jargon, new-pr-catches, and health-score tiles"
 else
-	no "debrief audit CLI expected exit 1 on mutated dashboard, got ${rc_mut}"
+	no "debrief audit CLI expected exit 1 on all 3 mutants, got jargon=${rc_mut} pr=${rc_mut_pr} hs=${rc_mut_hs}"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Regression suite for Fix Round 1 (all 10 audit findings)
+# ---------------------------------------------------------------------------
+if python3 -B - "${LIB}" "${TMP}/reg" "${MULTI_DIR}/agg3.json" <<'PY'
+import json
+import os
+import re
+import sys
+
+lib_dir, work, agg3_path = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, lib_dir)
+os.makedirs(work, exist_ok=True)
+
+from debrief_audit import audit_report
+from debrief_diff import build_snapshot, diff_snapshots
+from debrief_history import _snap_clean_prs_pct, build_delta_strip, build_history_model
+from debrief_render import render_html
+from debrief_render_history import _render_line_trend_svg, _render_pr_bugs_stacked_svg, render_history_panel
+
+# R1 + R2 + R5: Legacy pre-v3 snapshot + v3 snapshot honesty
+legacy_snap = {
+    "snapshot_id": "snap-20261101-100000",
+    "recorded_at": "2026-11-01T10:00:00+00:00",
+    "run_fingerprint": None,
+    "scope": {"scope_key": "leg_scope"},
+    "kpis": {
+        "top_level_sessions": 10,
+        "total_sessions": 10,
+        "total_errors": 20,
+        "redirect_goal": 5,
+        # Pre-v3 legacy snapshot: only has all-severity review_escape_rate_pct, NO P0/P1 serious counts
+        "review_prs_reviewed": 5,
+        "review_escape_rate_pct": 40.0,
+    },
+}
+v3_snap = {
+    "snapshot_id": "snap-20261110-100000",
+    "recorded_at": "2026-11-10T10:00:00+00:00",
+    "run_fingerprint": "fp-v3",
+    "scope": {"scope_key": "leg_scope"},
+    "kpis": {
+        "top_level_sessions": 12,
+        "total_sessions": 12,
+        "total_errors": 12,
+        "redirect_goal": 3,
+        "review_prs_reviewed": 5,
+        "serious_pr_bugs": 3,
+        "clean_prs_pct": 80.0,
+    },
+    "serious_pr_bugs_by_repo": {"acme/api": 3},
+    "review_summary": {
+        "prs_reviewed": 5,
+        "prs_with_serious_escapes": 1,
+        "clean_prs_pct": 80.0,
+        "real_p0": 1,
+        "real_p1": 2,
+        "timing_noise_p1": 0,
+        "serious_by_repo": {"acme/api": 3},
+    },
+}
+unsynced_v3_snap = {
+    "snapshot_id": "snap-20261117-100000",
+    "recorded_at": "2026-11-17T10:00:00+00:00",
+    "run_fingerprint": "fp-v3-noprs",
+    "scope": {"scope_key": "leg_scope"},
+    "kpis": {
+        "top_level_sessions": 14,
+        "total_sessions": 14,
+        "total_errors": 10,
+        "redirect_goal": 2,
+        "review_prs_reviewed": 0,
+    },
+}
+
+# Finding 5: _snap_clean_prs_pct MUST return None for pre-v3 snapshot lacking P0/P1 escape counts
+assert _snap_clean_prs_pct(legacy_snap) is None, f"expected None, got {_snap_clean_prs_pct(legacy_snap)}"
+assert _snap_clean_prs_pct(v3_snap) == 80.0
+
+# Finding 1: weekly_pr_bugs MUST ONLY include measured PR review weeks (never fabricate a 0 bar for legacy or unsynced weeks)
+leg_hist = build_history_model(
+    {"meta": {"scope": {"scope_key": "leg_scope"}}},
+    snapshots=[legacy_snap, v3_snap, unsynced_v3_snap],
+)
+assert len(leg_hist["weekly_pr_bugs"]) == 1, f"fabricated fake 0 bar for unmeasured weeks: {leg_hist['weekly_pr_bugs']}"
+assert leg_hist["weekly_pr_bugs"][0]["total"] == 3 and leg_hist["weekly_pr_bugs"][0]["by_repo"] == {"acme/api": 3}
+assert leg_hist["trajectory"]["clean_prs_pct"]["start"] is None, leg_hist["trajectory"]["clean_prs_pct"]
+
+# Finding 2: Delta Strip omits new_pr_catches whenever EITHER side lacks PR review baselines
+# Case 2a: prev is legacy (no serious PR baseline), curr has 3 serious PR bugs -> MUST NOT fabricate +3 (0 -> 3)
+ds_leg_to_v3 = build_delta_strip(
+    {
+        "meta": {"top_level_sessions": 12},
+        "review_escapes": {"prs_reviewed": 5, "real_p0": 1, "real_p1": 2},
+    },
+    prev_snap=legacy_snap,
+)
+assert ds_leg_to_v3 is not None and ds_leg_to_v3["new_pr_catches"] is None, ds_leg_to_v3
+# Case 2b: prev has 3 serious PR bugs, curr ran without PR reviews -> MUST NOT fabricate green -3 (3 -> 0)
+ds_v3_to_noprs = build_delta_strip(
+    {
+        "meta": {"top_level_sessions": 14},
+        "review_escapes": None,
+    },
+    prev_snap=v3_snap,
+)
+assert ds_v3_to_noprs is not None and ds_v3_to_noprs["new_pr_catches"] is None, ds_v3_to_noprs
+# Case 2c: BOTH sides have measured PR baselines -> computes exact delta
+ds_both = build_delta_strip(
+    {
+        "meta": {"top_level_sessions": 14},
+        "review_escapes": {"prs_reviewed": 5, "real_p0": 0, "real_p1": 1},
+    },
+    prev_snap=v3_snap,
+)
+assert ds_both is not None and ds_both["new_pr_catches"] == -2, ds_both
+
+# R3: _render_line_trend_svg NEVER clips data points above plot area (raw_max = 4.5, 4.9, 8.2)
+for peak in (4.5, 4.9, 8.2):
+    pts = [
+        {"week": "2026-W45", "week_label": "Nov 2", "errors_per_chat": 1.0, "sessions": 10},
+        {"week": "2026-W46", "week_label": "Nov 9", "errors_per_chat": peak, "sessions": 10},
+    ]
+    svg_html = _render_line_trend_svg("Errors", "errors-per-chat", pts, "errors_per_chat", "errors/chat")
+    cys = [float(m.group(1)) for m in re.finditer(r'<circle[^>]*\bcy="([^"]+)"', svg_html)]
+    assert len(cys) == 2, f"expected 2 circles for peak={peak}, got {cys}"
+    for cy in cys:
+        assert 24.0 <= cy <= 188.0, f"circle cy={cy} clipped outside plot area [24.0, 188.0] for raw_max={peak}"
+
+# R4: 3-checkpoint implemented_pending_data carry-forward when skill STILL appears in CP2 skill_recommendations
+sk_dir = os.path.join(work, "skills")
+os.makedirs(os.path.join(sk_dir, "sticky-sk"), exist_ok=True)
+sk_file = os.path.join(sk_dir, "sticky-sk", "SKILL.md")
+with open(sk_file, "w", encoding="utf-8") as fh:
+    fh.write("---\nname: sticky-sk\n---\n# v1\n")
+
+agg_cp1 = {
+    "meta": {"top_level_sessions": 10, "scope": {"scope_key": "r4"}},
+    "by_harness": {"claude": {"sessions": 10, "errors": 15}},
+    "skill_table": [{"skill": "sticky-sk", "mined_loads": 5, "error_rate_per_session": 3.0, "redirect_interjections": 0, "hook_loads": 0}],
+    "skill_recommendations": [{"action": "modify", "target": "sticky-sk", "suggestion": "Tighten error handling"}],
+}
+snap_cp1 = build_snapshot(agg_cp1, skills_dirs=[sk_dir], snapshot_id="snap-r4-1")
+
+# Edit skill between CP1 and CP2
+with open(sk_file, "w", encoding="utf-8") as fh:
+    fh.write("---\nname: sticky-sk\n---\n# v2 improved\n")
+
+# CP2: only 3 post-edit sessions AND sticky-sk STILL appears in skill_recommendations!
+agg_cp2 = {
+    "meta": {"top_level_sessions": 10, "scope": {"scope_key": "r4"}},
+    "by_harness": {"claude": {"sessions": 10, "errors": 6}},
+    "skill_table": [{"skill": "sticky-sk", "mined_loads": 3, "error_rate_per_session": 2.0, "redirect_interjections": 0, "hook_loads": 0}],
+    "skill_recommendations": [{"action": "modify", "target": "sticky-sk", "suggestion": "Still noisy"}],
+}
+snap_cp2_prelim = build_snapshot(agg_cp2, skills_dirs=[sk_dir], snapshot_id="snap-r4-2")
+diff_1_2 = diff_snapshots(snap_cp1, snap_cp2_prelim, skills_dirs=[sk_dir])
+by_t_12 = {r["target"]: r for r in diff_1_2["accountability"]}
+assert by_t_12["sticky-sk"]["status"] == "implemented_pending_data", by_t_12["sticky-sk"]
+
+# Rebuild persisted CP2 snapshot with diff_from_prev attached (as real pipeline does)
+agg_cp2["diff_from_prev"] = diff_1_2
+snap_cp2 = build_snapshot(agg_cp2, skills_dirs=[sk_dir], snapshot_id="snap-r4-2")
+rec_cp2 = [r for r in snap_cp2["recommendations"] if r["target"] == "sticky-sk"][0]
+rec_cp1 = [r for r in snap_cp1["recommendations"] if r["target"] == "sticky-sk"][0]
+assert rec_cp2["target_sha"] == rec_cp1["target_sha"], "CP2 overwrote pre-edit target_sha when skill still appeared in skill_recommendations!"
+assert rec_cp2["target_metric"]["baseline"] == 3.0, rec_cp2["target_metric"]
+
+# CP3: 5 clean post-edit sessions -> sticky-sk no longer in skill_recommendations -> MUST classify as implemented_verified (Helped)!
+agg_cp3 = {
+    "meta": {"top_level_sessions": 12, "scope": {"scope_key": "r4"}},
+    "by_harness": {"claude": {"sessions": 12, "errors": 0}},
+    "skill_table": [{"skill": "sticky-sk", "mined_loads": 5, "error_rate_per_session": 0.0, "redirect_interjections": 0, "hook_loads": 0}],
+    "skill_recommendations": [],
+}
+snap_cp3 = build_snapshot(agg_cp3, skills_dirs=[sk_dir], snapshot_id="snap-r4-3")
+diff_2_3 = diff_snapshots(snap_cp2, snap_cp3, skills_dirs=[sk_dir])
+by_t_23 = {r["target"]: r for r in diff_2_3["accountability"]}
+assert by_t_23["sticky-sk"]["status"] == "implemented_verified", f"expected implemented_verified, got {by_t_23['sticky-sk']}"
+
+# R6: 4 checkpoints across 2 ISO weeks -> Section 02 footer honestly reports "2 weeks (4 checkpoints)"
+four_cp_two_wk = [
+    {"snapshot_id": "w1-a", "recorded_at": "2026-11-09T10:00:00Z", "run_fingerprint": "f1", "scope": {"scope_key": "wk2"}, "kpis": {"top_level_sessions": 10, "total_errors": 30, "redirect_goal": 10}},
+    {"snapshot_id": "w1-b", "recorded_at": "2026-11-11T10:00:00Z", "run_fingerprint": "f2", "scope": {"scope_key": "wk2"}, "kpis": {"top_level_sessions": 10, "total_errors": 25, "redirect_goal": 8}},
+    {"snapshot_id": "w2-a", "recorded_at": "2026-11-16T10:00:00Z", "run_fingerprint": "f3", "scope": {"scope_key": "wk2"}, "kpis": {"top_level_sessions": 10, "total_errors": 15, "redirect_goal": 5}},
+    {"snapshot_id": "w2-b", "recorded_at": "2026-11-18T10:00:00Z", "run_fingerprint": "f4", "scope": {"scope_key": "wk2"}, "kpis": {"top_level_sessions": 10, "total_errors": 10, "redirect_goal": 2}},
+]
+h_wk2 = build_history_model({"meta": {"scope": {"scope_key": "wk2"}}}, snapshots=four_cp_two_wk)
+assert h_wk2["checkpoints"] == 4 and h_wk2["bucket_granularity"] == "week" and len(h_wk2["weekly_mistakes"]) == 2
+panel_wk2 = render_history_panel(h_wk2)
+assert "measured across 2 weeks (4 checkpoints)." in panel_wk2, panel_wk2
+
+# R7: Missing recorded_at MUST NEVER leak snap-... into SVG/HTML and MUST pass debrief audit
+agg_nots = json.load(open(agg3_path, encoding="utf-8"))
+nots_scope = agg_nots["meta"]["scope"]["scope_key"]
+missing_ts_snaps = [
+    {"snapshot_id": "snap-20261001-000000-notimestamp", "recorded_at": None, "run_fingerprint": "m1", "scope": {"scope_key": nots_scope}, "kpis": {"top_level_sessions": 5, "total_errors": 15, "redirect_goal": 5}},
+    {"snapshot_id": "snap-20261110-100000", "recorded_at": "2026-11-10T10:00:00Z", "run_fingerprint": "m2", "scope": {"scope_key": nots_scope}, "kpis": {"top_level_sessions": 8, "total_errors": 16, "redirect_goal": 4}},
+    {"snapshot_id": "snap-20261117-100000", "recorded_at": "2026-11-17T10:00:00Z", "run_fingerprint": "m3", "scope": {"scope_key": nots_scope}, "kpis": {"top_level_sessions": 10, "total_errors": 10, "redirect_goal": 2}},
+]
+h_nots = build_history_model(agg_nots, snapshots=missing_ts_snaps)
+panel_nots = render_history_panel(h_nots)
+assert "snap-" not in panel_nots, "raw snap-... ID leaked into rendered History SVG/HTML when recorded_at was missing!"
+html_nots = render_html(agg_nots, history=h_nots)
+assert "snap-20261001" not in html_nots, "missing-recorded_at snapshot ID leaked into rendered HTML!"
+audit_nots = audit_report(agg_nots, html=html_nots)
+assert audit_nots["ok"] is True, f"debrief audit failed on missing recorded_at report: {audit_nots}"
+
+# R8: Older CP1 'improved' changepoint MUST NOT falsely upgrade a newer CP2 'implemented_pending_data' fix to 'Helped'
+cp_old_new_snaps = [
+    {
+        "snapshot_id": "s-old-1",
+        "recorded_at": "2026-11-10T10:00:00Z",
+        "run_fingerprint": "cp-old",
+        "scope": {"scope_key": "cpord"},
+        "kpis": {"top_level_sessions": 10, "total_errors": 20, "redirect_goal": 5},
+        "changepoints_summary": [
+            {
+                "kind": "skill",
+                "target": "fix-z",
+                "edited_at": "2026-11-08T10:00:00Z",
+                "edited_sha": "oldsha1",
+                "verdict": "improved",
+                "pre": {"errors_per_session": 4.0},
+                "post": {"errors_per_session": 2.0},
+            }
+        ],
+    },
+    {
+        "snapshot_id": "s-new-2",
+        "recorded_at": "2026-11-17T10:00:00Z",
+        "run_fingerprint": "cp-new",
+        "scope": {"scope_key": "cpord"},
+        "kpis": {"top_level_sessions": 12, "total_errors": 12, "redirect_goal": 3},
+        "accountability_summary": [
+            {
+                "rec_id": "rec_fix_z_v2",
+                "target": "fix-z",
+                "action": "modify",
+                "summary": "New fix-z revision",
+                "status": "implemented_pending_data",
+                "metric": {"name": "errors_per_session", "prev": 2.0, "curr": None},
+                "recorded_at": "2026-11-17T10:00:00Z",
+            }
+        ],
+    },
+]
+h_cpord = build_history_model({"meta": {"scope": {"scope_key": "cpord"}}}, snapshots=cp_old_new_snaps)
+fix_z_rows = [f for f in h_cpord["fixes_timeline"] if f["target"] == "fix-z"]
+assert len(fix_z_rows) == 1, fix_z_rows
+assert fix_z_rows[0]["status_pill"] == "Still watching" and fix_z_rows[0]["status_raw"] == "implemented_pending_data", fix_z_rows[0]
+
+# R10: Strictly even integer Y-ticks in _render_pr_bugs_stacked_svg (never 0, 1, 2, 4, 5)
+for peak_bugs, expected_ticks in (
+    (3, [0, 1, 2, 3, 4]),
+    (4, [0, 2, 4, 6, 8]),
+    (5, [0, 2, 4, 6, 8]),
+    (9, [0, 3, 6, 9, 12]),
+):
+    svg_pr = _render_pr_bugs_stacked_svg(
+        [{"week": "2026-W46", "week_label": "Nov 10", "total": peak_bugs, "by_repo": {"acme/api": peak_bugs}, "timing_noise_excluded": 0}],
+        ["acme/api"],
+    )
+    yt = [
+        int(m.group(1))
+        for m in re.finditer(r'text-anchor="end"[^>]*class="plot-tick"[^>]*>(\d+)</text>', svg_pr)
+    ]
+    assert yt == expected_ticks, f"for peak={peak_bugs} expected even Y-ticks {expected_ticks}, got {yt}"
+    diffs = {yt[i + 1] - yt[i] for i in range(len(yt) - 1)}
+    assert len(diffs) == 1 and next(iter(diffs)) >= 1, f"uneven Y-ticks for peak={peak_bugs}: {yt}"
+PY
+then
+	ok "Fix Round 1 regression suite passed for all 10 findings (legacy honesty, SVG bounds, pending carry-forward, weekly footer, missing recorded_at, changepoint ordering, even Y-ticks)"
+else
+	no "Fix Round 1 regression suite"
 fi
 
 echo ""

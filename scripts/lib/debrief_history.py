@@ -257,9 +257,6 @@ def _snap_clean_prs_pct(snap):
     if kpis.get("review_prs_with_serious_escapes") is not None:
         clean = max(0, prs_rev - safe_int(kpis["review_prs_with_serious_escapes"], 0))
         return round(100.0 * clean / float(prs_rev), 1) + 0.0
-    if kpis.get("review_escape_rate_pct") is not None:
-        esc = max(0.0, min(100.0, safe_float(kpis["review_escape_rate_pct"], 0.0)))
-        return round(100.0 - esc, 1) + 0.0
     return None
 
 
@@ -399,6 +396,7 @@ def _build_fixes_timeline(deduped, agg):
     """Collect concrete fixes across checkpoints + current aggregate with honest status pills."""
     by_key = {}  # (source, target_low, rec_or_sha) -> item
     acct_targets = set()
+    acct_epochs = {}  # key -> (recorded_epoch_or_None, first_seen_epoch_or_None)
 
     def _upsert_acct(row, fallback_ts):
         if not isinstance(row, dict):
@@ -411,6 +409,8 @@ def _build_fixes_timeline(deduped, agg):
             return
         pill, pill_key = classify_fix_pill(st)
         ts = row.get("recorded_at") or fallback_ts or ""
+        rec_ep = ts_to_epoch(ts)
+        fs_ep = ts_to_epoch(row.get("first_seen_at"))
         rec_id = str(row.get("rec_id") or target.lower())
         summary = str(row.get("summary") or "").strip()
         action = str(row.get("action") or "modify").strip().lower()
@@ -420,12 +420,13 @@ def _build_fixes_timeline(deduped, agg):
         impact = _format_impact_from_metric(row.get("metric"), st)
         key = ("acct", target.lower(), rec_id)
         acct_targets.add(target.lower())
+        acct_epochs[key] = (rec_ep, fs_ep)
         by_key[key] = {
             "target": target,
             "title": summary,
             "date": format_human_date(ts) or "Recent",
             "recorded_at": str(ts or ""),
-            "epoch": ts_to_epoch(ts) or 0.0,
+            "epoch": rec_ep or 0.0,
             "impact": impact,
             "status_raw": st,
             "status_pill": pill,
@@ -444,7 +445,7 @@ def _build_fixes_timeline(deduped, agg):
     for row in diff.get("accountability") or []:
         _upsert_acct(row, curr_ts)
 
-    def _upsert_cp(entry):
+    def _upsert_cp(entry, source_ts=None):
         if not isinstance(entry, dict):
             return
         target = str(entry.get("target") or "").strip()
@@ -456,10 +457,19 @@ def _build_fixes_timeline(deduped, agg):
         pill, pill_key = classify_fix_pill(verdict)
         tlow = target.lower()
         if tlow in acct_targets:
-            # Only upgrade an existing accountability entry if it is still pending and changepoint is decisive
+            # Only upgrade an existing accountability entry if it is still implemented_pending_data,
+            # the changepoint verdict is decisive, and the changepoint is not older than the pending fix.
             if pill_key in ("helped", "attention"):
+                cp_ep = ts_to_epoch(entry.get("edited_at"))
+                src_ep = ts_to_epoch(source_ts)
                 for k, existing in list(by_key.items()):
-                    if k[0] == "acct" and k[1] == tlow and existing.get("status_key") == "watching":
+                    if k[0] == "acct" and k[1] == tlow and existing.get("status_raw") == "implemented_pending_data":
+                        rec_ep, fs_ep = acct_epochs.get(k, (None, None))
+                        ref_ep = fs_ep if fs_ep is not None else rec_ep
+                        if cp_ep is not None and ref_ep is not None and cp_ep < ref_ep:
+                            continue
+                        if src_ep is not None and rec_ep is not None and src_ep < rec_ep:
+                            continue
                         ts = entry.get("edited_at") or existing.get("recorded_at") or curr_ts
                         existing["status_raw"] = verdict
                         existing["status_pill"] = pill
@@ -488,16 +498,17 @@ def _build_fixes_timeline(deduped, agg):
         }
 
     for snap in deduped:
+        snap_ts = snap.get("recorded_at") or ""
         for entry in snap.get("changepoints_summary") or []:
-            _upsert_cp(entry)
+            _upsert_cp(entry, source_ts=snap_ts)
 
     cp_obj = agg.get("changepoints") if isinstance(agg.get("changepoints"), dict) else {}
     for sk, entry in sorted((cp_obj.get("skills") or {}).items()):
         if isinstance(entry, dict) and (entry.get("edited_at") or entry.get("edited_sha")):
-            _upsert_cp({"kind": "skill", "target": sk, **entry})
+            _upsert_cp({"kind": "skill", "target": sk, **entry}, source_ts=curr_ts)
     hcp = cp_obj.get("hooks") if isinstance(cp_obj.get("hooks"), dict) else None
     if hcp and (hcp.get("edited_at") or hcp.get("edited_sha")):
-        _upsert_cp({"kind": "hooks", "target": "hooks/", **hcp})
+        _upsert_cp({"kind": "hooks", "target": "hooks/", **hcp}, source_ts=curr_ts)
 
     items = list(by_key.values())
     items.sort(key=lambda x: (-float(x.get("epoch") or 0.0), str(x.get("target") or "").lower()))
@@ -507,24 +518,38 @@ def _build_fixes_timeline(deduped, agg):
 def _build_weekly_buckets(deduped):
     """Group checkpoints into chronological weekly buckets (or per-checkpoint points if all in 1 ISO week)."""
     if not deduped:
-        return [], [], []
+        return [], [], [], "checkpoint"
 
     week_pairs = [_iso_week_key(s.get("recorded_at")) for s in deduped]
     distinct_weeks = {wk for wk, _ in week_pairs if wk}
     use_weekly = len(distinct_weeks) >= 2
+    granularity = "week" if use_weekly else "checkpoint"
 
     grouped = []
     if use_weekly:
         by_week = {}
         counts_per_week = {}
-        for snap, (wk, mon_lbl) in zip(deduped, week_pairs):
-            wkey = wk or str(snap.get("snapshot_id") or "")
+        first_idx = {}
+        for idx, (snap, (wk, mon_lbl)) in enumerate(zip(deduped, week_pairs)):
+            if wk:
+                wkey = wk
+                fallback_lbl = mon_lbl or f"Run {idx + 1}"
+            else:
+                wkey = f"run-{idx + 1:04d}"
+                fallback_lbl = f"Run {idx + 1}"
             counts_per_week[wkey] = counts_per_week.get(wkey, 0) + 1
-            by_week[wkey] = (snap, mon_lbl)
-        for wkey in sorted(by_week):
-            snap, mon_lbl = by_week[wkey]
-            lbl = _short_date(snap.get("recorded_at")) if counts_per_week.get(wkey, 0) == 1 else (mon_lbl or wkey)
-            grouped.append((wkey, lbl or wkey, snap))
+            if wkey not in first_idx:
+                first_idx[wkey] = idx
+            by_week[wkey] = (snap, fallback_lbl)
+        ordered_keys = sorted(
+            by_week.keys(),
+            key=lambda k: (0, first_idx[k], k) if k.startswith("run-") else (1, 0, k),
+        )
+        for wkey in ordered_keys:
+            snap, fallback_lbl = by_week[wkey]
+            short_d = _short_date(snap.get("recorded_at"))
+            lbl = short_d if (counts_per_week.get(wkey, 0) == 1 and short_d) else fallback_lbl
+            grouped.append((wkey, lbl, snap))
     else:
         seen_labels = {}
         for idx, snap in enumerate(deduped):
@@ -565,26 +590,16 @@ def _build_weekly_buckets(deduped):
                 "prs_reviewed": prs_rev,
                 "timing_noise_excluded": timing_excl,
             })
-        else:
-            weekly_pr_bugs.append({
-                "week": wkey,
-                "week_label": lbl,
-                "recorded_at": snap.get("recorded_at") or "",
-                "total": 0,
-                "by_repo": {},
-                "prs_reviewed": 0,
-                "timing_noise_excluded": 0,
-            })
 
     if not has_any_pr_data:
-        return weekly_mistakes, [], []
+        return weekly_mistakes, [], [], granularity
 
     sorted_repos = sorted(all_repos)
     for bucket in weekly_pr_bugs:
         for rname in sorted_repos:
             bucket["by_repo"].setdefault(rname, 0)
         bucket["total"] = sum(bucket["by_repo"].values())
-    return weekly_mistakes, weekly_pr_bugs, sorted_repos
+    return weekly_mistakes, weekly_pr_bugs, sorted_repos, granularity
 
 
 def build_delta_strip(agg, prev_snap=None):
@@ -643,15 +658,10 @@ def build_delta_strip(agg, prev_snap=None):
     else:
         rev_obj = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else None
         curr_has_rev = bool(rev_obj and safe_int(rev_obj.get("prs_reviewed"), 0) > 0)
-        prev_by_repo, prev_prs, _ = _snap_serious_pr_bugs(prev_snap) if isinstance(prev_snap, dict) else (None, 0, 0)
-        prev_has_rev = prev_by_repo is not None or prev_prs > 0
-        if curr_has_rev or prev_has_rev:
-            curr_pr_catches = (
-                max(0, safe_int(rev_obj.get("real_p0"), 0) + safe_int(rev_obj.get("real_p1"), 0))
-                if curr_has_rev
-                else 0
-            )
-            prev_pr_catches = sum(prev_by_repo.values()) if isinstance(prev_by_repo, dict) else 0
+        prev_by_repo, _prev_prs, _ = _snap_serious_pr_bugs(prev_snap) if isinstance(prev_snap, dict) else (None, 0, 0)
+        if curr_has_rev and isinstance(prev_by_repo, dict):
+            curr_pr_catches = max(0, safe_int(rev_obj.get("real_p0"), 0) + safe_int(rev_obj.get("real_p1"), 0))
+            prev_pr_catches = sum(prev_by_repo.values())
             new_pr_catches = curr_pr_catches - prev_pr_catches
 
     # 3. Verified fixes (strictly implemented_verified count)
@@ -789,6 +799,7 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
             "weekly_mistakes": [],
             "weekly_pr_bugs": [],
             "pr_bug_repos": [],
+            "bucket_granularity": "checkpoint",
             "fixes_timeline": [],
         }
 
@@ -817,7 +828,7 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "fixes_verified": fixes_verified,
     }
 
-    weekly_mistakes, weekly_pr_bugs, pr_bug_repos = _build_weekly_buckets(deduped)
+    weekly_mistakes, weekly_pr_bugs, pr_bug_repos, bucket_granularity = _build_weekly_buckets(deduped)
 
     return {
         "has_history": True,
@@ -828,5 +839,6 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "weekly_mistakes": weekly_mistakes,
         "weekly_pr_bugs": weekly_pr_bugs,
         "pr_bug_repos": pr_bug_repos,
+        "bucket_granularity": bucket_granularity,
         "fixes_timeline": fixes_timeline,
     }
