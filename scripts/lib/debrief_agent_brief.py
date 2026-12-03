@@ -19,6 +19,16 @@ def _clean_text(val):
     return ""
 
 
+def _fmt_top_repos(repos, limit=2):
+    """Format top count-ordered repos with (+N more) when additional repos exist."""
+    items = [str(r).strip() for r in (repos or []) if str(r).strip()]
+    if not items:
+        return ""
+    if len(items) <= limit:
+        return ", ".join(items)
+    return f"{', '.join(items[:limit])} (+{len(items) - limit} more)"
+
+
 def _format_failure_proof(items, limit=2):
     """Format up to `limit` top failure signatures as concise plain text."""
     if not isinstance(items, list):
@@ -83,6 +93,8 @@ def build_agent_brief(agg, syn=None):
     }
     rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
     rev_repo_lbl = ", ".join(rev_repos) if (rev_repos and len(rev_repos) <= 2) else (f"{len(rev_repos)} repos" if rev_repos else "")
+    unans_repos = [str(r).strip() for r in (rev.get("unanswered_repos") or []) if str(r).strip()]
+    unans_repo_lbl = _fmt_top_repos(unans_repos, limit=2) or rev_repo_lbl
 
     def _infer_guard_repo(text):
         low = str(text or "").lower()
@@ -178,11 +190,7 @@ def build_agent_brief(agg, syn=None):
                 prs = ", ".join(pr_refs[:4]) if pr_refs else ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0 / {p1} P1 / {p2} P2" if p0 > 0 else f"{p1} P1 / {p2} P2"
                 cat_repos = [str(r).strip() for r in (crow.get("repos") or []) if str(r).strip()]
-                cat_repo_lbl = (
-                    ", ".join(cat_repos)
-                    if (cat_repos and len(cat_repos) <= 2)
-                    else (f"{len(cat_repos)} repos" if cat_repos else rev_repo_lbl)
-                )
+                cat_repo_lbl = _fmt_top_repos(cat_repos, limit=2) or rev_repo_lbl
                 _add_action(
                     "P0" if p0 > 0 else ("P1" if p1 > 0 else "P2"),
                     "review_escape_guard",
@@ -234,7 +242,13 @@ def build_agent_brief(agg, syn=None):
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
             rec_repo = str(rec.get("repo") or "").strip() or (
-                rev_repo_lbl if tgt.startswith("pre-push ") else (tgt[:-len(" workflow skill")] if tgt.endswith(" workflow skill") else "")
+                unans_repo_lbl
+                if tgt == "pre-push unanswered-thread guard"
+                else (
+                    rev_repo_lbl
+                    if tgt.startswith("pre-push ")
+                    else (tgt[:-len(" workflow skill")] if tgt.endswith(" workflow skill") else "")
+                )
             )
             _add_action("P2", f"skill_{str(rec.get('action') or 'modify').lower()}", tgt, ev_txt, rec.get("suggestion") or "", repo=rec_repo)
 

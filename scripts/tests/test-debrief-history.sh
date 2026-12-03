@@ -1466,6 +1466,231 @@ else
 	no "Fix Round 2 regression suite"
 fi
 
+# ---------------------------------------------------------------------------
+# 8. Regression suite for Issue #66 (live dashboard accuracy fixes #1 & #3)
+# ---------------------------------------------------------------------------
+if python3 -B - "${LIB}" "${TMP}/reg66" "${MULTI_DIR}/agg3.json" <<'PY'
+import json
+import os
+import sys
+
+lib_dir, work, agg3_path = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, lib_dir)
+os.makedirs(work, exist_ok=True)
+
+from debrief_audit import audit_report
+from debrief_history import build_history_model
+from debrief_render import render_html
+from debrief_render_history import render_history_masthead, render_history_panel
+from debrief_reviews import review_escape_stats
+
+# 66-1: Legacy pre-v3 start_snap (None) + measured CP2 + measured now_snap
+#   - clean_prs_pct measured ONLY on now_snap (79.6% on Dec 3) -> baseline_only, renders "79.6%" + "baseline starts Dec 3, 2026"
+#   - skills_self_loaded_pct measured on CP2 & now_snap (100% since Dec 2) -> renders "100% → 100%" + "No change (since Dec 2, 2026)"
+agg_live = json.load(open(agg3_path, encoding="utf-8"))
+live_scope = agg_live["meta"]["scope"]["scope_key"]
+snaps_pre_v3 = [
+    {
+        "snapshot_id": "snap-20261125-100000",
+        "recorded_at": "2026-11-25T10:00:00+00:00",
+        "run_fingerprint": "pre-v3-1",
+        "scope": {"scope_key": live_scope, "since": "2026-11-03", "days": 30, "all_time": False},
+        "kpis": {
+            "top_level_sessions": 10,
+            "total_sessions": 10,
+            "total_errors": 25,
+            "redirect_goal": 10,
+            "review_prs_reviewed": 5,
+            "review_escape_rate_pct": 30.0,
+        },
+    },
+    {
+        "snapshot_id": "snap-20261202-100000",
+        "recorded_at": "2026-12-02T10:00:00+00:00",
+        "run_fingerprint": "v3-2",
+        "scope": {"scope_key": live_scope, "since": "2026-11-03", "days": 30, "all_time": False},
+        "kpis": {
+            "top_level_sessions": 15,
+            "total_sessions": 15,
+            "total_errors": 22,
+            "redirect_goal": 8,
+            "skills_self_loaded_pct": 100.0,
+        },
+    },
+    {
+        "snapshot_id": "snap-20261203-100000",
+        "recorded_at": "2026-12-03T10:00:00+00:00",
+        "run_fingerprint": "v3-3",
+        "scope": {"scope_key": live_scope, "since": "2026-11-03", "days": 30, "all_time": False},
+        "kpis": {
+            "top_level_sessions": 20,
+            "total_sessions": 20,
+            "total_errors": 20,
+            "redirect_goal": 5,
+            "skills_self_loaded_pct": 100.0,
+            "review_prs_reviewed": 475,
+            "clean_prs_pct": 79.6,
+            "serious_pr_bugs": 97,
+        },
+        "review_summary": {
+            "prs_reviewed": 475,
+            "prs_with_serious_escapes": 97,
+            "clean_prs_pct": 79.6,
+            "real_p0": 5,
+            "real_p1": 92,
+            "timing_noise_p1": 0,
+            "weekly_serious_by_repo": {
+                "2026-W36": {"acme/stale-zero": 0},
+                "2026-W45": {"acme/api": 0},
+                "2026-W46": {"acme/api": 3},
+            },
+            "weekly_timing_noise_p1": {"2026-W36": 0, "2026-W45": 0, "2026-W46": 0},
+        },
+    },
+]
+
+h_live = build_history_model(agg_live, snapshots=snaps_pre_v3)
+traj = h_live["trajectory"]
+assert traj["clean_prs_pct"] == {
+    "start": None,
+    "now": 79.6,
+    "delta": None,
+    "improved": None,
+    "baseline_only": True,
+    "baseline_date": "Dec 3, 2026",
+}, traj["clean_prs_pct"]
+assert traj["skills_self_loaded_pct"] == {
+    "start": 100.0,
+    "now": 100.0,
+    "delta": 0.0,
+    "improved": None,
+    "since_date": "Dec 2, 2026",
+}, traj["skills_self_loaded_pct"]
+
+_, mast_kpi = render_history_masthead(agg_live, h_live)
+assert 'data-history-kpi="clean-prs">79.6%<' in mast_kpi, mast_kpi
+assert 'data-history-kpi="skills-self-loaded">100% &rarr; 100%<' in mast_kpi, mast_kpi
+
+panel_live = render_history_panel(h_live)
+assert ">79.6%<" in panel_live, panel_live
+assert "Now 79.6% · baseline starts Dec 3, 2026" in panel_live, panel_live
+assert "No PR reviews synced yet" not in panel_live, panel_live
+assert ">100% &rarr; 100%<" in panel_live, panel_live
+assert "No change (since Dec 2, 2026)" in panel_live, panel_live
+assert "Not measured yet" not in panel_live, panel_live
+
+# Non-zero delta measured since CP2 appends "(since Dec 2, 2026)" cleanly
+snaps_moved = json.loads(json.dumps(snaps_pre_v3))
+snaps_moved[1]["kpis"]["skills_self_loaded_pct"] = 90.0
+snaps_moved[2]["kpis"]["skills_self_loaded_pct"] = 95.0
+h_moved = build_history_model(agg_live, snapshots=snaps_moved)
+panel_moved = render_history_panel(h_moved)
+assert ">90% &rarr; 95%<" in panel_moved and "Up 5 points (since Dec 2, 2026)" in panel_moved, panel_moved
+
+# Full HTML render + debrief audit passes (0 findings), and negative mutants catch masthead/Section-01 drift
+html_live = render_html(agg_live, history=h_live)
+aud_live = audit_report(agg_live, html=html_live)
+assert aud_live["ok"] is True and aud_live["checks_failed"] == 0, aud_live
+
+mut_kpi_drift = html_live.replace('data-history-kpi="clean-prs">79.6%<', 'data-history-kpi="clean-prs">—<', 1)
+assert mut_kpi_drift != html_live
+aud_drift = audit_report(agg_live, html=mut_kpi_drift)
+assert not aud_drift["ok"] and "history_kpi_journey_mismatch" in {f["code"] for f in aud_drift["findings"]}, aud_drift
+
+mut_empty_note = html_live.replace("Now 79.6% · baseline starts Dec 3, 2026", "No PR reviews synced yet", 1)
+assert mut_empty_note != html_live
+aud_empty = audit_report(agg_live, html=mut_empty_note)
+assert not aud_empty["ok"] and "history_measured_metric_empty_note" in {f["code"] for f in aud_empty["findings"]}, aud_empty
+
+# 66-3a: _build_weekly_pr_bugs_from_events drops stale pre-window all-zero week (2026-W36 < 2026-W45)
+# while preserving genuine in-window clean 0 week (2026-W45) and excluding acme/stale-zero from legend
+assert [b["week"] for b in h_live["weekly_pr_bugs"]] == ["2026-W45", "2026-W46"], h_live["weekly_pr_bugs"]
+assert h_live["weekly_pr_bugs"][0]["total"] == 0, h_live["weekly_pr_bugs"][0]
+assert h_live["pr_bug_repos"] == ["acme/api"], h_live["pr_bug_repos"]
+
+# Under all_time=True, pre-window weeks are NOT dropped
+snaps_all_time = json.loads(json.dumps(snaps_pre_v3))
+snaps_all_time[0]["scope"]["all_time"] = True
+h_at = build_history_model(agg_live, snapshots=snaps_all_time)
+assert [b["week"] for b in h_at["weekly_pr_bugs"]] == ["2026-W36", "2026-W45", "2026-W46"], h_at["weekly_pr_bugs"]
+
+# 66-3b: review_escape_stats bounds weekly_serious_by_repo to >= since ISO week (2026-11-03 -> 2026-W45)
+rev_bound_path = os.path.join(work, "rev-bound.json")
+with open(rev_bound_path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "schema_version": 1,
+        "repo": "acme/api",
+        "prs": [
+            {
+                "number": 10,
+                "state": "OPEN",
+                "created_at": "2026-09-01T10:00:00Z",  # 2026-W36 (months before window)
+                "updated_at": "2026-11-20T10:00:00Z",  # recently updated so in rolling --days 30 set
+                "reviews": [{"author": "human", "state": "APPROVED", "reviewer_source": "human"}],
+                "threads": [],
+            },
+            {
+                "number": 11,
+                "state": "MERGED",
+                "merged_at": "2026-11-04T10:00:00Z",  # 2026-W45 (in-window clean 0-bug week!)
+                "created_at": "2026-11-04T09:00:00Z",
+                "updated_at": "2026-11-04T10:00:00Z",
+                "reviews": [{"author": "human", "state": "APPROVED", "reviewer_source": "human"}],
+                "threads": [],
+            },
+            {
+                "number": 12,
+                "state": "MERGED",
+                "merged_at": "2026-11-11T10:00:00Z",  # 2026-W46 (in-window 2 serious bugs)
+                "created_at": "2026-11-11T09:00:00Z",
+                "updated_at": "2026-11-11T10:00:00Z",
+                "reviews": [{"author": "bot", "state": "COMMENTED", "reviewer_source": "reviewd"}],
+                "threads": [
+                    {"severity": "P0", "category": "security-bypass", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
+                    {"severity": "P1", "category": "false-green-proof", "is_timing_noise": False, "reply_count": 1, "is_resolved": True},
+                ],
+            },
+        ],
+    }, fh)
+
+rev_bounded = review_escape_stats([rev_bound_path], since_str="2026-11-03")
+assert "2026-W36" not in rev_bounded["weekly_serious_by_repo"], rev_bounded["weekly_serious_by_repo"]
+assert rev_bounded["weekly_serious_by_repo"] == {
+    "2026-W45": {"acme/api": 0},
+    "2026-W46": {"acme/api": 2},
+}, rev_bounded["weekly_serious_by_repo"]
+assert "2026-W36" not in rev_bounded["weekly_timing_noise_p1"], rev_bounded["weekly_timing_noise_p1"]
+
+# Without since_str (all-time), 2026-W36 remains included
+rev_unbounded = review_escape_stats([rev_bound_path], since_str="")
+assert "2026-W36" in rev_unbounded["weekly_serious_by_repo"], rev_unbounded["weekly_serious_by_repo"]
+PY
+then
+	ok "Issue #66 regressions passed (measured pre-v3 baselines + audit guards, and >= since ISO week PR bucketing)"
+else
+	no "Issue #66 regressions (pre-v3 baselines / >= since ISO week PR bucketing)"
+fi
+
+# Verify CLI `debrief aggregate --since 2026-11-03` wires since_str into weekly_serious_by_repo
+if (
+	AGG_BOUND="${TMP}/reg66/agg-bound.json"
+	bash "${DEBRIEF}" aggregate --since 2026-11-03 --cache-dir "${SINGLE_DIR}/cache" --log "${SINGLE_DIR}/hooks.jsonl" \
+		--skills-dir "${SINGLE_DIR}/skills" --no-auto-repos --no-github-cache \
+		--pr-reviews "${TMP}/reg66/rev-bound.json" --out "${AGG_BOUND}" >/dev/null
+	python3 -B - "${AGG_BOUND}" <<'PY'
+import json, sys
+agg = json.load(open(sys.argv[1], encoding="utf-8"))
+wks = agg["review_escapes"]["weekly_serious_by_repo"]
+assert "2026-W36" not in wks, wks
+assert wks == {"2026-W45": {"acme/api": 0}, "2026-W46": {"acme/api": 2}}, wks
+PY
+)
+then
+	ok "debrief aggregate --since bounds weekly_serious_by_repo to >= since ISO week while keeping clean 0-bug weeks"
+else
+	no "debrief aggregate --since weekly_serious_by_repo bounding"
+fi
+
 echo ""
 echo "PASS test-debrief-history: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]

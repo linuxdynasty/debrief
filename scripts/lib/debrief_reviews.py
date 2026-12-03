@@ -56,24 +56,32 @@ def _pr_first_review_epoch(pr):
     return parse_iso_epoch(derived) if derived else 0.0
 
 
+def _iso_week_from_ts(raw):
+    """Return ISO week key 'YYYY-Www' from an ISO timestamp or YYYY-MM-DD date string, or ''."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    ep = parse_iso_epoch(s)
+    if ep > 0.0:
+        dt = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc)
+        iso_y, iso_w, _ = dt.isocalendar()
+        return f"{iso_y:04d}-W{iso_w:02d}"
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        try:
+            d = datetime.date.fromisoformat(s[:10])
+            iso_y, iso_w, _ = d.isocalendar()
+            return f"{iso_y:04d}-W{iso_w:02d}"
+        except ValueError:
+            return ""
+    return ""
+
+
 def _pr_event_iso_week(pr):
     """Return ISO week key 'YYYY-Www' for a PR from merged_at, created_at, or updated_at."""
     for field in ("merged_at", "created_at", "updated_at"):
-        raw = str(pr.get(field) or "").strip()
-        if not raw:
-            continue
-        ep = parse_iso_epoch(raw)
-        if ep > 0.0:
-            dt = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc)
-            iso_y, iso_w, _ = dt.isocalendar()
-            return f"{iso_y}-W{iso_w:02d}"
-        if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-":
-            try:
-                d = datetime.date.fromisoformat(raw[:10])
-                iso_y, iso_w, _ = d.isocalendar()
-                return f"{iso_y}-W{iso_w:02d}"
-            except ValueError:
-                continue
+        wk = _iso_week_from_ts(pr.get(field))
+        if wk:
+            return wk
     return ""
 
 
@@ -130,6 +138,7 @@ def _finalize_category_rows(by_cat, multi_repo=False, short_counts=None, limit=1
         by_cat.items(),
         key=lambda kv: (-(kv[1]["p0"] * 5 + kv[1]["p1"] * 3 + kv[1]["p2"]), -kv[1]["ungraded"], kv[0]),
     ):
+        repo_counts = d.get("repo_counts") or {}
         rows.append({
             "category": cat,
             "p0": d["p0"],
@@ -140,7 +149,7 @@ def _finalize_category_rows(by_cat, multi_repo=False, short_counts=None, limit=1
             "prs": sorted(d["prs"])[:8],
             "pr_refs": _format_pr_refs(d["pr_entries"], multi_repo=multi_repo, short_counts=short_counts, limit=8),
             "files": [p for p, _ in d["paths"].most_common(3)],
-            "repos": sorted(d["repos"]),
+            "repos": sorted(d["repos"], key=lambda r: (-safe_int(repo_counts.get(r), 0), r)),
             "hint": CATEGORY_HINTS.get(cat, "add a pre-push check or skill rule targeting this defect class"),
         })
     return rows[:limit]
@@ -215,11 +224,12 @@ def _match_pr_sessions(
     return list(matched.values())
 
 
-def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=None):
+def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=None, since_str=""):
     """Aggregate offline PR-review snapshots and join to local sessions/skills."""
     valid_paths = [p for p in (paths or []) if p and os.path.isfile(p)]
     if not valid_paths:
         return None
+    min_week = _iso_week_from_ts(since_str)
 
     prs, sources, seen_pr_keys = [], [], set()
     synced_repos_all = set()
@@ -323,7 +333,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
     joined_prs = unjoined_prs = unblamed_escape_prs = post_review_sessions_excluded = 0
 
     def _new_cat_bucket():
-        return {"p0": 0, "p1": 0, "p2": 0, "ungraded": 0, "repeat": 0, "prs": set(), "pr_entries": set(), "paths": Counter(), "repos": set()}
+        return {"p0": 0, "p1": 0, "p2": 0, "ungraded": 0, "repeat": 0, "prs": set(), "pr_entries": set(), "paths": Counter(), "repos": set(), "repo_counts": Counter()}
 
     def _new_repo_bucket():
         return {
@@ -407,6 +417,8 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
                 cb["paths"][t_path] += 1
             if rslug:
                 cb["repos"].add(rslug)
+                if field_key in ("p0", "p1", "p2"):
+                    cb["repo_counts"][rslug] += 1
             if is_rep_flag:
                 cb["repeat"] += 1
 
@@ -501,7 +513,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
             if r_acc is not None:
                 r_acc["prs_serious_escape"] += 1
         pr_week = _pr_event_iso_week(pr)
-        if pr_week:
+        if pr_week and (not min_week or pr_week >= min_week):
             pr_serious = pr_real_p0 + pr_real_p1
             w_repo = rslug or ("workspace" if pr_serious > 0 else "")
             if w_repo:
@@ -613,6 +625,19 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
                 r_acc["unjoined_prs"] += 1
 
     sorted_rev_repos = sorted(reviewed_repos)
+    unanswered_repos = sorted(
+        (
+            rslug
+            for rslug in sorted_rev_repos
+            if by_repo_acc[rslug]["threads_unanswered"] > 0
+            or by_repo_acc[rslug]["threads_unresolved_merged"] > 0
+        ),
+        key=lambda r: (
+            -by_repo_acc[r]["threads_unanswered"],
+            -by_repo_acc[r]["threads_unresolved_merged"],
+            r,
+        ),
+    )
     multi_repo = len(sorted_rev_repos) > 1
     short_counts = Counter(r.split("/")[-1].strip().lower() for r in sorted_rev_repos)
     cat_rows = _finalize_category_rows(by_cat, multi_repo=multi_repo, short_counts=short_counts, limit=15)
@@ -745,6 +770,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0, active_github_repos=
     return {
         "sources": sources,
         "repos": sorted_rev_repos,
+        "unanswered_repos": unanswered_repos,
         "by_repo": by_repo_out,
         "weekly_serious_by_repo": weekly_serious_out,
         "weekly_timing_noise_p1": weekly_timing_out,

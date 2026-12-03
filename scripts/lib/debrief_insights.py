@@ -266,6 +266,16 @@ def _top_skill_failures(failure_evidence, sk, limit=2):
     return out
 
 
+def _fmt_top_repos(repos, limit=2):
+    """Format top count-ordered repos with (+N more) when additional repos exist."""
+    items = [str(r).strip() for r in (repos or []) if str(r).strip()]
+    if not items:
+        return ""
+    if len(items) <= limit:
+        return ", ".join(items)
+    return f"{', '.join(items[:limit])} (+{len(items) - limit} more)"
+
+
 def _dominant_error_suggestion(ev_fails):
     """Pick an evidence-matched MODIFY suggestion from the dominant non-path failure category."""
     if not ev_fails:
@@ -615,7 +625,6 @@ def build_skill_recommendations(
                 "Have your PR reviewer wait for required CI checks (or mark pending CI non-blocking) so real defects are not buried under timing noise.",
             )
         rev_repos = [str(r).strip() for r in (review_escapes.get("repos") or []) if str(r).strip()]
-        rev_repo_lbl = ", ".join(rev_repos[:2]) if rev_repos else ""
         emitted_cats = 0
         for crow in (review_escapes.get("by_category") or []):
             if emitted_cats >= 3:
@@ -632,7 +641,7 @@ def build_skill_recommendations(
                 prs_lbl = ", ".join(pr_refs[:4]) if pr_refs else ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0, {p1} P1, {p2} P2" if p0 > 0 else f"{p1} P1, {p2} P2"
                 cat_repos = [str(r).strip() for r in (crow.get("repos") or []) if str(r).strip()] or rev_repos
-                repo_str = ", ".join(cat_repos[:2]) if cat_repos else ""
+                repo_str = _fmt_top_repos(cat_repos, limit=2)
                 files_list = [str(f).strip() for f in (crow.get("files") or [])[:3] if str(f).strip()]
                 files_bit = f"; files: {', '.join(files_list)}" if files_list else ""
                 repo_bit = f" in {repo_str}" if (repo_str and files_list) else ""
@@ -654,14 +663,16 @@ def build_skill_recommendations(
         unans_pct = review_escapes.get("unanswered_pct")
         unres_m = safe_int(review_escapes.get("threads_unresolved_on_merged"), 0)
         if (unans_pct is not None and safe_float(unans_pct, 0.0) >= 40.0 and safe_int(review_escapes.get("threads_total"), 0) >= 5) or unres_m >= 5:
-            repo_in = f" in {rev_repo_lbl}" if rev_repo_lbl else ""
+            unans_repos = [str(r).strip() for r in (review_escapes.get("unanswered_repos") or []) if str(r).strip()] or rev_repos
+            unans_repo_lbl = _fmt_top_repos(unans_repos, limit=2)
+            repo_in = f" in {unans_repo_lbl}" if unans_repo_lbl else ""
             add(
                 "create",
                 "pre-push unanswered-thread guard",
                 f"{unans_pct}% of inline PR review threads{repo_in} got zero replies ({unres_m} still open after merge).",
                 "Reply to and resolve every open PR review thread before pushing or merging; optionally block a second git push via hook while P0/P1 threads remain unanswered.",
-                repo=rev_repo_lbl or None,
-                location=(f"Repo: {rev_repo_lbl}" if rev_repo_lbl else None),
+                repo=unans_repo_lbl or None,
+                location=(f"Repo: {unans_repo_lbl}" if unans_repo_lbl else None),
             )
 
     # 2. CREATE: active repos with many skill-less MAIN sessions + unattributed friction (skip repos with established kits).

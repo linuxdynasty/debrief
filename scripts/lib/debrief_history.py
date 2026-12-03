@@ -400,6 +400,16 @@ def _snapshot_week_coverage(snap, wkey):
 
 def _build_weekly_pr_bugs_from_events(deduped):
     """Merge true per-PR event-week serious P0/P1 counts across snapshots without double-counting."""
+    min_week = None
+    if deduped:
+        first_scope = deduped[0].get("scope") if isinstance(deduped[0].get("scope"), dict) else {}
+        if not first_scope.get("all_time"):
+            since_raw = first_scope.get("since")
+            if since_raw:
+                wk, _ = _iso_week_key(since_raw)
+                if wk:
+                    min_week = wk
+
     best_cell = {}   # (wkey, repo) -> ((coverage_s, snap_idx), count)
     best_noise = {}  # wkey -> ((coverage_s, snap_idx), noise_count)
     all_weeks = set()
@@ -410,6 +420,8 @@ def _build_weekly_pr_bugs_from_events(deduped):
         if not wk_map:
             continue
         for wkey, rmap in wk_map.items():
+            if min_week and wkey < min_week and sum(rmap.values()) == 0:
+                continue
             all_weeks.add(wkey)
             cov = _snapshot_week_coverage(snap, wkey)
             rank = (round(cov, 1), idx)
@@ -444,6 +456,21 @@ def _build_weekly_pr_bugs_from_events(deduped):
     return weekly_pr_bugs, sorted_repos
 
 
+def _earliest_measured(deduped, extractor_fn):
+    """Return (earliest_val, earliest_snap, measured_count) for the first snapshot with a non-None value."""
+    earliest_val = None
+    earliest_snap = None
+    measured_count = 0
+    for snap in deduped or []:
+        val = extractor_fn(snap)
+        if val is not None:
+            measured_count += 1
+            if earliest_snap is None:
+                earliest_val = val
+                earliest_snap = snap
+    return earliest_val, earliest_snap, measured_count
+
+
 def _trajectory_metric(start_val, now_val, lower_is_better=True, decimals=2):
     s = (round(float(start_val), decimals) + 0.0) if start_val is not None else None
     n = (round(float(now_val), decimals) + 0.0) if now_val is not None else None
@@ -455,6 +482,29 @@ def _trajectory_metric(start_val, now_val, lower_is_better=True, decimals=2):
     else:
         improved = (delta < 0.0) if lower_is_better else (delta > 0.0)
     return {"start": s, "now": n, "delta": delta, "improved": improved}
+
+
+def _measured_trajectory_metric(deduped, extractor_fn, lower_is_better=True, decimals=2):
+    """Build a Start->Now trajectory metric using the earliest measured checkpoint when deduped[0] is unmeasured."""
+    if not deduped:
+        return _trajectory_metric(None, None, lower_is_better=lower_is_better, decimals=decimals)
+    start_snap = deduped[0]
+    now_snap = deduped[-1]
+    now_val = extractor_fn(now_snap)
+    earliest_val, earliest_snap, _ = _earliest_measured(deduped, extractor_fn)
+    if now_val is None:
+        return _trajectory_metric(None, None, lower_is_better=lower_is_better, decimals=decimals)
+    if earliest_snap is now_snap:
+        metric = _trajectory_metric(None, now_val, lower_is_better=lower_is_better, decimals=decimals)
+        metric["baseline_only"] = True
+        bdate = format_human_date(now_snap.get("recorded_at"))
+        metric["baseline_date"] = bdate or None
+        return metric
+    metric = _trajectory_metric(earliest_val, now_val, lower_is_better=lower_is_better, decimals=decimals)
+    if earliest_snap is not start_snap:
+        sdate = format_human_date(earliest_snap.get("recorded_at"))
+        metric["since_date"] = sdate or None
+    return metric
 
 
 def _format_impact_from_metric(metric, status):
@@ -960,17 +1010,17 @@ def build_history_model(agg, reports_dir=None, snapshots=None, current_snap=None
         "tracking_since": format_human_date(start_snap.get("recorded_at")) or "Start",
         "latest_date": format_human_date(now_snap.get("recorded_at")) or "Now",
         "checkpoints": len(deduped),
-        "errors_per_chat": _trajectory_metric(
-            _snap_errors_per_chat(start_snap), _snap_errors_per_chat(now_snap), lower_is_better=True, decimals=2
+        "errors_per_chat": _measured_trajectory_metric(
+            deduped, _snap_errors_per_chat, lower_is_better=True, decimals=2
         ),
-        "redirects_per_chat": _trajectory_metric(
-            _snap_redirects_per_chat(start_snap), _snap_redirects_per_chat(now_snap), lower_is_better=True, decimals=2
+        "redirects_per_chat": _measured_trajectory_metric(
+            deduped, _snap_redirects_per_chat, lower_is_better=True, decimals=2
         ),
-        "clean_prs_pct": _trajectory_metric(
-            _snap_clean_prs_pct(start_snap), _snap_clean_prs_pct(now_snap), lower_is_better=False, decimals=1
+        "clean_prs_pct": _measured_trajectory_metric(
+            deduped, _snap_clean_prs_pct, lower_is_better=False, decimals=1
         ),
-        "skills_self_loaded_pct": _trajectory_metric(
-            _snap_skills_self_loaded_pct(start_snap), _snap_skills_self_loaded_pct(now_snap), lower_is_better=False, decimals=1
+        "skills_self_loaded_pct": _measured_trajectory_metric(
+            deduped, _snap_skills_self_loaded_pct, lower_is_better=False, decimals=1
         ),
         "fixes_verified": fixes_verified,
     }
