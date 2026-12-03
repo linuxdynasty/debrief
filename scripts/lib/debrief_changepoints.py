@@ -464,6 +464,9 @@ def latest_changepoint_epoch(changepoints, loaded_skills=None):
     for r_hc in (changepoints.get("hooks_by_repo") or {}).values():
         if isinstance(r_hc, dict) and r_hc.get("edited_epoch"):
             eps.append(r_hc["edited_epoch"])
+    ghc = changepoints.get("global_hooks")
+    if isinstance(ghc, dict) and ghc.get("edited_epoch"):
+        eps.append(ghc["edited_epoch"])
     return max(eps) if eps else None
 
 
@@ -676,6 +679,7 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
             "skills": {},
             "hooks": None,
             "hooks_by_repo": {},
+            "global_hooks": None,
             "summary": {
                 "skills_edited_in_window": 0, "improved": 0, "awaiting_data": 0,
                 "insufficient_baseline": 0, "unchanged": 0, "regressed": 0,
@@ -847,6 +851,8 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
     if hooks_by_repo_out:
         best_h = max(hooks_by_repo_out.values(), key=lambda x: (x.get("edited_epoch") or 0.0, str(x.get("repo") or "")))
         hooks_out = best_h
+        if global_hooks_out is not None and (global_hooks_out.get("edited_epoch") or 0.0) > (best_h.get("edited_epoch") or 0.0):
+            hooks_out = global_hooks_out
     elif global_hooks_out is not None:
         hooks_out = global_hooks_out
     elif isinstance(changepoints.get("hooks"), dict) and not hooks_by_repo_raw:
@@ -858,6 +864,7 @@ def compute_changepoint_impact(metas_values, hook_events, skill_sizes, changepoi
         "skills": skills_out,
         "hooks": hooks_out,
         "hooks_by_repo": hooks_by_repo_out,
+        "global_hooks": global_hooks_out,
         "summary": {
             "skills_edited_in_window": len(skills_out),
             "improved": counts["improved"],
@@ -877,7 +884,8 @@ def render_changepoint_card(agg):
     skills = cp.get("skills") or {}
     hooks = cp.get("hooks")
     hooks_by_repo = cp.get("hooks_by_repo") if isinstance(cp.get("hooks_by_repo"), dict) else {}
-    if not skills and not hooks and not hooks_by_repo:
+    global_hooks = cp.get("global_hooks") if isinstance(cp.get("global_hooks"), dict) else None
+    if not skills and not hooks and not hooks_by_repo and not global_hooks:
         return ""
     # Verdicts are mono uppercase text with a colour, never a filled pill.
     badges = {
@@ -903,8 +911,11 @@ def render_changepoint_card(agg):
         scope_bits = []
         if h_harnesses and (not all_harnesses or set(h_harnesses) < all_harnesses):
             scope_bits.append(f'{", ".join(h_harnesses)} only')
-        if show_repo and hinfo.get("repo"):
-            scope_bits.append(str(hinfo["repo"]))
+        if show_repo:
+            if hinfo.get("repo"):
+                scope_bits.append(str(hinfo["repo"]))
+            elif hinfo.get("scope") == "global":
+                scope_bits.append("global")
         h_scope = f' <span class="meta-sub">({_e(" · ".join(scope_bits))})</span>' if scope_bits else ""
         rows.append(
             f'<tr><td><strong>hooks/</strong>{h_scope}</td>'
@@ -914,9 +925,11 @@ def render_changepoint_card(agg):
             f'<td><span class="verdict" style="color:{fg}">{_e(lbl)}</span></td></tr>'
         )
 
-    if len(hooks_by_repo) > 1:
+    if len(hooks_by_repo) > 1 or (hooks_by_repo and global_hooks):
         for rname in sorted(hooks_by_repo):
             _append_hook_row(hooks_by_repo[rname], show_repo=True)
+        if global_hooks:
+            _append_hook_row(global_hooks, show_repo=True)
     elif hooks:
         _append_hook_row(hooks, show_repo=False)
     for sk, info in sorted(skills.items()):

@@ -277,6 +277,10 @@ function initReviewRepoFilter() {
   const kpisEl = card.querySelector('[data-review-kpis]');
   const catsEl = card.querySelector('[data-review-cats]');
   const skillsEl = card.querySelector('[data-review-skills]');
+  const footEl = card.querySelector('[data-review-foot]');
+  const footMainEl = footEl ? footEl.querySelector('[data-review-foot-main]') : null;
+  const footCovEl = footEl ? footEl.querySelector('[data-review-foot-cov]') : null;
+  const footCovText = footCovEl ? footCovEl.textContent : '';
 
   const mkEl = (tag, cls, txt) => {
     const el = document.createElement(tag);
@@ -385,6 +389,22 @@ function initReviewRepoFilter() {
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
         skillsEl.appendChild(wrap);
+      }
+    }
+    if (footEl) {
+      const srcObj = (sl.by_reviewer_source && typeof sl.by_reviewer_source === 'object') ? sl.by_reviewer_source : {};
+      const srcChips = Object.entries(srcObj)
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .map(kv => kv[0] + ': ' + kv[1])
+        .join(', ');
+      const mainText = 'Reviewers observed: ' + (srcChips || 'none') +
+        ' \u00b7 Joined to local sessions: ' + (sl.joined_prs || 0) + '/' + (sl.prs_reviewed || 0) +
+        ' PRs (by branch or commit SHA). ' +
+        'CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.';
+      if (footMainEl) {
+        footMainEl.textContent = mainText;
+      } else {
+        footEl.textContent = mainText + footCovText;
       }
     }
   };

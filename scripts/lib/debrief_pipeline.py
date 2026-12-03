@@ -14,6 +14,7 @@ from debrief_aggregate import (  # noqa: E402
 )
 from debrief_common import (  # noqa: E402
     META_SCHEMA_VERSION,
+    VALID_HARNESSES,
     atomic_write_json,
     configure_aliases,
     default_cache_dir,
@@ -631,12 +632,14 @@ def cmd_sample_routing(args):
             f = read_json(os.path.join(facets_dir, k + ".json"))
             if f:
                 facets[k] = f
+    has_narrowing_scope = bool(len(harnesses) < len(VALID_HARNESSES))
     repo_res = resolve_repos(
         metas=metas,
         explicit_repos=args.repo or [],
         no_auto_repos=bool(getattr(args, "no_auto_repos", False)),
         min_repo_sessions=getattr(args, "min_repo_sessions", DEFAULT_MIN_REPO_SESSIONS),
         max_repos=getattr(args, "max_repos", DEFAULT_MAX_REPOS),
+        has_narrowing_scope=has_narrowing_scope,
         project_filter=args.project or "",
     )
     cached_rev, _ = ([], []) if args.no_github_cache else discover_cached_github_files_for_resolved(repo_res, cache_dir=cache_dir)

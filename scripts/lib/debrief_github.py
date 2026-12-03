@@ -17,6 +17,7 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_common import (  # noqa: E402
+    VALID_HARNESSES,
     atomic_write_json,
     canon_skill,
     default_cache_dir,
@@ -265,14 +266,27 @@ def is_cache_fresh(rev_path, requested_days=30, all_time=False, since_str="", no
         return True, cached
 
     req_since = str(since_str or "").strip()
+    req_days = max(1, safe_int(requested_days, 30))
     cached_since = str(cached.get("since") or "").strip()
-    if req_since:
-        if cached_since and cached_since <= req_since:
+    if cached_since:
+        if req_since:
+            eff_req_since = req_since
+        elif now_epoch is None:
+            eff_req_since, _ = resolve_since(since_str="", days=req_days)
+        else:
+            cutoff_dt = (
+                datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+                - datetime.timedelta(days=req_days)
+            ).replace(hour=0, minute=0, second=0, microsecond=0)
+            eff_req_since = cutoff_dt.date().isoformat()
+        if cached_since <= eff_req_since:
             return True, cached
         return False, None
 
+    if req_since:
+        return False, None
+
     cached_days = safe_int(cached.get("days"), 0)
-    req_days = max(1, safe_int(requested_days, 30))
     if cached_days >= req_days:
         return True, cached
     return False, None
@@ -597,9 +611,14 @@ def sync_github_repo(
     if all_time:
         eff_since_str, since_ep, stored_days = "", 0.0, None
     else:
-        eff_days = max(1, safe_int(days, 30))
-        eff_since_str, since_ep = resolve_since(since_str=since_str, days=eff_days)
-        stored_days = eff_days
+        raw_since = str(since_str or "").strip()
+        if raw_since:
+            eff_since_str, since_ep = resolve_since(since_str=raw_since, days=days)
+            stored_days = None
+        else:
+            eff_days = max(1, safe_int(days, 30))
+            eff_since_str, since_ep = resolve_since(since_str="", days=eff_days)
+            stored_days = eff_days
 
     prs, cursor = [], None
     page_size = min(40, max(1, limit))
@@ -757,6 +776,7 @@ def cmd_sync_github(args):
                 metas, specs, include_children=not bool(getattr(args, "no_children", False))
             )
 
+    has_narrowing_scope = bool(explicit_sessions or len(harnesses) < len(VALID_HARNESSES))
     repo_res = resolve_repos(
         metas=metas,
         explicit_repos=explicit_repos,
@@ -765,7 +785,7 @@ def cmd_sync_github(args):
         min_repo_sessions=min_repo_sessions,
         max_repos=max_repos,
         cwd=getattr(args, "current_cwd", "") or None,
-        has_narrowing_scope=explicit_sessions,
+        has_narrowing_scope=has_narrowing_scope,
         project_filter=project_filter,
     )
     slugs = list(dict.fromkeys(repo_res.get("gh_slugs") or []))
@@ -792,7 +812,7 @@ def cmd_sync_github(args):
         default_rev, default_pc = cache_paths_for_slug(slug, cache_dir)
         rev_p = out_rev if (len(slugs) == 1 and out_rev) else default_rev
         pc_p = out_pc if (len(slugs) == 1 and out_pc) else default_pc
-        if not force and not out_rev:
+        if not force and not out_rev and not out_pc:
             fresh, cached = is_cache_fresh(
                 rev_p,
                 requested_days=eff_days or 30,

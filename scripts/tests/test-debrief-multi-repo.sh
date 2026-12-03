@@ -646,6 +646,7 @@ slices = json.loads(m_sl.group(1))
 assert set(slices.keys()) == {"__all__", "acme/alpha-app", "acme/beta-app"}, slices.keys()
 assert '<span class="pr-badge">alpha-app#101</span>' in html_m
 assert '<span class="pr-badge">beta-app#201</span>' in html_m
+assert "data-review-foot-main" in html_m and "data-review-foot-cov" in html_m
 assert "Coverage: 2 of 3 active GitHub repos synced; missing: acme/gamma-unsynced." in html_m
 PY
 )
@@ -653,6 +654,163 @@ then
 	ok "multi-repo E2E reviews, Agent Brief per-category repo tags, dashboard surfaces, snapshot invariants, and 0-finding audit"
 else
 	no "multi-repo E2E reviews, Agent Brief per-category repo tags, dashboard surfaces, snapshot invariants, and 0-finding audit"
+fi
+
+# 6. Adversarial regression guards:
+#    - session_matches_repo_slug cross-repo prefix & cross-org rejection
+#    - is_cache_fresh --since vs --days window coverage & --out-papercuts bypass
+#    - _decode_encoded_tail symlink-loop & pathological backtracking time bounds
+#    - --harness narrowing scope excludes unrelated $PWD repo (aggregate + sync-github)
+#    - bare local repo + 2 linked worktrees share identical canonical_id
+#    - compute_changepoint_impact preserves global_hooks alongside repo-local hooks
+APP_BASE="${REPOS_ROOT}/app"
+APP_WEB="${REPOS_ROOT}/app-web"
+OTHERORG_APP="${REPOS_ROOT}/otherorg/app"
+init_repo "${APP_BASE}" "https://github.com/acme/app.git"
+init_repo "${APP_WEB}" "https://github.com/acme/app-web.git"
+init_repo "${OTHERORG_APP}" "https://github.com/otherorg/app.git"
+
+BARE_WT_2="${REPOS_ROOT}/bare-svc-wt-2"
+git -C "${BARE_REPO}" worktree add -q -b feat/wt2 "${BARE_WT_2}" main
+
+SYMLOOP_DIR="${TMP}/symloop"
+mkdir -p "${SYMLOOP_DIR}"
+ln -s . "${SYMLOOP_DIR}/a"
+ln -s . "${SYMLOOP_DIR}/a-a"
+
+GLOBAL_HOOKS_DIR="${HOME}/.claude/hooks"
+mkdir -p "${GLOBAL_HOOKS_DIR}"
+printf '#!/usr/bin/env bash\nexit 0\n' >"${GLOBAL_HOOKS_DIR}/global-guard.sh"
+T_GLOBAL_HOOK="$((T_EDIT + 3600))"
+python3 -B -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]), int(sys.argv[2])))' "${GLOBAL_HOOKS_DIR}/global-guard.sh" "${T_GLOBAL_HOOK}"
+
+if (
+	export PATH="${FAKE_BIN}:${PATH}"
+	export GH_CALLS_LOG="${GH_CALLS}"
+
+	# 6a. sync-github --since (1d ago) stores days=None and is NOT fresh for --days 30;
+	#     --out-papercuts writes file even when default review cache is fresh!
+	YESTERDAY="$(python3 -B -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).date().isoformat())')"
+	SYNC_REG_CACHE="${TMP}/sync-reg-cache"
+	mkdir -p "${SYNC_REG_CACHE}/meta"
+	: >"${GH_CALLS}"
+	out_since="$(cd "${NON_REPO}" && bash "${DEBRIEF}" sync-github --since "${YESTERDAY}" --cache-dir "${SYNC_REG_CACHE}" --repo "${ALPHA}" --best-effort)"
+	: >"${GH_CALLS}"
+	out_30d="$(cd "${NON_REPO}" && bash "${DEBRIEF}" sync-github --days 30 --cache-dir "${SYNC_REG_CACHE}" --repo "${ALPHA}" --best-effort)"
+	calls_30d="$(wc -l <"${GH_CALLS}" | tr -d ' ')"
+
+	# Now 30d default cache is fresh; passing --out-papercuts alone MUST still write the file!
+	OUT_PC_ONLY="${TMP}/custom-papercuts.json"
+	: >"${GH_CALLS}"
+	out_pc="$(cd "${NON_REPO}" && bash "${DEBRIEF}" sync-github --days 30 --cache-dir "${SYNC_REG_CACHE}" --repo "${ALPHA}" --out-papercuts "${OUT_PC_ONLY}" --best-effort)"
+
+	# 6b. Running aggregate / sync-github with --harness codex from $PWD=ALPHA (claude-only) MUST exclude alpha!
+	AGG_CODEX="${TMP}/agg-codex-pwd.json"
+	(cd "${ALPHA}" && bash "${DEBRIEF}" aggregate --days 30 --harness codex --cache-dir "${SYNC_CACHE}" --log "${E2E_LOG}" --out "${AGG_CODEX}" >/dev/null)
+	out_sync_codex="$(cd "${ALPHA}" && bash "${DEBRIEF}" sync-github --days 30 --harness codex --cache-dir "${SYNC_CACHE}" --best-effort)"
+
+	python3 -B - "${LIB}" "${APP_BASE}" "${APP_WEB}" "${OTHERORG_APP}" "${BARE_REPO}" "${BARE_WT}" "${BARE_WT_2}" "${SYMLOOP_DIR}" "${SYNC_REG_CACHE}" "${OUT_PC_ONLY}" "${out_since}" "${out_30d}" "${calls_30d}" "${out_pc}" "${AGG_CODEX}" "${out_sync_codex}" "${ALPHA}" "${T_EDIT}" "${T_GLOBAL_HOOK}" <<'PY'
+import datetime, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import debrief_repos as dr
+import debrief_github as gh
+from debrief_changepoints import compute_changepoint_impact, discover_changepoints
+
+(
+    app_base, app_web, otherorg_app, bare_repo, bare_wt1, bare_wt2,
+    symloop_dir, sync_reg_cache, out_pc_only, out_since_s, out_30d_s,
+    calls_30d_s, out_pc_s, agg_codex_p, out_sync_codex_s, alpha, t_edit_s, t_gh_s,
+) = sys.argv[2:20]
+t_edit, t_gh = int(t_edit_s), int(t_gh_s)
+dr.clear_caches()
+
+# (1) session_matches_repo_slug rejects acme/app-web and otherorg/app when matching acme/app
+assert dr.session_matches_repo_slug({"project": app_base}, "acme/app") is True
+assert dr.session_matches_repo_slug({"project": app_web}, "acme/app") is False
+assert dr.session_matches_repo_slug({"project": otherorg_app}, "acme/app") is False
+# Deleted-checkout fallback also rejects prefix collisions (app-web, app_docs) while allowing worktree suffixes
+assert dr.session_matches_repo_slug({"project": "/Users/nobody/deleted/app-web"}, "acme/app") is False
+assert dr.session_matches_repo_slug({"project": "/Users/nobody/deleted/app_docs"}, "acme/app") is False
+assert dr.session_matches_repo_slug({"project": "/Users/nobody/deleted/app-wt-fix"}, "acme/app") is True
+assert dr.session_matches_repo_slug({"project": "/Users/nobody/deleted/app/.claude/worktrees/feat"}, "acme/app") is True
+
+# (2) is_cache_fresh window coverage: --since (1d ago) is NOT fresh for --days 30
+rev_p, _ = gh.cache_paths_for_slug("acme/alpha-app", sync_reg_cache)
+o_since = json.loads(out_since_s)
+o_30d = json.loads(out_30d_s)
+o_pc = json.loads(out_pc_s)
+assert o_since["repos"][0]["status"] == "synced", o_since
+assert o_30d["repos"][0]["status"] == "synced" and int(calls_30d_s) > 0, (o_30d, calls_30d_s)
+assert o_pc["repos"][0]["status"] == "synced" and os.path.isfile(out_pc_only), (o_pc, out_pc_only)
+
+# Direct unit check of is_cache_fresh with --since 1d ago -> days=None vs --days 30
+tmp_rev = os.path.join(sync_reg_cache, "since-unit.reviews.json")
+now_utc = datetime.datetime.now(datetime.timezone.utc)
+yday = (now_utc - datetime.timedelta(days=1)).date().isoformat()
+with open(tmp_rev, "w", encoding="utf-8") as fh:
+    json.dump({
+        "schema_version": 1, "repo": "acme/alpha-app",
+        "synced_at": now_utc.isoformat(), "since": yday, "days": None, "all_time": False, "prs": [],
+    }, fh)
+fresh_30, _ = gh.is_cache_fresh(tmp_rev, requested_days=30, all_time=False, since_str="")
+fresh_1, _ = gh.is_cache_fresh(tmp_rev, requested_days=1, all_time=False, since_str="")
+assert fresh_30 is False, "1-day --since cache must NOT satisfy --days 30"
+assert fresh_1 is True, "1-day --since cache should satisfy --days 1"
+
+# (3) _decode_encoded_tail terminates fast on symlink loops AND pathological custom isdir_fn
+loop_prefix = os.path.realpath(symloop_dir).lstrip("/").replace("/", "-")
+loop_body = loop_prefix + "-" + "-".join(["a"] * 40) + "-missing"
+t0 = time.monotonic()
+res_loop = dr._decode_encoded_tail(loop_body, os.path.isdir, allow_listdir=True)
+dt_loop = time.monotonic() - t0
+assert res_loop == "" and dt_loop < 2.0, (res_loop, dt_loop)
+
+patho_body = "-".join(["a"] * 40) + "-missing"
+t1 = time.monotonic()
+res_patho = dr._decode_encoded_tail(patho_body, lambda p: not p.endswith("missing"), allow_listdir=False)
+dt_patho = time.monotonic() - t1
+assert res_patho == "" and dt_patho < 2.0, (res_patho, dt_patho)
+
+# (4) --harness codex from $PWD=alpha (claude-only) excludes alpha in BOTH aggregate & sync-github
+agg_codex = json.load(open(agg_codex_p, encoding="utf-8"))
+codex_repo_ids = [r["canonical_id"] for r in agg_codex["meta"]["resolved_repos"]]
+assert codex_repo_ids == ["acme/beta-app"], codex_repo_ids
+sync_codex = json.loads(out_sync_codex_s)
+assert [r["repo"] for r in sync_codex["repos"]] == ["acme/beta-app"], sync_codex
+
+# (5) Bare repo and two linked worktrees share the exact same canonical_id
+g_bare = dr.resolve_git_repo(bare_repo)
+g_wt1 = dr.resolve_git_repo(bare_wt1)
+g_wt2 = dr.resolve_git_repo(bare_wt2)
+assert g_bare and g_wt1 and g_wt2, (g_bare, g_wt1, g_wt2)
+assert g_bare["canonical_id"] == g_wt1["canonical_id"] == g_wt2["canonical_id"], (g_bare, g_wt1, g_wt2)
+assert os.path.realpath(g_wt1["path"]) == os.path.realpath(bare_wt1)
+assert os.path.realpath(g_wt2["path"]) == os.path.realpath(bare_wt2)
+
+# (6) compute_changepoint_impact preserves global_hooks alongside repo-local hooks
+cp_raw = discover_changepoints(repo_paths=[alpha])
+t_pre = t_edit - 3 * 86400
+t_post = t_gh + 3600
+metas_gh = []
+for i in range(6):
+    metas_gh.append({
+        "id": f"gh-pre-{i}", "harness": "claude", "project": alpha,
+        "first_epoch": t_pre, "last_epoch": t_pre + 60, "hook_health": {"failed": {"guard.sh": 2}},
+    })
+    metas_gh.append({
+        "id": f"gh-post-{i}", "harness": "claude", "project": alpha,
+        "first_epoch": t_post, "last_epoch": t_post + 60, "hook_health": {},
+    })
+cp_res = compute_changepoint_impact(metas_gh, [], {}, cp_raw)
+assert cp_res["hooks_by_repo"], cp_res
+assert cp_res["global_hooks"] is not None and cp_res["global_hooks"]["scope"] == "global", cp_res
+assert cp_res["hooks"]["scope"] == "global", cp_res["hooks"]
+PY
+)
+then
+	ok "adversarial regressions: slug isolation, since/days TTL & out-papercuts, decode bounds, harness PWD scope, bare canonical_id, global_hooks"
+else
+	no "adversarial regressions: slug isolation, since/days TTL & out-papercuts, decode bounds, harness PWD scope, bare canonical_id, global_hooks"
 fi
 
 printf '\ndebrief-multi-repo: %s passed, %s failed\n' "${PASS}" "${FAIL}"

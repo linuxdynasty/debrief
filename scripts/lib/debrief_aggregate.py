@@ -214,6 +214,7 @@ def cmd_aggregate(args):
     no_auto_repos = bool(getattr(args, "no_auto_repos", False))
     min_repo_sessions = getattr(args, "min_repo_sessions", DEFAULT_MIN_REPO_SESSIONS)
     max_repos = getattr(args, "max_repos", DEFAULT_MAX_REPOS)
+    has_narrowing_scope = bool(explicit_sessions or len(harnesses) < len(VALID_HARNESSES))
     repo_res = resolve_repos(
         metas=metas,
         explicit_repos=explicit_repos,
@@ -221,7 +222,7 @@ def cmd_aggregate(args):
         min_repo_sessions=min_repo_sessions,
         max_repos=max_repos,
         cwd=getattr(args, "current_cwd", "") or None,
-        has_narrowing_scope=explicit_sessions,
+        has_narrowing_scope=has_narrowing_scope,
         project_filter=args.project or "",
     )
     repo_paths = list(repo_res.get("repo_paths") or [])

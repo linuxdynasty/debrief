@@ -115,12 +115,16 @@ def _cached_subdirs(cur_dir):
     return entries
 
 
-def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True):
+_MAX_DECODE_STEPS = 4096
+
+
+def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True, max_steps=_MAX_DECODE_STEPS):
     """Backtracking decode of hyphen-encoded absolute path body (without leading '-')."""
     if not rest:
         return ""
     n = len(rest)
     dead = set()
+    steps = 0
 
     def _boundaries(start):
         pts = [i for i in range(start + 1, n) if rest[i] == "-"]
@@ -128,10 +132,22 @@ def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True):
         pts.reverse()  # longest match first
         return pts
 
+    def _state_key(cur_dir, idx):
+        if allow_listdir:
+            try:
+                return (os.path.realpath(cur_dir), idx)
+            except OSError:
+                return (cur_dir, idx)
+        return (cur_dir, idx)
+
     def _walk(cur_dir, idx):
+        nonlocal steps
+        if steps >= max_steps:
+            return None
+        steps += 1
         if idx >= n:
             return cur_dir if isdir_fn(cur_dir) else None
-        state = (cur_dir, idx)
+        state = _state_key(cur_dir, idx)
         if state in dead:
             return None
 
@@ -140,6 +156,8 @@ def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True):
             dot_start = idx + 1
             if dot_start < n:
                 for j in _boundaries(dot_start):
+                    if steps >= max_steps:
+                        return None
                     seg = rest[dot_start:j]
                     if not seg or seg.startswith("-"):
                         continue
@@ -153,6 +171,8 @@ def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True):
         # 2. Standard hyphen-joined directory names (e.g. personal-repos, my-app)
         if rest[idx] != "-":
             for j in _boundaries(idx):
+                if steps >= max_steps:
+                    return None
                 seg = rest[idx:j]
                 if not seg:
                     continue
@@ -177,11 +197,14 @@ def _decode_encoded_tail(rest, isdir_fn, allow_listdir=True):
                     matches.append((len(enc), entry, idx + len(enc) + 1))
             matches.sort(key=lambda x: (-x[0], x[1]))
             for _, entry, nxt in matches:
+                if steps >= max_steps:
+                    return None
                 res = _walk(os.path.join(cur_dir, entry), nxt)
                 if res is not None:
                     return res
 
-        dead.add(state)
+        if steps < max_steps:
+            dead.add(state)
         return None
 
     return _walk("/", 0) or ""
@@ -343,7 +366,8 @@ def resolve_git_repo(path):
             toplevel = ""
 
     # Standard repo or linked worktree of a standard repo: common dir ends with /.git
-    if os.path.basename(abs_common) == ".git" and not is_bare:
+    is_standard = os.path.basename(abs_common) == ".git" and not is_bare
+    if is_standard:
         main_root = os.path.dirname(abs_common)
         canonical_root = main_root if os.path.isdir(main_root) else (toplevel or real)
         short_name = os.path.basename(canonical_root.rstrip(os.sep)) or canonical_root
@@ -362,8 +386,10 @@ def resolve_git_repo(path):
     if slug:
         short_name = slug.split("/")[-1]
         canon_id = slug
-    else:
+    elif is_standard:
         canon_id = _redact_home_path(canonical_root)
+    else:
+        canon_id = _redact_home_path(abs_common)
 
     info = {
         "path": canonical_root,
@@ -537,7 +563,10 @@ def session_matches_repo_slug(meta, repo_slug, require_project=False):
     if not raw_paths:
         return not require_project
 
-    # 1. Exact GitHub slug match when a local git checkout resolves cleanly
+    # 1. Exact GitHub slug / git repo check when a local git checkout resolves cleanly.
+    #    If a path resolves to a real local git repo with a non-matching GitHub slug,
+    #    definitively reject that path (never fall through to loose name-matching).
+    fallback_paths = []
     for raw in raw_paths:
         decoded = decode_claude_project_path(raw)
         if decoded:
@@ -549,20 +578,21 @@ def session_matches_repo_slug(meta, repo_slug, require_project=False):
                         return True
                     continue
                 g_name = str(ginfo.get("name") or "").strip().lower()
-                if g_name == repo_name or g_name.startswith(repo_name + "-") or g_name.startswith(repo_name + "_"):
+                if g_name == repo_name:
                     return True
+                continue
+        fallback_paths.append(raw)
 
-    # 2. Normalized path/name fallback (handles Claude-encoded paths, .claude/worktrees/*, deleted checkouts)
-    for raw in raw_paths:
+    # 2. Deleted-checkout / unresolved path fallback (exact normalized repo name only).
+    for raw in fallback_paths:
         norm = normalize_repo_name(raw).strip().lower()
-        if norm and norm not in SYNTHETIC_REPOS:
-            if norm == repo_name or norm.startswith(repo_name + "-") or norm.startswith(repo_name + "_"):
-                return True
+        if norm and norm not in SYNTHETIC_REPOS and norm == repo_name:
+            return True
         # Also handle temp-path test checkouts (e.g. /tmp/tmp.xxx/demo) where normalize_repo_name returns scratch
         if "/" in raw:
             cleaned = _SLASH_SIBLING_WT_RE.sub("", _SLASH_WT_DIR_RE.sub("", raw.rstrip("/"))).rstrip("/")
             base = _WT_SUFFIX_RE.sub("", os.path.basename(cleaned)).strip("-_").lower()
-            if base == repo_name or base.startswith(repo_name + "-") or base.startswith(repo_name + "_"):
+            if base == repo_name:
                 return True
     return False
 

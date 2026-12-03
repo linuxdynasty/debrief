@@ -272,12 +272,15 @@ def render_review_escapes_card(agg):
         else:
             cov_line = f' &middot; Coverage: {synced_n} of {active_n} active GitHub repos synced.'
 
+    cov_span = f'<span data-review-foot-cov>{cov_line}</span>' if cov_line else ""
     meta_note = (
         f'<div class="chart-foot" data-review-foot>'
+        f'<span data-review-foot-main>'
         f'Reviewers observed: {_e(src_chips or "none")} &middot; '
         f'Joined to local sessions: {joined}/{prs_rev} PRs (by branch or commit SHA). '
         f'CI-pending / offline-sandbox P1s are separated from real escaped defects so skill fixes target real misses.'
-        f'{cov_line}</div>'
+        f'</span>'
+        f'{cov_span}</div>'
     )
     rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
     meta_proj = (agg.get("meta") or {}).get("project") if isinstance(agg.get("meta"), dict) else None
