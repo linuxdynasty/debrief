@@ -7,15 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-02
+
 ### Fixed
-- **Statistical & Evidence Accuracy for Routing and Skill Recommendations (`scripts/lib/debrief_routing_recs.py`, `debrief_insights.py`, `debrief_evidence.py`, `debrief_skill_costs.py`, `debrief_hooks.py`)**:
-  - Replaced raw check-failure count triggers on `ESCALATE` with Wilson-CI / rate-floored check failure gates so large-volume models with rare failures no longer trigger false escalations.
-  - Made skill `MODIFY` recommendations outlier- and recovery-safe, computing the recovered `Edit Failed` guard from untruncated `by_skill_totals` (instead of top-N truncated lists) and emitting category-matched suggestions aligned with each skill's dominant failure mode.
-- **Report Accuracy, Recency Guards & Test Isolation (`scripts/lib/debrief_hook_report.py`, `debrief_briefing.py`, `debrief_agent_brief.py`, `debrief_diff.py`, `debrief_radar.py`, `debrief_render_reviews.py`, `debrief_summary.py`, `scripts/run-tests.sh`)**:
-  - Restricted hook coaching callouts and `01 Summary` hook issues to active/ongoing hooks (stopping historical/resolved hooks from surfacing as active blockers) and deduplicated `priority_actions` in the Agent Optimization Brief.
-  - Disambiguated Radar (`weighted outcome score`) vs Summary (`goal achievement`) outcome labels, reported explicit `P0` catch counts across PR review escapes and summaries, and ranked `Key insight` and hindering bullets by real impact (omitting guessed `fast-tier` labels unless explicitly overridden).
-  - Added a `<24h` rapid-rerun accountability guard (`too_recent`) to `diff_snapshots` (with clock-skew / `-0.0` normalization and `23.96h` rounding-boundary safety) so back-to-back runs do not prematurely mark prior recommendations `not_done` or increment `carry_over_count`.
-  - Isolated `HOME`, `XDG_DATA_HOME`, and `DEBRIEF_DATA_DIR` across `scripts/run-tests.sh` and test scripts so test runs never write snapshots or telemetry into the user's real data directory.
+- **Smarter, Noise-Free Model & Skill Recommendations**:
+  - Stopped flagging high-volume models for escalation over rare check failures — escalations now require a statistically meaningful failure rate, not just a raw failure count.
+  - Prevented a single noisy session or normal self-recovered file-edit retries from falsely recommending edits to an otherwise healthy skill, and matched each recommendation's advice to the actual failure type.
+  - Scoped unverified side-effect evidence strictly to the specific flagged sessions and cleaned up raw structured error objects into plain text while keeping secrets and home paths redacted.
+- **More Honest Hook Health & Post-Edit Impact**:
+  - Stopped surfacing historical, already-resolved hook failures as active blockers in the Summary, Coaching Playbook, and Agent Optimization Brief, and classified clean hooks that never blocked anything as healthy rather than guarding.
+  - Removed duplicate recommendations when a guard hook or PR review check already appeared elsewhere in the priority list.
+  - Matched pre- and post-edit hook impact strictly across shared harnesses so switching harnesses after a hook edit never creates a false "improved" verdict.
+- **Accurate Attribution, Labels & Report Hygiene**:
+  - Counted user follow-ups, goal-redirects, and debugging step-ins only on user-facing main sessions so automated subagent prompts never inflate human-intervention counts or repository breakdowns.
+  - Aligned report labels and units with what is actually measured: distinguished the Trajectory Radar's weighted outcome score from the Summary's goal-achievement rate, labeled occurrence charts as `Occurrences`, labeled skill token totals as `Skill-Attributed Tokens`, labeled the response-time summary as `overall median`, removed leftover `"facets"` wording, and stopped guessing `"fast-tier"` labels unless explicitly configured.
+  - Surfaced `P0` post-push PR review catches explicitly (with top priority in the Agent Optimization Brief) and hid empty narrative headings and dead section links when running without an LLM synthesis file.
+- **Fair Rapid-Rerun Diffs & Clean Test Isolation**:
+  - Added a 24-hour grace window when comparing back-to-back reports so unchanged prior recommendations are marked "too recent" instead of prematurely flagged as "not done" with inflated carry-over counts (with clean clock-skew handling).
+  - Isolated test runs from your real home and XDG data directories so running the test suite never writes synthetic snapshots or telemetry into `~/.local/share/debrief`.
 
 ## [0.2.1] - 2026-12-02
 
@@ -212,7 +221,8 @@ Copy this block under a new `## [X.Y.Z] - YYYY-MM-DD` heading when cutting a rel
 - **New or resolved upstream limitations:** <document any newly added, changed, or resolved upstream limitations and operational caveats.>
 ```
 
-[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/linuxdynasty/debrief/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/linuxdynasty/debrief/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/linuxdynasty/debrief/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/linuxdynasty/debrief/compare/v0.1.12...v0.2.0
 [0.1.12]: https://github.com/linuxdynasty/debrief/compare/v0.1.11...v0.1.12
