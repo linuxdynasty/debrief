@@ -168,6 +168,18 @@ _CAUSE_PHRASES = {
 }
 
 
+_READONLY_GIT_PREFIXES = (
+    "git merge-base",
+    "git merge-tree",
+    "git status",
+    "git log",
+    "git diff",
+    "git show",
+    "git rev-parse",
+    "git branch",
+)
+
+
 def _skill_list(demands, limit=3):
     names = list(demands)[:limit]
     return ", ".join(names) if names else "what the guard demands"
@@ -263,7 +275,27 @@ def hook_explanations(hook_health, rows=None):
                 f"Make sure {skills} load before this work starts: role or subagent briefs, AGENTS.md, or a"
                 " session-start hook."
             )
-        if top_trig and " " in top_trig and top_n / trig_total >= 0.25:
+        ro_trigs = []
+        r_low = reason.lower()
+        if "protected branch" in r_low or "cannot commit/merge" in r_low or "directly on" in r_low:
+            for tk, tv in trig.items():
+                tk_l = str(tk or "").strip().lower()
+                if any(tk_l == p or tk_l.startswith(p + " ") for p in _READONLY_GIT_PREFIXES):
+                    ro_trigs.append((tk, safe_int(tv, 0)))
+        ro_tot = sum(v for _, v in ro_trigs)
+        ro_suggested = False
+        if ro_trigs and (ro_tot >= 5 or ro_tot / trig_total >= 0.20):
+            ro_trigs.sort(key=lambda kv: -kv[1])
+            ro_lbl = ", ".join(f"{k} ({v:,})" for k, v in ro_trigs[:3])
+            sug.append(
+                f"False-positive protected-branch match: read-only git commands ({ro_lbl}) triggered "
+                f"{ro_tot:,} block(s) ({round(100 * ro_tot / trig_total)}%); the hook's command matcher appears overly "
+                "broad. Verify in a few sessions and narrow the matcher so it only matches mutating commands (for "
+                "example `git commit` or `git merge ` with a trailing word boundary) and excludes read-only "
+                "subcommands like `git merge-base` / `git merge-tree`."
+            )
+            ro_suggested = True
+        if top_trig and " " in top_trig and top_n / trig_total >= 0.25 and not ro_suggested:
             sug.append(
                 f"`{top_trig}` appears to have triggered {round(100 * top_n / trig_total)}% of blocks. That is inferred"
                 " from the hook's message, so verify it in a few sessions; if the hook's matcher is not meant to"

@@ -20,6 +20,10 @@ CATEGORY_HINTS = {
     "wrong-aggregation": "pin multi-label/partition aggregation semantics with adversarial unit fixtures",
     "scope-smuggling": "re-verify diff file list against PR description at final HEAD",
     "wording-loophole": "review rule/doc changes for silent skip or fail-open loopholes",
+    "redaction-bypass": "route all untrusted error/path text through the shared secret+path sanitizer before rollup or display, with regression tests for tokens, home paths, and structured dicts",
+    "misclassification": "pin classifier positive and negative edge-case fixtures in unit tests before push",
+    "security-bypass": "add negative security regression tests covering injection, path traversal, and secret redaction",
+    "correctness-boundary": "add explicit boundary-value tests around rounding, clock-skew, and threshold edges",
 }
 
 
@@ -368,6 +372,7 @@ def review_escape_stats(paths, metas=None, since_epoch=0.0):
                 "p1": pr_real_p1,
                 "p2": pr_real_p2,
                 "has_escape": pr_has_escape,
+                "cats": dict(pr_real_cats),
             }
             for m in blame_sessions:
                 h = str(m.get("harness") or "unknown")

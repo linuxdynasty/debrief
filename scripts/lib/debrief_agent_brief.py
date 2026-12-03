@@ -76,55 +76,47 @@ def build_agent_brief(agg, syn=None):
     priority_actions = []
     seen = set()
 
-    def _add_action(priority, kind, target, evidence, action):
-        tgt = str(target or "").strip()
-        act = str(action or "").strip()
+    known_repos = {
+        str(r.get("repo") or "").strip().lower(): str(r.get("repo") or "").strip()
+        for r in (agg.get("repositories") or [])
+        if isinstance(r, dict) and str(r.get("repo") or "").strip()
+    }
+    rev_repos = [str(r).strip() for r in (rev.get("repos") or []) if str(r).strip()]
+    rev_repo_lbl = ", ".join(rev_repos) if (rev_repos and len(rev_repos) <= 2) else (f"{len(rev_repos)} repos" if rev_repos else "")
+
+    def _infer_guard_repo(text):
+        low = str(text or "").lower()
+        hits = [orig for lk, orig in known_repos.items() if len(lk) >= 3 and (f"{lk}-" in low or f"/{lk}" in low)]
+        return hits[0] if len(set(hits)) == 1 else ""
+
+    def _add_action(priority, kind, target, evidence, action, repo=""):
+        tgt, act = str(target or "").strip(), str(action or "").strip()
         if not tgt or not act:
             return
         dedupe_key = (kind, tgt.lower(), act[:80].lower())
         if dedupe_key in seen:
             return
         seen.add(dedupe_key)
-        priority_actions.append({
-            "priority": priority,
-            "kind": kind,
-            "target": tgt,
-            "evidence": str(evidence or "").strip(),
-            "action": act,
-        })
+        item = {"priority": priority, "kind": kind, "target": tgt, "evidence": str(evidence or "").strip(), "action": act}
+        if str(repo or "").strip():
+            item["repo"] = str(repo).strip()
+        priority_actions.append(item)
 
     # P0: Pareto HEAD regressions + hooks still actively failing now.
     for reg in pareto.get("head_regressions") or []:
         if isinstance(reg, dict):
-            _add_action(
-                "P0",
-                "pareto_regression",
-                f"{reg.get('skill', '')} ({reg.get('harness', '')})",
-                f"HEAD {reg.get('head_sha', '')} strictly dominated by {', '.join(reg.get('dominated_by') or [])}.",
-                "Revert or fix the regressed skill version and re-run replay evals.",
-            )
+            dom = ", ".join(reg.get("dominated_by") or [])
+            _add_action("P0", "pareto_regression", f"{reg.get('skill', '')} ({reg.get('harness', '')})", f"HEAD {reg.get('head_sha', '')} strictly dominated by {dom}.", "Revert or fix the regressed skill version and re-run replay evals.")
 
     hooks_rows = [h for h in hh.get("hooks") if isinstance(h, dict)] if isinstance(hh.get("hooks"), list) else []
     for h in hooks_rows:
         if h.get("failing"):
-            _add_action(
-                "P0",
-                "hook_repair",
-                h.get("hook"),
-                f"Failed {safe_int(h.get('failed'), 0):,} times (last {h.get('last_failed') or 'recent'}; {h.get('top_reason') or 'error'}).",
-                "Repair or remove the failing hook script so it stops failing silently on every matching tool call.",
-            )
+            _add_action("P0", "hook_repair", h.get("hook"), f"Failed {safe_int(h.get('failed'), 0):,} times (last {h.get('last_failed') or 'recent'}; {h.get('top_reason') or 'error'}).", "Repair or remove the failing hook script so it stops failing silently on every matching tool call.")
 
     # P1: Concrete AGENTS.md / role-brief / hook additions synthesized from evidence.
     for rule in syn.get("agents_md_additions") or []:
         if isinstance(rule, dict):
-            _add_action(
-                "P1",
-                "rule_addition",
-                rule.get("target") or "AGENTS.md",
-                rule.get("why") or "",
-                rule.get("snippet") or rule.get("code") or "",
-            )
+            _add_action("P1", "rule_addition", rule.get("target") or "AGENTS.md", rule.get("why") or "", rule.get("snippet") or rule.get("code") or "")
 
     # P1: Guard-cause upstream fixes (top 3 busiest guards) + slow/looping hooks.
     explained = (
@@ -139,15 +131,10 @@ def build_agent_brief(agg, syn=None):
             hook_name = str(ex.get("hook") or "").strip()
             if hook_name:
                 explained_hooks.add(hook_name)
-            _add_action(
-                "P1",
-                "guard_upstream_fix",
-                ex.get("hook"),
-                ex.get("because") or "",
-                " ".join(sugs[:2]),
-            )
+            g_repo = _infer_guard_repo(f"{ex.get('because') or ''} {' '.join(sugs[:2])}")
+            _add_action("P1", "guard_upstream_fix", ex.get("hook"), ex.get("because") or "", " ".join(sugs[:2]), repo=g_repo)
 
-    # P1: Model routing safety checks (unchecked irreversible side effects).
+    # P1/P2: Model routing safety checks (unchecked irreversible side effects).
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
     mr_recs = [r for r in mr.get("recommendations") if isinstance(r, dict)] if isinstance(mr.get("recommendations"), list) else []
     for rec in mr_recs:
@@ -158,21 +145,34 @@ def build_agent_brief(agg, syn=None):
             proof = _format_failure_proof(ev_pkt.get("top_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
+            is_single_heur = (
+                str(rec.get("tier_source") or "").lower() == "heuristic"
+                and safe_int(rec.get("sessions"), 1) <= 1
+                and total_sessions >= 50
+                and safe_int(ev_pkt.get("check_failures"), 0) == 0
+                and safe_int(ev_pkt.get("review_escapes"), 0) == 0
+            )
             _add_action(
-                "P1",
+                "P2" if is_single_heur else "P1",
                 "model_routing_add_check",
                 rec.get("target") or f"{rec.get('harness', '')}:{rec.get('model', '')}",
                 ev_txt,
                 rec.get("suggestion") or "",
+                repo=str(rec.get("repo") or ""),
             )
 
-    # P0/P1/P2: Real PR review escape defect classes when present.
+    # P0/P1/P2: Actionable PR review escape defect classes (skip non-actionable 'general' catch-all).
     emitted_escape_targets = set()
     if safe_int(rev.get("prs_reviewed"), 0) > 0:
-        for crow in (rev.get("by_category") or [])[:3]:
+        esc_added = 0
+        for crow in (rev.get("by_category") or []):
+            if esc_added >= 3:
+                break
+            cat = str(crow.get("category") or "general").strip() or "general"
+            if cat.lower() == "general":
+                continue
             p0, p1, p2 = safe_int(crow.get("p0"), 0), safe_int(crow.get("p1"), 0), safe_int(crow.get("p2"), 0)
             if p0 > 0 or p1 > 0 or p2 >= 2:
-                cat = str(crow.get("category") or "general")
                 emitted_escape_targets.add(f"pre-push guard ({cat})")
                 prs = ", ".join(f"#{n}" for n in (crow.get("prs") or [])[:4])
                 sev_lbl = f"{p0} P0 / {p1} P1 / {p2} P2" if p0 > 0 else f"{p1} P1 / {p2} P2"
@@ -182,7 +182,9 @@ def build_agent_brief(agg, syn=None):
                     f"pre-push check ({cat})",
                     f"{sev_lbl} real post-push catches across {prs or 'recent PRs'}.",
                     crow.get("hint") or "Add a pre-push check targeting this defect class.",
+                    repo=rev_repo_lbl,
                 )
+                esc_added += 1
 
     # P2: Coaching playbook agent-side fixes + top skill recommendations.
     pb = agg.get("coaching_playbook") if isinstance(agg.get("coaching_playbook"), dict) else {}
@@ -205,6 +207,10 @@ def build_agent_brief(agg, syn=None):
         if act in ("escalate", "investigate", "downgrade"):
             ev_txt = str(rec.get("reason") or "").strip()
             ev_pkt = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else {}
+            esc_cats = ev_pkt.get("escaped_pr_categories") if isinstance(ev_pkt.get("escaped_pr_categories"), dict) else {}
+            if esc_cats:
+                ec_s = ", ".join(f"{k} ({v})" for k, v in list(esc_cats.items())[:3])
+                ev_txt = f"{ev_txt} Escaped PR classes: {ec_s}." if ev_txt else f"Escaped PR classes: {ec_s}."
             proof = _format_failure_proof(ev_pkt.get("top_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
@@ -214,26 +220,24 @@ def build_agent_brief(agg, syn=None):
     for rec in (agg.get("skill_recommendations") if isinstance(agg.get("skill_recommendations"), list) else [])[:6]:
         if isinstance(rec, dict):
             tgt = str(rec.get("target") or "")
-            if tgt in emitted_escape_targets:
+            if tgt in emitted_escape_targets or tgt == "pre-push guard (general)":
                 continue
             ev_txt = str(rec.get("reason") or "").strip()
             proof = _format_failure_proof(rec.get("evidence_failures"), limit=2)
             if proof:
                 ev_txt = f"{ev_txt} Top failures: {proof}." if ev_txt else f"Top failures: {proof}."
-            _add_action("P2", f"skill_{str(rec.get('action') or 'modify').lower()}", tgt, ev_txt, rec.get("suggestion") or "")
+            rec_repo = rev_repo_lbl if tgt.startswith("pre-push ") else (tgt[:-len(" workflow skill")] if tgt.endswith(" workflow skill") else "")
+            _add_action("P2", f"skill_{str(rec.get('action') or 'modify').lower()}", tgt, ev_txt, rec.get("suggestion") or "", repo=rec_repo)
 
     briefing = resolve_briefing(agg, syn)
     aag_raw = briefing.get("at_a_glance") if isinstance(briefing.get("at_a_glance"), dict) else {}
     aag = {k: _clean_text(aag_raw.get(k)) for k in ("working", "hindering", "quick_wins", "ambitious") if _clean_text(aag_raw.get(k))}
 
-    friction_rems = []
-    for f in (syn.get("friction_categories") or [])[:6]:
-        if isinstance(f, dict) and (f.get("title") or f.get("remediation")):
-            friction_rems.append({
-                "title": str(f.get("title") or "").strip(),
-                "description": str(f.get("description") or "").strip(),
-                "remediation": str(f.get("remediation") or "").strip(),
-            })
+    friction_rems = [
+        {"title": str(f.get("title") or "").strip(), "description": str(f.get("description") or "").strip(), "remediation": str(f.get("remediation") or "").strip()}
+        for f in (syn.get("friction_categories") or [])[:6]
+        if isinstance(f, dict) and (f.get("title") or f.get("remediation"))
+    ]
 
     hook_brief = None
     hh_sum = hh.get("summary") if isinstance(hh.get("summary"), list) else []
@@ -279,13 +283,7 @@ def build_agent_brief(agg, syn=None):
             "unanswered_pct": rev.get("unanswered_pct"),
             "threads_unresolved_on_merged": safe_int(rev.get("threads_unresolved_on_merged"), 0),
             "top_classes": [
-                {
-                    "category": c.get("category"),
-                    "p0": safe_int(c.get("p0"), 0),
-                    "p1": safe_int(c.get("p1"), 0),
-                    "p2": safe_int(c.get("p2"), 0),
-                    "hint": c.get("hint") or "",
-                }
+                {"category": c.get("category"), "p0": safe_int(c.get("p0"), 0), "p1": safe_int(c.get("p1"), 0), "p2": safe_int(c.get("p2"), 0), "hint": c.get("hint") or ""}
                 for c in (rev.get("by_category") or [])[:5]
             ],
         }
@@ -402,7 +400,8 @@ def format_agent_brief_markdown(agg, syn=None):
         lines.extend(["", "## Prioritized Workflow Changes"])
         for a in b["priority_actions"]:
             ev = f" — *Evidence:* {a['evidence']}" if a["evidence"] else ""
-            lines.append(f"- [ ] **[{a['priority']} · {a['kind']}] `{a['target']}`**: {a['action']}{ev}")
+            r_tag = f" [repo: {a['repo']}]" if (a.get("repo") and not w.get("project")) else ""
+            lines.append(f"- [ ] **[{a['priority']} · {a['kind']}]{r_tag} `{a['target']}`**: {a['action']}{ev}")
 
     hh = b.get("hook_health")
     if hh and hh.get("summary"):

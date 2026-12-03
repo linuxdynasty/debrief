@@ -814,11 +814,11 @@ agg = {
     "review_escapes": {
         "prs_reviewed": 10,
         "by_category": [
-            {"category": "general", "p0": 0, "p1": 0, "p2": 5, "prs": [11, 12], "hint": "Add a pre-push check."}
+            {"category": "false-green-proof", "p0": 0, "p1": 1, "p2": 4, "prs": [11, 12], "hint": "Add negative-leg checks."}
         ],
     },
     "skill_recommendations": [
-        {"action": "modify", "target": "pre-push guard (general)", "reason": "5 post-push review catches.", "suggestion": "Add check."},
+        {"action": "modify", "target": "pre-push guard (false-green-proof)", "reason": "5 post-push review catches.", "suggestion": "Add check."},
         {"action": "modify", "target": "real-skill", "reason": "Real skill error rate.", "suggestion": "Fix real-skill."},
     ],
     "repos": [],
@@ -831,20 +831,20 @@ assert "overall median: 186s" in fy_text and "active median" not in fy_text, fy_
 
 fa_titles = [c.get("title", "") for c in pb["for_agents"]]
 assert any("Highest-leverage skill fix: real-skill" == t for t in fa_titles), fa_titles
-assert not any("pre-push guard (general)" in t for t in fa_titles), fa_titles
+assert not any("pre-push guard (false-green-proof)" in t for t in fa_titles), fa_titles
 
 # Even if coaching_playbook already carries a stale pre-push guard card, build_agent_brief deduplicates it
-# AND deduplicates skill_modify "pre-push guard (general)" against review_escape_guard "pre-push check (general)".
+# AND deduplicates skill_modify "pre-push guard (false-green-proof)" against review_escape_guard "pre-push check (false-green-proof)".
 agg["coaching_playbook"] = {
     "for_you": pb["for_you"],
     "for_agents": [
-        {"title": "Highest-leverage skill fix: pre-push guard (general)", "evidence": "dup", "action": "dup"},
+        {"title": "Highest-leverage skill fix: pre-push guard (false-green-proof)", "evidence": "dup", "action": "dup"},
         *pb["for_agents"],
     ],
 }
 brief = build_agent_brief(agg)
-general_actions = [a for a in brief["priority_actions"] if "(general)" in str(a.get("target", ""))]
-assert len(general_actions) == 1 and general_actions[0]["kind"] == "review_escape_guard", general_actions
+fgp_actions = [a for a in brief["priority_actions"] if "(false-green-proof)" in str(a.get("target", ""))]
+assert len(fgp_actions) == 1 and fgp_actions[0]["kind"] == "review_escape_guard", fgp_actions
 
 html = render_html(agg, {})
 idx = html.find("Primary Friction Types")
@@ -1072,6 +1072,191 @@ then
 	ok "final audit fixes: true Hook Health last_seen, changepoint harness scope tag, and single-repo scope labels under All projects"
 else
 	no "final audit fixes"
+fi
+
+# 13. Brief signal-quality upgrades: per-item repo tags, suppress 'general' catch-all, main-only/rate-gated repo CREATE,
+#     read-only git branch-guard false-positive detection, INVESTIGATE escaped PR classes, and zero hardcoded repo scripts.
+if python3 -B - "${LIB}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown
+from debrief_coaching import build_coaching_playbook
+from debrief_hook_report import hook_explanations
+from debrief_insights import build_skill_recommendations
+from debrief_routing_scorecard import compute_routing_scorecard
+
+# 13a. Protected-branch guard blocking read-only git merge-base/merge-tree is diagnosed as regex false-positive.
+exps = hook_explanations({
+    "hooks": [{
+        "hook": "PreToolUse:Bash hook",
+        "blocked": 150,
+        "why": {
+            "explained": 150,
+            "causes": [{"cause": "subagent_mid_session", "count": 100, "share": 0.67}],
+            "reason": {"BLOCKED: Cannot commit/merge directly on 'main'. You are on a protected branch.": 150},
+            "trigger": {"git merge-base": 90, "git commit": 40, "git merge-tree": 20},
+            "demands": {},
+            "phase": {},
+        },
+    }]
+})
+assert exps and "False-positive protected-branch match" in exps[0]["suggestions"][0], exps
+assert "git merge-base" in exps[0]["suggestions"][0] and "git merge-tree" in exps[0]["suggestions"][0], exps
+# Sub-threshold readonly noise must NOT suppress the dominant mutating-trigger suggestion.
+exps_dom = hook_explanations({
+    "hooks": [{
+        "hook": "PreToolUse:Bash hook",
+        "blocked": 101,
+        "why": {
+            "explained": 101,
+            "causes": [],
+            "reason": {"BLOCKED: Cannot commit/merge directly on 'main'. You are on a protected branch.": 101},
+            "trigger": {"git commit": 100, "git status": 1},
+            "demands": {},
+            "phase": {},
+        },
+    }]
+})
+assert exps_dom and "`git commit` appears to have triggered" in exps_dom[0]["suggestions"][0], exps_dom
+
+# 13b. 'general' catch-all is suppressed from actionable review_escape_guard and skill_recommendations; repo tag rendered.
+agg_b = {
+    "meta": {"total_sessions": 100, "top_level_sessions": 50, "project": None},
+    "repositories": [{"repo": "eshu", "main_sessions": 50, "unattributed_main_sessions": 10, "unattributed_main_errors": 2, "unattributed_sessions": 500, "unattributed_errors": 400, "unattributed_redirects": 0, "unattributed_debugging": 0, "top_skills": ["s1", "s2", "s3"]}],
+    "review_escapes": {
+        "repos": ["linuxdynasty/debrief"],
+        "prs_reviewed": 20,
+        "by_category": [
+            {"category": "general", "p0": 0, "p1": 0, "p2": 19, "prs": [1, 2], "hint": "generic"},
+            {"category": "redaction-bypass", "p0": 1, "p1": 0, "p2": 1, "prs": [48], "hint": "sanitize all error text"},
+        ],
+    },
+    "model_routing": {
+        "sessions_analyzed": 20,
+        "unchecked_side_effects_count": 1,
+        "recommendations": [
+            {
+                "action": "ADD_CHECK", "priority": "P1", "harness": "opencode", "repo": "eshu",
+                "model": "qwen3-flash", "tier_source": "heuristic", "sessions": 1,
+                "target": "opencode:qwen3-flash (irreversible_side_effect)",
+                "reason": "1 session ran git push.", "suggestion": "Add check.",
+                "evidence_packet": {"check_failures": 0, "review_escapes": 0, "top_failures": []},
+            },
+            {
+                "action": "INVESTIGATE", "priority": "P2", "harness": "agy",
+                "model": "gemini-4", "sessions": 10, "target": "agy:gemini-4 (debugging)",
+                "reason": "10 sessions: 5 PR review escape(s).", "suggestion": "Inspect escapes.",
+                "evidence_packet": {"escaped_pr_categories": {"false-green-proof": 3, "evidence-overclaim": 2}, "top_failures": []},
+            },
+        ],
+    },
+    "charts": {"tool_error_categories": {"File Not Found": 50, "Command Failed": 50}, "interjection_reasons": {"redirect_goal": 5}},
+}
+recs = build_skill_recommendations([], agg_b["repositories"], {}, {}, 30, review_escapes=agg_b["review_escapes"])
+assert not any("(general)" in r["target"] for r in recs), recs
+assert not any(r["target"] == "eshu workflow skill" for r in recs), recs
+assert any(r["target"] == "pre-push guard (redaction-bypass)" for r in recs), recs
+
+pb = build_coaching_playbook(agg_b, {})
+all_pb_txt = " ".join(c.get("action", "") for c in pb["for_you"] + pb["for_agents"])
+for forbidden in ("check-md-links.sh", "file-papercut.sh", "replay-eval.sh"):
+    assert forbidden not in all_pb_txt, all_pb_txt
+
+brief = build_agent_brief(agg_b)
+md = format_agent_brief_markdown(agg_b)
+assert not any("(general)" in a["target"] for a in brief["priority_actions"]), brief["priority_actions"]
+assert "[P0 · review_escape_guard] [repo: linuxdynasty/debrief]" in md, md
+assert "[P2 · model_routing_add_check] [repo: eshu]" in md, md
+assert "Escaped PR classes: false-green-proof (3), evidence-overclaim (2)." in md, md
+
+# 13c. INVESTIGATE drops 100%-recovered tool noise when escaped_pr_categories explain the PR escapes.
+metas_sc = {
+    f"agy__s{i}": {
+        "id": f"s{i}", "harness": "agy", "primary_model": "gemini-4", "model_tier": "standard",
+        "task_shape": "debugging", "tokens_in": 1000, "tokens_out": 200, "tool_calls": 10,
+        "errors": {"edit_file": 3}, "error_categories": {"Edit Failed": 3},
+        "failure_evidence": [{"tool": "edit_file", "category": "Edit Failed", "command": "edit_file", "reason": "mismatch", "count": 3, "recovered": 3}],
+    }
+    for i in range(4)
+}
+rev_sc = {
+    "per_session": {
+        f"agy__s{i}": {"pr_escapes": [{"pr_key": f"org/r#{i}", "p0": 0, "p1": 1, "p2": 0, "has_escape": True, "cats": {"false-green-proof": 1}}]}
+        for i in range(4)
+    }
+}
+fe_sc = {"by_shape_model": {"agy|debugging|gemini-4": [{"tool": "edit_file", "category": "Edit Failed", "command": "edit_file", "reason": "mismatch", "count": 12, "recovered": 12}]}}
+sc_out = compute_routing_scorecard(metas_sc, review_escapes=rev_sc, failure_evidence=fe_sc)
+inv = next(r for r in sc_out["recommendations"] if r["action"] == "INVESTIGATE")
+assert inv["evidence_packet"]["escaped_pr_categories"] == {"false-green-proof": 4}, inv["evidence_packet"]
+assert inv["evidence_packet"]["top_failures"] == [], inv["evidence_packet"]
+
+# 13d. Worktree project paths normalize to the owning repository; synthetic/temp paths produce empty repo tags.
+metas_wt = {
+    "opencode__wt1": {
+        "id": "wt1", "harness": "opencode", "project": "/Users/dev/eshu/.claude/worktrees/drive-1",
+        "primary_model": "qwen3-flash", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "qwen3-flash"}],
+    },
+    "opencode__wt2": {
+        "id": "wt2", "harness": "opencode", "project": "/Users/dev/eshu-wt/feat-branch",
+        "primary_model": "qwen3-flash", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "qwen3-flash"}],
+    },
+    "claude__tmp1": {
+        "id": "tmp1", "harness": "claude", "project": "/tmp/scratch-xyz",
+        "primary_model": "claude-haiku-4-5", "model_tier": "fast", "task_shape": "implementation",
+        "tokens_in": 500, "tokens_out": 100, "tool_calls": 4, "check_runs": 0,
+        "side_effects": [{"cmd": "git push", "tier": "fast", "model": "claude-haiku-4-5"}],
+    },
+}
+sc_wt = compute_routing_scorecard(metas_wt)
+wt_by_id = {u["session_id"]: u["repo"] for u in sc_wt["unchecked_side_effects"]}
+assert wt_by_id["wt1"] == "eshu" and wt_by_id["wt2"] == "eshu", wt_by_id
+assert wt_by_id["tmp1"] == "", wt_by_id
+rec_by_h = {r["harness"]: r for r in sc_wt["recommendations"] if r["action"] == "ADD_CHECK"}
+assert rec_by_h["opencode"]["repo"] == "eshu", rec_by_h["opencode"]
+assert rec_by_h["claude"]["repo"] == "", rec_by_h["claude"]
+
+# 13e. Exact threshold pins: CREATE rate gate (0.5 err/sess) and ADD_CHECK single-heuristic P1/P2 edges.
+r_below = build_skill_recommendations(
+    [], [{"repo": "quiet-repo", "main_sessions": 50, "unattributed_main_sessions": 50, "unattributed_main_errors": 24, "unattributed_redirects": 0, "unattributed_debugging": 0, "top_skills": []}],
+    {}, {}, 30,
+)
+assert not any(r["target"] == "quiet-repo workflow skill" for r in r_below), r_below
+r_above = build_skill_recommendations(
+    [], [{"repo": "noisy-repo", "main_sessions": 50, "unattributed_main_sessions": 50, "unattributed_main_errors": 30, "unattributed_redirects": 0, "unattributed_debugging": 0, "top_skills": []}],
+    {}, {}, 30,
+)
+assert any(r["target"] == "noisy-repo workflow skill" for r in r_above), r_above
+
+def _add_check_priority(total_sessions, sessions, review_escapes):
+    b = build_agent_brief({
+        "meta": {"total_sessions": total_sessions, "top_level_sessions": total_sessions},
+        "model_routing": {
+            "sessions_analyzed": total_sessions,
+            "recommendations": [{
+                "action": "ADD_CHECK", "priority": "P1", "harness": "opencode", "repo": "eshu",
+                "model": "qwen3-flash", "tier_source": "heuristic", "sessions": sessions,
+                "target": "opencode:qwen3-flash (irreversible_side_effect)",
+                "reason": "ran git push", "suggestion": "Add check.",
+                "evidence_packet": {"check_failures": 0, "review_escapes": review_escapes, "top_failures": []},
+            }],
+        },
+    })
+    return next(a["priority"] for a in b["priority_actions"] if a["kind"] == "model_routing_add_check")
+
+assert _add_check_priority(50, 1, 0) == "P2"
+assert _add_check_priority(49, 1, 0) == "P1"
+assert _add_check_priority(50, 2, 0) == "P1"
+assert _add_check_priority(50, 1, 1) == "P1"
+PY
+then
+	ok "brief signal-quality upgrades: repo tags, no general guard, main-only/rate-gated repo CREATE, branch-guard false positives, INVESTIGATE escape classes, and repo-agnostic coaching"
+else
+	no "brief signal-quality upgrades"
 fi
 
 echo ""

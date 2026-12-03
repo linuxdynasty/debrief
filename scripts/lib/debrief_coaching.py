@@ -146,7 +146,7 @@ def build_coaching_playbook(agg, health):
         for_you.append({
             "title": "Front-load the finish line on complex tasks",
             "evidence": f"You stepped in {redirects:,} times to pull an agent back on goal and had {heavy_steer:,} threads needing 10+ messages.",
-            "action": "State the target files, exact test command, and 'done' bar in prompt #1 — then mine 10+ threads with replay-eval.sh mine --top-steered to see which rules agents keep missing.",
+            "action": "State the target files, exact test command, and 'done' bar in prompt #1 — then review your longest threads to codify the rules agents keep missing.",
         })
 
     slow_gaps = safe_int(gaps.get(">15m"), 0)
@@ -183,7 +183,7 @@ def build_coaching_playbook(agg, health):
         for_agents.append({
             "title": "Stop blind path guesses and stale edits",
             "evidence": f"{fnf:,} File Not Found reads and {edit_fail:,} Edit Failed target mismatches.",
-            "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and fix stale links with check-md-links.sh.",
+            "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and keep doc/skill path references up to date.",
         })
 
     cmd_fail = safe_int(err_cats.get("Command Failed"), 0)
@@ -192,7 +192,7 @@ def build_coaching_playbook(agg, health):
         for_agents.append({
             "title": "Harden recurring shell commands and slow tests",
             "evidence": f"{cmd_fail:,} Command Failed exits and {timeouts:,} tool timeouts ({safe_int(health.get('high_error_sessions'), 0)} sessions hit 20+ errors).",
-            "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and file papercuts (scripts/file-papercut.sh) for brittle scripts.",
+            "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and document or fix brittle repo scripts.",
         })
 
     top_rec = next(

@@ -367,7 +367,10 @@ assert rev["per_skill"]["golang-engineering"]["prs"] == 1, rev["per_skill"]
 for i in range(3):
     ps = rev["per_session"][f"claude__ms-{i}"]
     assert ps["escaped_pr_keys"] == ["acme/demo#51"], ps
-    assert ps["pr_escapes"] == [{"pr_key": "acme/demo#51", "p0": 1, "p1": 2, "p2": 0, "has_escape": True}], ps
+    assert len(ps["pr_escapes"]) == 1, ps
+    pe0 = ps["pr_escapes"][0]
+    assert {k: pe0[k] for k in ("pr_key", "p0", "p1", "p2", "has_escape")} == {"pr_key": "acme/demo#51", "p0": 1, "p1": 2, "p2": 0, "has_escape": True}, ps
+    assert pe0.get("cats") == {"security": 1, "concurrency": 1, "missing-coverage": 1}, ps
 
 # Routing scorecard deduplicates across all 3 sessions in the same cell AND overall totals!
 sc = compute_routing_scorecard(metas, review_escapes=rev)
