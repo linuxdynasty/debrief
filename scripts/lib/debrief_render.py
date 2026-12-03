@@ -292,11 +292,18 @@ def _fallback_horizon_workflows(agg):
             tier_src = str(top_mr.get("tier_source") or "").strip().lower()
             prefix = "Fast-tier " if tier_src == "override" else ""
             fallback_possible = f"{prefix}{model}{where} ran irreversible actions ({shape}) without passing verification checks or a stronger-tier gate."
+            raw_ac = top_mr.get("action_counts") if isinstance(top_mr.get("action_counts"), dict) else {}
+            ac_cmds = [
+                str(k).strip()
+                for k, v in sorted(raw_ac.items(), key=lambda kv: (-safe_int(kv[1], 0), str(kv[0])))
+                if str(k).strip() and safe_int(v, 0) > 0
+            ][:3]
+            action_phrase = ", ".join(ac_cmds) if ac_cmds else "irreversible actions"
             items.append({
                 "title": f"Gate irreversible actions on {model}",
                 "possible": str(top_mr.get("reason") or fallback_possible).strip(),
-                "tip": str(top_mr.get("suggestion") or "Require a passing test/check command or stronger-tier review before push, deploy, or destructive edits.").strip(),
-                "prompt": f"Add a pre-action verification check before irreversible actions when running {model}{where}, and verify it blocks unverified pushes.",
+                "tip": str(top_mr.get("suggestion") or "Require a passing test/check command or stronger-tier review before irreversible actions.").strip(),
+                "prompt": f"Add a pre-action verification check before {model}{where} executes {action_phrase}, and verify it blocks unverified runs.",
             })
         elif action in ("ESCALATE", "DOWNGRADE"):
             verb = "Route harder tasks up" if action == "ESCALATE" else "Save spend on routine tasks"

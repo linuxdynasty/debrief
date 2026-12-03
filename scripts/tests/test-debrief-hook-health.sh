@@ -386,6 +386,7 @@ for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
     joined = " ".join(str(x) for x in nt).lower()
     assert "per-hook firing counts" not in joined, f"{label}: stale claim in {nt}"
     assert "reports, and snapshots stay content-free" not in joined, f"{label}: false content-free-report claim in {nt}"
+    assert "full transcript contents, file contents, and secrets" in joined, f"{label}: missing listed privacy categories in {nt}"
     assert "telemetry logs and snapshots stay content-free" in joined, f"{label}: missing accurate privacy note in {nt}"
     assert "redacted prompt snippets" in joined, f"{label}: missing drill-down disclosure in {nt}"
 PY
@@ -393,7 +394,7 @@ PY
 
 # --- 9. 07 Next renders deterministic On the Horizon cards when --synthesis is omitted ---
 python3 -B - "${LIB}" <<'PY' && ok "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit" || no "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit"
-import copy, sys
+import copy, html as html_mod, sys
 sys.path.insert(0, sys.argv[1])
 from debrief_audit import audit_report
 from debrief_coaching import build_coaching_playbook
@@ -448,16 +449,21 @@ agg["coaching_playbook"] = build_coaching_playbook(agg, {})
 html_no_syn = render_html(agg, syn={})
 assert 'id="section-horizon"' in html_no_syn, "missing #section-horizon when syn is empty"
 horizon_no_syn = html_no_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
-assert "missing-edge-test" in horizon_no_syn and "horizon-card" in horizon_no_syn, "missing review-escape horizon card in #section-horizon"
-assert "acme/api, acme/web +1 more" in horizon_no_syn, "missing top repos summary in horizon card"
-assert "Break retry loops on skill-nudge.sh" in horizon_no_syn, "missing hook-health horizon card in #section-horizon"
-assert "Gate irreversible actions on flash-mini" in horizon_no_syn, "missing model-routing horizon card in #section-horizon"
-assert "Fast-tier" not in horizon_no_syn and "without a verification check" not in horizon_no_syn, horizon_no_syn
-assert "without passing verification checks" in horizon_no_syn, horizon_no_syn
-assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn and "unused-skill" in horizon_no_syn, "missing unused-skill horizon card in #section-horizon"
+horizon_no_syn_txt = html_mod.unescape(horizon_no_syn)
+assert "missing-edge-test" in horizon_no_syn_txt and "horizon-card" in horizon_no_syn, "missing review-escape horizon card in #section-horizon"
+assert "4 post-push PR review catches in 'missing-edge-test' (0 P0, 2 P1, 2 P2)" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "acme/api, acme/web +1 more" in horizon_no_syn_txt, "missing top repos summary in horizon card"
+assert "Break retry loops on skill-nudge.sh" in horizon_no_syn_txt, "missing hook-health horizon card in #section-horizon"
+assert "skill-nudge.sh triggered 3 retry loop(s)" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "Gate irreversible actions on flash-mini" in horizon_no_syn_txt, "missing model-routing horizon card in #section-horizon"
+assert "Fast-tier" not in horizon_no_syn_txt and "without a verification check" not in horizon_no_syn_txt, horizon_no_syn_txt
+assert "without passing verification checks" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "executes irreversible actions, and verify it blocks unverified runs." in horizon_no_syn_txt, horizon_no_syn_txt
+assert "pushes" not in horizon_no_syn_txt.lower(), horizon_no_syn_txt
+assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn_txt and "unused-skill" in horizon_no_syn_txt, "missing unused-skill horizon card in #section-horizon"
 aud = audit_report(agg, html=html_no_syn)
 assert aud["ok"] and aud["checks_failed"] == 0, aud
-# Heuristic ADD_CHECK with failing-check reason must render its own reason/suggestion and never invent Fast-tier
+# Heuristic ADD_CHECK with failing-check reason and non-push action_counts must render grounded reason, suggestion, and prompt
 agg_heur = copy.deepcopy(agg)
 agg_heur["model_routing"]["recommendations"] = [
     {
@@ -467,14 +473,16 @@ agg_heur["model_routing"]["recommendations"] = [
         "harness": "agy",
         "task_shape": "irreversible_side_effect",
         "tier_source": "heuristic",
-        "reason": "2 flash-mini session(s) in agy ran remote/non-temp irreversible side effects (git_push=2) with 3 check failure(s) and no stronger-tier gate.",
-        "suggestion": "Add a pre-action check within agy before flash-mini executes git_push.",
+        "action_counts": {"npm publish": 2, "db migration": 1},
+        "reason": "2 flash-mini session(s) in agy ran remote/non-temp irreversible side effects (npm publish=2, db migration=1) with 3 check failure(s) and no stronger-tier gate.",
+        "suggestion": "Add a pre-action check within agy before flash-mini executes npm publish, db migration.",
     },
 ]
 html_heur = render_html(agg_heur, syn={})
-horizon_heur = html_heur.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+horizon_heur = html_mod.unescape(html_heur.split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
 assert "3 check failure(s)" in horizon_heur and "Add a pre-action check within agy" in horizon_heur, horizon_heur
-assert "Fast-tier" not in horizon_heur and "without a verification check" not in horizon_heur, horizon_heur
+assert "before flash-mini in agy executes npm publish, db migration, and verify it blocks unverified runs." in horizon_heur, horizon_heur
+assert "Fast-tier" not in horizon_heur and "without a verification check" not in horizon_heur and "pushes" not in horizon_heur.lower(), horizon_heur
 # Non-zero-load action=remove (e.g. eval-underperforming skill) must NOT claim "0 loads" or "unused"
 agg_eval_rm = copy.deepcopy(agg)
 agg_eval_rm["skill_recommendations"] = [
