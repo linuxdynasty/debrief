@@ -514,6 +514,11 @@ def render_diff_accountability_card(agg):
         if not mname:
             return "n/a"
         pv, cv = m.get("prev"), m.get("curr")
+        if mname.startswith("review_cat_rate:"):
+            cat = mname.split(":", 1)[1]
+            p_s = f"{safe_float(pv, 0.0):.2f}" if pv is not None else "n/a"
+            c_s = f"{safe_float(cv, 0.0):.2f}" if cv is not None else "n/a"
+            return f"{cat} catches/PR: {p_s} -> {c_s}"
         if mname.startswith("review_cat:"):
             cat = mname.split(":", 1)[1]
             return f"{cat} catches: {pv} -> {cv}"
@@ -521,6 +526,10 @@ def render_diff_accountability_card(agg):
             p_s = f"{pv}%" if pv is not None else "n/a"
             c_s = f"{cv}%" if cv is not None else "n/a"
             return f"unanswered threads: {p_s} -> {c_s}"
+        if mname == "review_timing_noise_rate":
+            p_s = f"{safe_float(pv, 0.0):.2f}" if pv is not None else "n/a"
+            c_s = f"{safe_float(cv, 0.0):.2f}" if cv is not None else "n/a"
+            return f"timing-noise P1s/PR: {p_s} -> {c_s}"
         if mname == "review_timing_noise_p1":
             return f"timing-noise P1s: {pv} -> {cv}"
         if mname == "skill_on_disk_bytes":

@@ -1470,17 +1470,17 @@ with tempfile.TemporaryDirectory() as td:
         s1 = build_snapshot(agg1, repo_paths=[proj_repo], snapshot_id="s-prev")
         s1["recorded_at"] = "2026-12-01T10:00:00+00:00"
         r1 = {r["target"]: r for r in s1["recommendations"]}
-        assert r1["pre-push guard (evidence-overclaim)"]["target_metric"]["name"] == "review_cat:evidence-overclaim", r1
+        assert r1["pre-push guard (evidence-overclaim)"]["target_metric"]["name"] == "review_cat_rate:evidence-overclaim", r1
         assert r1["pre-push unanswered-thread guard"]["target_metric"]["name"] == "review_unanswered_pct", r1
         assert r1["unused-global"]["target_metric"]["name"] == "skill_on_disk_bytes", r1
         assert "PRs #17" in r1["pre-push guard (evidence-overclaim)"]["summary"], r1["pre-push guard (evidence-overclaim)"]
 
-        # Delete unused-global from disk and drop evidence-overclaim catches to 0 (even only 1h later!).
+        # Delete unused-global from disk and drop evidence-overclaim rate to 0.0 across 5 reviewed PRs (even only 1h later!).
         os.remove(os.path.join(claude_glob, "SKILL.md"))
         agg2 = {
             "meta": {"total_sessions": 20, "top_level_sessions": 20, "scope": {"mode": "window", "harnesses": ["claude"], "project": None}},
             "by_harness": {"claude": {"sessions": 20, "errors": 40}},
-            "review_escapes": {"prs_reviewed": 1, "unanswered_pct": 100.0, "threads_unresolved_on_merged": 5, "by_category": []},
+            "review_escapes": {"prs_reviewed": 5, "unanswered_pct": 100.0, "threads_unresolved_on_merged": 5, "by_category": []},
             "skill_table": [],
             "skill_recommendations": [by_tgt["pre-push unanswered-thread guard"], by_tgt["unused-proj"]],
         }
@@ -1492,10 +1492,44 @@ with tempfile.TemporaryDirectory() as td:
         assert acc["pre-push guard (evidence-overclaim)"]["status"] == "resolved_externally", acc["pre-push guard (evidence-overclaim)"]
         assert acc["pre-push unanswered-thread guard"]["evidence"] == ["tracked via PR review threads"], acc["pre-push unanswered-thread guard"]
         d_html = render_diff_accountability_card({"diff_from_prev": d})
-        assert "evidence-overclaim catches: 4 -&gt; 0" in d_html, d_html
+        assert "evidence-overclaim catches/PR: 4.00 -&gt; 0.00" in d_html, d_html
         assert "unanswered threads: 100.0% -&gt; 100.0%" in d_html, d_html
         assert "on disk: 2.0 KB -&gt; removed" in d_html, d_html
         assert "Global (claude)" in d_html and "Project (my-app)" in d_html, d_html
+
+        # Volume-shrink guard: fewer raw catches across fewer PRs (20 PRs/4 catches=0.20/PR -> 2 PRs/1 catch=0.50/PR
+        # or 2 PRs/0 catches below the 5-PR sample floor) must NOT falsely verify resolved_externally!
+        s_vol1 = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 20, "unanswered_pct": 50.0, "by_category": [{"category": "evidence-overclaim", "p0": 0, "p1": 0, "p2": 4}]},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv1",
+        )
+        s_vol1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        s_vol2_worse = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 2, "unanswered_pct": 50.0, "by_category": [{"category": "evidence-overclaim", "p0": 0, "p1": 0, "p2": 1}]},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv2w",
+        )
+        s_vol2_worse["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_vw = diff_snapshots(s_vol1, s_vol2_worse, repo_paths=[proj_repo])
+        assert d_vw["accountability"][0]["status"] == "not_done" and d_vw["accountability"][0]["metric"]["curr"] == 0.5, d_vw["accountability"]
+        s_vol2_small = build_snapshot(
+            {
+                **agg1,
+                "review_escapes": {"prs_reviewed": 2, "unanswered_pct": 50.0, "by_category": []},
+                "skill_recommendations": [eo_rec],
+            },
+            repo_paths=[proj_repo], snapshot_id="sv2s",
+        )
+        s_vol2_small["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_vs = diff_snapshots(s_vol1, s_vol2_small, repo_paths=[proj_repo])
+        assert d_vs["accountability"][0]["status"] == "not_done", d_vs["accountability"]
 
         # --no-github-cache (review_escapes=None) must NOT falsely mark review_cat:* resolved_externally as 4 -> 0!
         s2_norev = build_snapshot({**agg2, "review_escapes": None, "skill_recommendations": []}, repo_paths=[proj_repo], snapshot_id="s-norev")

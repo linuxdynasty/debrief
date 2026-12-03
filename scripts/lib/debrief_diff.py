@@ -24,6 +24,7 @@ _METRIC_MIN_MARGINS = {
     "eval_win_rate": 0.02,
     "trigger_f1": 0.02,
     "review_unanswered_pct": 5.0,
+    "review_timing_noise_rate": 0.05,
     "review_timing_noise_p1": 1.0,
     "skill_on_disk_bytes": 1.0,
 }
@@ -33,7 +34,6 @@ _EVAL_METRICS = frozenset({
     "eval_mean_win_rate",
     "trigger_mean_f1",
     "review_unanswered_pct",
-    "review_timing_noise_p1",
     "skill_on_disk_bytes",
 })
 
@@ -171,9 +171,15 @@ def _extract_kpis(agg):
         "cache_hit_pct": cache_hit_pct,
         "eval_mean_win_rate": round(sum(eval_wrs) / len(eval_wrs), 4) if eval_wrs else None,
         "trigger_mean_f1": round(sum(f1s) / len(f1s), 4) if f1s else None,
+        "review_prs_reviewed": safe_int(rev.get("prs_reviewed"), 0) if rev else None,
         "review_escape_rate_pct": rev.get("escape_rate_pct"),
         "review_repeat_p1_rate_pct": rev.get("repeat_p1_rate_pct"),
         "review_timing_noise_p1": rev.get("timing_noise_p1"),
+        "review_timing_noise_rate": (
+            round(safe_float(rev.get("timing_noise_p1"), 0.0) / float(safe_int(rev.get("prs_reviewed"), 0)), 4)
+            if rev and safe_int(rev.get("prs_reviewed"), 0) > 0 and rev.get("timing_noise_p1") is not None
+            else None
+        ),
         "review_unanswered_pct": rev.get("unanswered_pct"),
         "routing_escalation_rate_pct": mr_esc.get("escalation_rate_pct") if has_mr else None,
         "routing_overrouted_frontier_pct": mr.get("overrouted_frontier_pct") if has_mr else None,
@@ -237,14 +243,16 @@ def _skill_metrics_map(agg, skills_dirs=None, repo_paths=None):
 
 def _pick_target_metric(action, target, sm_map, kpis, review_cat_counts=None, skill_bytes=None):
     t_low = str(target or "").strip().lower()
+    prs_rev = safe_int((kpis or {}).get("review_prs_reviewed"), 0)
     if t_low.startswith("pre-push guard (") and t_low.endswith(")"):
         cat = t_low[len("pre-push guard ("):-1].strip()
         base_c = (review_cat_counts or {}).get(cat)
-        return {"name": f"review_cat:{cat}", "baseline": base_c, "direction": "min", "skill": None, "category": cat}
+        base_r = round(float(base_c) / float(prs_rev), 4) if (base_c is not None and prs_rev > 0) else None
+        return {"name": f"review_cat_rate:{cat}", "baseline": base_r, "direction": "min", "skill": None, "category": cat}
     if t_low == "pre-push unanswered-thread guard":
         return {"name": "review_unanswered_pct", "baseline": kpis.get("review_unanswered_pct"), "direction": "min", "skill": None}
     if t_low == "pr reviewer / ci timing":
-        return {"name": "review_timing_noise_p1", "baseline": kpis.get("review_timing_noise_p1"), "direction": "min", "skill": None}
+        return {"name": "review_timing_noise_rate", "baseline": kpis.get("review_timing_noise_rate"), "direction": "min", "skill": None}
     if action == "remove":
         return {"name": "skill_on_disk_bytes", "baseline": skill_bytes, "direction": "min", "skill": target}
     sm = sm_map.get(target)
@@ -453,7 +461,9 @@ def _verify_recommendation(
     base_v = tm.get("baseline")
     direction = tm.get("direction") or "min"
     sk = tm.get("skill")
-    is_review_cat = bool(isinstance(mname, str) and mname.startswith("review_cat:"))
+    is_review_cat_rate = bool(isinstance(mname, str) and mname.startswith("review_cat_rate:"))
+    is_review_cat_legacy = bool(isinstance(mname, str) and mname.startswith("review_cat:"))
+    is_review_cat = is_review_cat_rate or is_review_cat_legacy
     if mname == "skill_on_disk_bytes":
         if fp and os.path.isfile(fp):
             curr_v = os.path.getsize(fp)
@@ -464,8 +474,26 @@ def _verify_recommendation(
     elif is_review_cat:
         cat_k = tm.get("category") or mname.split(":", 1)[1]
         curr_cats = curr_snap.get("review_cat_counts")
-        curr_v = curr_cats.get(cat_k, 0) if isinstance(curr_cats, dict) else None
-        sample_n = 1
+        curr_prs = safe_int((curr_snap.get("kpis") or {}).get("review_prs_reviewed"), 0)
+        prev_prs = safe_int((prev_snap.get("kpis") or {}).get("review_prs_reviewed"), 0)
+        if is_review_cat_legacy and base_v is not None and prev_prs > 0 and curr_prs > 0:
+            mname = f"review_cat_rate:{cat_k}"
+            is_review_cat_rate = True
+            base_v = round(safe_float(base_v, 0.0) / float(prev_prs), 4)
+        if is_review_cat_rate:
+            curr_v = (
+                round(float(curr_cats.get(cat_k, 0)) / float(curr_prs), 4)
+                if (isinstance(curr_cats, dict) and curr_prs > 0)
+                else None
+            )
+            sample_n = curr_prs
+        else:
+            curr_v = curr_cats.get(cat_k, 0) if isinstance(curr_cats, dict) else None
+            sample_n = curr_prs
+        noise = 0.0
+    elif mname == "review_timing_noise_rate":
+        curr_v = (curr_snap.get("kpis") or {}).get("review_timing_noise_rate")
+        sample_n = safe_int((curr_snap.get("kpis") or {}).get("review_prs_reviewed"), 0)
         noise = 0.0
     elif sk:
         if mname == "redirect_interjections":
@@ -494,7 +522,7 @@ def _verify_recommendation(
         sample_n = safe_int(kpis_curr.get("top_level_sessions"), safe_int(kpis_curr.get("total_sessions"), 0))
         noise = 0.0
 
-    needs_sample_floor = (mname not in _EVAL_METRICS) and (not is_review_cat)
+    needs_sample_floor = mname not in _EVAL_METRICS
     # When a skill was edited, prefer post-edit changepoint sessions over the diluted 30d window
     # so recent post-fix sessions show the difference immediately without waiting for old runs to age out.
     if changed and sk and isinstance(curr_sm, dict) and curr_sm.get("cp_post_loads") is not None:
@@ -521,6 +549,8 @@ def _verify_recommendation(
         metric_delta = round(float(curr_v) - float(base_v), 4)
         if mname == "overhead_per_load":
             base_margin = max(1000.0, abs(float(base_v)) * 0.05)
+        elif is_review_cat_rate:
+            base_margin = 0.05
         elif is_review_cat:
             base_margin = 1.0
         else:
@@ -557,7 +587,7 @@ def _verify_recommendation(
             carry = prev_carry + 1
 
     if not changed and not evidence:
-        if is_review_cat or mname == "review_timing_noise_p1":
+        if is_review_cat or mname in ("review_timing_noise_p1", "review_timing_noise_rate"):
             evidence.append("tracked via PR review catches")
         elif mname == "review_unanswered_pct":
             evidence.append("tracked via PR review threads")
