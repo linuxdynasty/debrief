@@ -270,11 +270,16 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
     kpis = _extract_kpis(agg)
     sm_map = _skill_metrics_map(agg, skills_dirs=skills_dirs, repo_paths=repo_paths)
     radar = agg.get("radar_profile") or compute_radar_profile(agg)
-    review_cat_counts = {
-        str(c.get("category") or "").strip().lower(): safe_int(c.get("p0"), 0) + safe_int(c.get("p1"), 0) + safe_int(c.get("p2"), 0)
-        for c in ((agg.get("review_escapes") or {}).get("by_category") or [])
-        if isinstance(c, dict) and str(c.get("category") or "").strip()
-    }
+    rev_obj = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else None
+    review_cat_counts = (
+        {
+            str(c.get("category") or "").strip().lower(): safe_int(c.get("p0"), 0) + safe_int(c.get("p1"), 0) + safe_int(c.get("p2"), 0)
+            for c in (rev_obj.get("by_category") or [])
+            if isinstance(c, dict) and str(c.get("category") or "").strip()
+        }
+        if rev_obj and safe_int(rev_obj.get("prs_reviewed"), 0) > 0
+        else None
+    )
     repo_heads = {}
     for rp in repo_paths or []:
         head = _git_head(rp)
@@ -417,7 +422,7 @@ def _verify_recommendation(
     if prev_sha and curr_sha and curr_sha != prev_sha:
         changed = True
         evidence.append(f"target SHA changed ({prev_sha[:7]} -> {curr_sha[:7]})")
-    elif action == "remove" and prev_sha and not fp and not curr_sm:
+    elif action == "remove" and prev_sha and not fp and (not curr_sm or (rec.get("target_metric") or {}).get("baseline") is not None):
         changed = True
         evidence.append("target skill removed")
     elif action == "create" and not prev_sha and fp:
@@ -450,7 +455,10 @@ def _verify_recommendation(
     sk = tm.get("skill")
     is_review_cat = bool(isinstance(mname, str) and mname.startswith("review_cat:"))
     if mname == "skill_on_disk_bytes":
-        curr_v = os.path.getsize(fp) if (fp and os.path.isfile(fp)) else 0
+        if fp and os.path.isfile(fp):
+            curr_v = os.path.getsize(fp)
+        else:
+            curr_v = 0 if base_v is not None else None
         sample_n = 1
         noise = 0.0
     elif is_review_cat:

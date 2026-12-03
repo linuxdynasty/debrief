@@ -1410,9 +1410,15 @@ with tempfile.TemporaryDirectory() as td:
     assert locs["create-statusline"]["is_system"] is True and locs["create-statusline"]["scope"] == "system", locs["create-statusline"]
     assert locs["unused-global"]["scope"] == "global" and locs["unused-global"]["label"] == "Global (claude)", locs["unused-global"]
     assert locs["unused-proj"]["scope"] == "project" and locs["unused-proj"]["label"] == "Project (my-app)", locs["unused-proj"]
-    # Home-path redaction on classify_skill_path
+    # Home-path redaction, symlinked repo, and /builtin/skills/ system classification
     c_mac = classify_skill_path("/Users/alice/.claude/skills/foo/SKILL.md")
     assert c_mac["path"] == "~/.claude/skills/foo/SKILL.md" and "/Users/alice" not in c_mac["path"], c_mac
+    c_builtin = classify_skill_path("/Users/alice/.gemini/antigravity-cli/builtin/skills/foo/SKILL.md")
+    assert c_builtin["is_system"] is True and c_builtin["scope"] == "system", c_builtin
+    link_repo = os.path.join(td, "link-app")
+    os.symlink(proj_repo, link_repo)
+    c_sym = classify_skill_path(os.path.join(proj_sk, "SKILL.md"), repo_paths=[link_repo])
+    assert c_sym["scope"] == "project" and c_sym["label"] == "Project (link-app)", c_sym
 
     # Review escape stats emit files + repos + plain-English hint.
     rev_file = os.path.join(td, "rev.json")
@@ -1490,6 +1496,42 @@ with tempfile.TemporaryDirectory() as td:
         assert "unanswered threads: 100.0% -&gt; 100.0%" in d_html, d_html
         assert "on disk: 2.0 KB -&gt; removed" in d_html, d_html
         assert "Global (claude)" in d_html and "Project (my-app)" in d_html, d_html
+
+        # --no-github-cache (review_escapes=None) must NOT falsely mark review_cat:* resolved_externally as 4 -> 0!
+        s2_norev = build_snapshot({**agg2, "review_escapes": None, "skill_recommendations": []}, repo_paths=[proj_repo], snapshot_id="s-norev")
+        s2_norev["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        assert s2_norev["review_cat_counts"] is None, s2_norev
+        d_norev = diff_snapshots(s1, s2_norev, repo_paths=[proj_repo])
+        acc_nr = {r["target"]: r for r in d_norev["accountability"]}
+        assert acc_nr["pre-push guard (evidence-overclaim)"]["status"] == "no_longer_flagged" and acc_nr["pre-push guard (evidence-overclaim)"]["metric"]["curr"] is None, acc_nr
+
+        # review_unanswered_pct improvement (100% -> 10%) verifies resolved_externally (kills wrong direction/margin).
+        s2_unans = build_snapshot(
+            {**agg2, "review_escapes": {"prs_reviewed": 5, "unanswered_pct": 10.0, "threads_unresolved_on_merged": 1, "by_category": []}, "skill_recommendations": []},
+            repo_paths=[proj_repo], snapshot_id="s-unans",
+        )
+        s2_unans["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d_unans = diff_snapshots(s1, s2_unans, repo_paths=[proj_repo])
+        acc_u = {r["target"]: r for r in d_unans["accountability"]}
+        assert acc_u["pre-push unanswered-thread guard"]["status"] == "resolved_externally", acc_u
+
+        # Deleting a REMOVE skill that still has historical skill_table loads marks implemented_verified (target skill removed),
+        # while a ghost skill never on disk (prev=None) stays curr=None (never "removed").
+        os.remove(os.path.join(proj_sk, "SKILL.md"))
+        s2_hist = build_snapshot(
+            {**agg2, "skill_table": [{"skill": "unused-proj", "mined_loads": 8, "hook_loads": 0}], "skill_recommendations": []},
+            repo_paths=[proj_repo], snapshot_id="s-hist",
+        )
+        s2_hist["recorded_at"] = "2026-12-01T11:00:00+00:00"
+        d_hist = diff_snapshots(s1, s2_hist, repo_paths=[proj_repo])
+        acc_h = {r["target"]: r for r in d_hist["accountability"]}
+        assert acc_h["unused-proj"]["status"] == "implemented_verified" and "target skill removed" in acc_h["unused-proj"]["evidence"], acc_h["unused-proj"]
+        s_g1 = build_snapshot({**agg1, "skill_recommendations": [{"action": "remove", "target": "ghost-skill", "reason": "0"}]}, repo_paths=[proj_repo], snapshot_id="sg1")
+        s_g1["recorded_at"] = "2026-12-01T10:00:00+00:00"
+        s_g2 = build_snapshot({**agg1, "skill_recommendations": [{"action": "remove", "target": "ghost-skill", "reason": "0"}]}, repo_paths=[proj_repo], snapshot_id="sg2")
+        s_g2["recorded_at"] = "2026-12-03T10:00:00+00:00"
+        d_g = diff_snapshots(s_g1, s_g2, repo_paths=[proj_repo])
+        assert d_g["accountability"][0]["status"] == "not_done" and d_g["accountability"][0]["metric"]["curr"] is None, d_g["accountability"][0]
     finally:
         if prev_env is None:
             os.environ.pop("DEBRIEF_SKILLS_DIRS", None)

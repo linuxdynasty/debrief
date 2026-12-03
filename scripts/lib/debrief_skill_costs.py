@@ -40,9 +40,12 @@ _HARNESS_PATH_MARKERS = (
 def classify_skill_path(md_path, repo_paths=None):
     """Classify a SKILL.md path as system, project-level, or global with home-redacted display path."""
     raw = os.path.abspath(os.path.expanduser(str(md_path or "")))
+    real_raw = os.path.realpath(raw)
     posix = raw.replace("\\", "/")
+    real_posix = real_raw.replace("\\", "/")
     parts = [p for p in posix.split("/") if p]
-    is_system = (".system" in parts) or ("/builtin/skills/" in posix.lower())
+    real_parts = [p for p in real_posix.split("/") if p]
+    is_system = (".system" in parts) or (".system" in real_parts) or ("/builtin/skills/" in posix.lower()) or ("/builtin/skills/" in real_posix.lower())
     harness = None
     low = posix.lower()
     for marker, hname in _HARNESS_PATH_MARKERS:
@@ -57,10 +60,11 @@ def classify_skill_path(md_path, repo_paths=None):
             if not rp_s:
                 continue
             rp_abs = os.path.abspath(os.path.expanduser(rp_s))
+            rp_real = os.path.realpath(rp_abs)
             try:
-                if os.path.commonpath([raw, rp_abs]) == rp_abs:
+                if os.path.commonpath([real_raw, rp_real]) == rp_real:
                     rname = os.path.basename(rp_abs)
-                    rel = os.path.relpath(raw, rp_abs).replace("\\", "/")
+                    rel = os.path.relpath(real_raw, rp_real).replace("\\", "/")
                     return {
                         "scope": "project",
                         "harness": harness,
@@ -73,8 +77,11 @@ def classify_skill_path(md_path, repo_paths=None):
                 continue
 
     home = os.path.abspath(os.path.expanduser("~")).replace("\\", "/")
+    real_home = os.path.realpath(home).replace("\\", "/")
     if posix == home or posix.startswith(home + "/"):
         disp = "~" + posix[len(home):]
+    elif real_posix == real_home or real_posix.startswith(real_home + "/"):
+        disp = "~" + real_posix[len(real_home):]
     else:
         disp = _HOME_DIR_PREFIX_RE.sub("~", posix)
     if is_system:
