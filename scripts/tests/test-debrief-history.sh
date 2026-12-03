@@ -1602,6 +1602,24 @@ assert mut_empty_note != html_live
 aud_empty = audit_report(agg_live, html=mut_empty_note)
 assert not aud_empty["ok"] and "history_measured_metric_empty_note" in {f["code"] for f in aud_empty["findings"]}, aud_empty
 
+# Deleting a History masthead KPI or Section 01 journey card must fail audit (never silent all-clear)
+import re
+mut_drop_kpi = re.sub(r'<dd[^>]*data-history-kpi="clean-prs"[^>]*>.*?</dd>', "", html_live, count=1, flags=re.S)
+assert mut_drop_kpi != html_live
+aud_drop_kpi = audit_report(agg_live, html=mut_drop_kpi)
+assert not aud_drop_kpi["ok"] and "history_kpi_journey_missing" in {f["code"] for f in aud_drop_kpi["findings"]}, aud_drop_kpi
+
+mut_drop_card = re.sub(
+    r'<div class="journey-card" data-journey-metric="clean-prs-pct">.*?</div>\s*</div>',
+    "",
+    html_live,
+    count=1,
+    flags=re.S,
+)
+assert mut_drop_card != html_live
+aud_drop_card = audit_report(agg_live, html=mut_drop_card)
+assert not aud_drop_card["ok"] and "history_kpi_journey_missing" in {f["code"] for f in aud_drop_card["findings"]}, aud_drop_card
+
 # 66-3a: _build_weekly_pr_bugs_from_events drops stale pre-window all-zero week (2026-W36 < 2026-W45)
 # while preserving genuine in-window clean 0 week (2026-W45) and excluding acme/stale-zero from legend
 assert [b["week"] for b in h_live["weekly_pr_bugs"]] == ["2026-W45", "2026-W46"], h_live["weekly_pr_bugs"]
@@ -1666,11 +1684,33 @@ assert "2026-W36" not in rev_bounded["weekly_timing_noise_p1"], rev_bounded["wee
 rev_unbounded = review_escape_stats([rev_bound_path], since_str="")
 assert "2026-W36" in rev_unbounded["weekly_serious_by_repo"], rev_unbounded["weekly_serious_by_repo"]
 
-# Per-snapshot min_week pruning: older snap0 (since=2026-09-20) must NOT prevent pruning
-# snap1's stale pre-window all-zero week (2026-W40 < snap1.since=2026-11-03)
+# Per-snapshot min_week pruning (per-snapshot union semantics):
+# An older snap0 (since=2026-09-20) with no weekly PR data does not loosen snap1's own
+# min_week bound (2026-11-03 -> W45), so W40 on snap1 is pruned; conversely, when snap0
+# itself records W40 inside snap0's own window, the union retains W40.
 from debrief_history import _build_weekly_pr_bugs_from_events, _snapshot_min_iso_week
 assert _snapshot_min_iso_week({"scope": {"days": 30, "all_time": False}, "recorded_at": None}) is None
 assert _snapshot_min_iso_week({"scope": {"days": 30, "all_time": False}, "recorded_at": "invalid"}) is None
+# Positive days-only fallback test (scope.days without scope.since):
+# recorded_at=2026-11-22 - 30d = 2026-10-23 (2026-W43) -> drops W40:0, keeps W45:0
+snap_days_only = {
+    "snapshot_id": "snap-days-only",
+    "recorded_at": "2026-11-22T10:00:00+00:00",
+    "scope": {"days": 30, "all_time": False},
+    "kpis": {"top_level_sessions": 8, "errors": 2},
+    "review_summary": {
+        "weekly_serious_by_repo": {
+            "2026-W40": {"acme/old-zero": 0},
+            "2026-W45": {"acme/api": 0},
+        },
+        "weekly_timing_noise_p1": {"2026-W40": 0, "2026-W45": 0},
+    },
+}
+assert _snapshot_min_iso_week(snap_days_only) == "2026-W43", _snapshot_min_iso_week(snap_days_only)
+pr_bd, pr_rd = _build_weekly_pr_bugs_from_events([snap_days_only])
+assert [b["week"] for b in pr_bd] == ["2026-W45"], pr_bd
+assert pr_rd == ["acme/api"], pr_rd
+
 snap_older = {
     "snapshot_id": "snap-older-0",
     "recorded_at": "2026-10-20T10:00:00+00:00",
@@ -1694,6 +1734,17 @@ snap_newer = {
 pr_b2, pr_r2 = _build_weekly_pr_bugs_from_events([snap_older, snap_newer])
 assert [b["week"] for b in pr_b2] == ["2026-W45", "2026-W46"], pr_b2
 assert pr_r2 == ["acme/api"], pr_r2
+
+snap_older_with_w40 = dict(
+    snap_older,
+    review_summary={
+        "weekly_serious_by_repo": {"2026-W40": {"acme/in-window-old": 0}},
+        "weekly_timing_noise_p1": {"2026-W40": 0},
+    },
+)
+pr_b3, pr_r3 = _build_weekly_pr_bugs_from_events([snap_older_with_w40, snap_newer])
+assert [b["week"] for b in pr_b3] == ["2026-W40", "2026-W45", "2026-W46"], pr_b3
+assert pr_r3 == ["acme/api", "acme/in-window-old"], pr_r3
 
 # TZ=Asia/Tokyo (UTC+9) must NOT shift Monday YYYY-MM-DD since_str back into previous ISO week
 import subprocess

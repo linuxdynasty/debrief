@@ -673,17 +673,32 @@ def _check_html(agg, html, findings):
             ("skills-self-loaded", "skills-self-loaded-pct"),
             ("fixes-verified", "fixes-verified"),
         ):
-            if kpi_key in insp.history_kpis and card_key in insp.journey_cards:
-                kpi_v = " ".join(insp.history_kpis[kpi_key].split())
-                card_v = " ".join(insp.journey_cards[card_key]["value"].split())
-                if kpi_v != card_v:
-                    _add_finding(
-                        findings,
-                        "history_kpi_journey_mismatch",
-                        "history",
-                        f"History masthead {kpi_key}={kpi_v!r} disagrees with Section 01 {card_key}={card_v!r}",
-                    )
-                    hist_err = True
+            has_kpi = kpi_key in insp.history_kpis
+            has_card = card_key in insp.journey_cards
+            if not has_kpi or not has_card:
+                missing_parts = []
+                if not has_kpi:
+                    missing_parts.append(f"masthead KPI {kpi_key!r}")
+                if not has_card:
+                    missing_parts.append(f"Section 01 card {card_key!r}")
+                _add_finding(
+                    findings,
+                    "history_kpi_journey_missing",
+                    "history",
+                    f"History tab missing {' and '.join(missing_parts)}",
+                )
+                hist_err = True
+                continue
+            kpi_v = " ".join(insp.history_kpis[kpi_key].split())
+            card_v = " ".join(insp.journey_cards[card_key]["value"].split())
+            if kpi_v != card_v:
+                _add_finding(
+                    findings,
+                    "history_kpi_journey_mismatch",
+                    "history",
+                    f"History masthead {kpi_key}={kpi_v!r} disagrees with Section 01 {card_key}={card_v!r}",
+                )
+                hist_err = True
         for card_key, card in insp.journey_cards.items():
             card_v = card.get("value", "").strip()
             card_note = card.get("note", "").strip().lower()
