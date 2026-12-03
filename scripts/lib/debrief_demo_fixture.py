@@ -818,7 +818,12 @@ def build_demo_aggregate():
     # Derived documents are computed by the same functions the pipeline uses, so
     # the fixture cannot drift from the aggregator's shapes.
     agg["hook_health"]["summary"] = build_hook_summary(agg["hook_health"]["hooks"])
-    agg["session_health"] = session_health_stats(DEMO_METAS, agg["skill_costs"])
+    demo_skill_sizes = {
+        row["skill"]: max(2048, int(round(row.get("estimated_context_tax_tokens", 0) * 4.0 / max(1, row.get("mined_loads", 1)))))
+        for row in agg["skill_table"]
+        if row.get("skill")
+    }
+    agg["session_health"] = session_health_stats(DEMO_METAS, agg["skill_costs"], skill_sizes=demo_skill_sizes)
     agg["model_routing"] = _build_demo_model_routing()
     agg["coaching_playbook"] = build_coaching_playbook(agg, agg["session_health"])
     agg["radar_profile"] = compute_radar_profile(agg)

@@ -384,10 +384,10 @@ fb_2h = build_fallback_at_a_glance({"meta": {"total_sessions": 10}, "diff_from_p
 assert not any("carried-over" in b for b in fb_2h["ambitious"]), fb_2h["ambitious"]
 
 card_2h = render_diff_accountability_card({"diff_from_prev": d_2h})
-assert "Too recent (&lt;24h)" in card_2h and "2.0h ago" in card_2h, card_2h
+assert "No change yet" in card_2h and "2.0h ago" in card_2h, card_2h
 
 sum_2h = format_terminal_summary({"meta": {"total_sessions": 10}, "diff_from_prev": d_2h})
-assert "1 too recent (<24h)" in sum_2h, sum_2h
+assert "1 no change yet" in sum_2h, sum_2h
 
 # 48h apart -> short_interval=False, status=not_done, carry_over_count incremented, carry-over nag shown.
 s_48h = make_snap("snap-48h", "2026-11-30T10:00:00+00:00", carry=1)
@@ -1257,6 +1257,107 @@ then
 	ok "brief signal-quality upgrades: repo tags, no general guard, main-only/rate-gated repo CREATE, branch-guard false positives, INVESTIGATE escape classes, and repo-agnostic coaching"
 else
 	no "brief signal-quality upgrades"
+fi
+
+# 14. Outlier drill-downs (clickable prompts/skills/errors + redaction), size-based Skill Context Footprint,
+#     immediate post-edit changepoint verification, no_longer_flagged diff status, and flat zero-delta KPI pills.
+if python3 -B - "${LIB}" <<'PY'
+import json, os, re, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+from debrief_coaching import build_coaching_playbook, render_session_health_section, session_health_stats
+from debrief_diff import diff_snapshots
+from debrief_radar import render_diff_accountability_card
+
+# 14a. Size-based Skill Context Footprint: 6 tiny (1 KB) skills stay < 15 KB; 2 heavy (30 KB) skills hit 50+ KB.
+with tempfile.TemporaryDirectory() as td:
+    dig_dir = os.path.join(td, "digests")
+    os.makedirs(dig_dir, exist_ok=True)
+    with open(os.path.join(dig_dir, "claude__heavy-1.json"), "w", encoding="utf-8") as fh:
+        json.dump({"user_prompts": ["<system-reminder>ignore me</system-reminder> Fix /Users/alice/secret/repo with token ghp_1234567890abcdef1234"]}, fh)
+    sizes = {f"tiny-{i}": 1024 for i in range(6)}
+    sizes.update({"giant-a": 30_720, "giant-b": 30_720})
+    metas = [
+        {
+            "id": "tiny-stack", "harness": "claude", "project": "/Users/dev/app",
+            "tokens_in": 50_000, "tokens_out": 2_000, "duration_minutes": 10.0, "prompts": 4,
+            "errors": {}, "skill_loads": [f"tiny-{i}" for i in range(6)],
+        },
+        {
+            "id": "heavy-1", "harness": "claude", "project": "/Users/dev/app",
+            "tokens_in": 600_000_000, "tokens_out": 1_000_000, "duration_minutes": 180.0, "prompts": 25,
+            "errors": {"Bash": 22}, "error_categories": {"Command Failed": 22},
+            "failure_evidence": [
+                {"tool": "Bash", "category": "Command Failed", "command": "curl -H 'Authorization: Bearer secret123' https://x", "reason": "{'kind': 'failed', 'reason': \"exit 1 in /Users/alice/work — …", "count": 22, "recovered": 2},
+            ],
+            "interjection_reasons": {"redirect_goal": 4, "debugging": 3},
+            "skill_loads": ["giant-a", "giant-b"],
+        },
+    ]
+    facets = {"claude__heavy-1": {"brief_summary": "Debugged /Users/alice/private deploy pipeline"}}
+    sh = session_health_stats(metas, {"by_harness": {}}, skill_sizes=sizes, facets=facets, digests_dir=dig_dir)
+    fp_by_b = {r["bucket"]: r for r in sh["skill_footprint"]}
+    assert fp_by_b["< 15 KB (~<4K tok)"]["sessions"] == 1 and fp_by_b["< 15 KB (~<4K tok)"]["avg_skills"] == 6.0, fp_by_b
+    assert fp_by_b["50+ KB (~12K+ tok)"]["sessions"] == 1 and fp_by_b["50+ KB (~12K+ tok)"]["avg_skills"] == 2.0, fp_by_b
+    assert sh["heavy_footprint_sessions"] == 1, sh
+    assert sh["heaviest_loaded_skills"][0]["skill"] in ("giant-a", "giant-b"), sh["heaviest_loaded_skills"]
+    # Coaching uses real byte footprint (1 session >=50 KB, NOT counting 6 tiny skills as bloated).
+    pb = build_coaching_playbook({"meta": {"total_sessions": 2}, "charts": {}, "skill_costs": {}, "repositories": [], "skill_recommendations": []}, sh)
+    assert any("1 sessions loaded 50+ KB" in c["evidence"] for c in pb["for_you"]), pb["for_you"]
+    # Outlier drill-down links resolve, strip system-reminder tags, humanize truncated raw dicts, and redact paths/secrets.
+    html_sh = render_session_health_section({"session_health": sh})
+    assert "Skill Context Footprint (Size &amp; Impact)" in html_sh, html_sh
+    assert "Heaviest Loaded Skills" in html_sh, html_sh
+    for needle in ("#outlier-1-heavy-1-prompts", "#outlier-1-heavy-1-skills", "#outlier-1-heavy-1-errors"):
+        assert needle in html_sh and f'id="{needle[1:]}"' in html_sh, f"broken link {needle}"
+    assert "/Users/alice" not in html_sh and "ghp_1234567890abcdef1234" not in html_sh and "secret123" not in html_sh, html_sh
+    assert "system-reminder" not in html_sh and "{'kind'" not in html_sh and "exit 1 in ~/work" in html_sh, html_sh
+
+# 14b. Diff: immediate post-edit changepoint verification (<24h), no_longer_flagged, and flat zero-delta KPI pill.
+s_prev = {
+    "snapshot_id": "snap-prev", "recorded_at": "2026-12-01T10:00:00+00:00",
+    "scope": {"mode": "window", "harnesses": ["claude"], "project": None},
+    "kpis": {"errors_per_session": 2.0, "cache_hit_pct": 97.21},
+    "radar": {"axes": {}},
+    "skill_metrics": {"sk-fix": {"mined_loads": 20, "errors_per_session": 3.0, "skill_sha": "sha1"}},
+    "recommendations": [
+        {
+            "rec_id": "rec_fix", "kind": "skill_lifecycle", "action": "modify", "target": "sk-fix",
+            "target_sha": "sha1", "target_metric": {"name": "errors_per_session", "baseline": 3.0, "direction": "min", "skill": "sk-fix"},
+            "summary": "Fix sk-fix", "first_seen_at": "2026-12-01T00:00:00+00:00", "carry_over_count": 0,
+        },
+        {
+            "rec_id": "rec_drop", "kind": "skill_lifecycle", "action": "create", "target": "old-repo workflow skill",
+            "target_sha": None, "target_metric": {"name": "redirect_per_session", "baseline": 0.2, "direction": "min", "skill": None},
+            "summary": "Create old skill", "first_seen_at": "2026-12-01T00:00:00+00:00", "carry_over_count": 1,
+        },
+    ],
+}
+s_curr = {
+    "snapshot_id": "snap-curr", "recorded_at": "2026-12-01T11:30:00+00:00",  # only 1.5h later!
+    "scope": {"mode": "window", "harnesses": ["claude"], "project": None},
+    "kpis": {"errors_per_session": 2.0, "cache_hit_pct": 97.209},  # sub-0.005 float jitter rounds to 0.00
+    "radar": {"axes": {}},
+    "skill_metrics": {
+        "sk-fix": {
+            "mined_loads": 25, "errors_per_session": 2.98, "skill_sha": "sha2",  # 30d rolling barely moved
+            "cp_post_loads": 5, "cp_pre_errors": 3.0, "cp_post_errors": 0.6,     # post-edit dropped sharply!
+        },
+    },
+    "recommendations": [],  # rec_drop no longer recommended!
+}
+d_now = diff_snapshots(s_prev, s_curr)
+by_t = {r["target"]: r for r in d_now["accountability"]}
+assert by_t["sk-fix"]["status"] == "implemented_verified", by_t["sk-fix"]
+assert by_t["sk-fix"]["metric"]["curr"] == 0.6 and any("post-edit" in e for e in by_t["sk-fix"]["evidence"]), by_t["sk-fix"]
+assert by_t["old-repo workflow skill"]["status"] == "no_longer_flagged" and by_t["old-repo workflow skill"]["carry_over_count"] == 0, by_t["old-repo workflow skill"]
+card_html = render_diff_accountability_card({"diff_from_prev": d_now})
+assert "No longer flagged" in card_html and "DONE + VERIFIED" in card_html, card_html
+assert 'pill-value delta-flat">97.21 &rarr; 97.209 (0.00)' in card_html, card_html
+PY
+then
+	ok "outlier drill-downs, size-based Skill Context Footprint, post-edit immediate verification, no_longer_flagged, and flat zero-delta pills"
+else
+	no "outlier drill-downs, Skill Context Footprint, and Diff upgrades"
 fi
 
 echo ""

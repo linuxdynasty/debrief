@@ -198,12 +198,15 @@ def format_terminal_summary(agg, syn=None, report_path=None, latest_path=None, s
             )
         if acct_counts:
             too_rec = safe_int(acct_counts.get("too_recent"), 0)
-            too_rec_s = f" | {too_rec} too recent (<24h)" if too_rec > 0 else ""
+            dropped = safe_int(acct_counts.get("no_longer_flagged"), 0)
+            extra_s = (f" | {too_rec} no change yet" if too_rec > 0 else "") + (
+                f" | {dropped} no longer flagged" if dropped > 0 else ""
+            )
             lines.append(
                 f"  Prior Recs: {safe_int(acct_counts.get('implemented_verified'), 0)} verified | "
                 f"{safe_int(acct_counts.get('implemented_ineffective'), 0)} ineffective | "
                 f"{safe_int(acct_counts.get('implemented_pending_data'), 0)} pending data | "
-                f"{safe_int(acct_counts.get('not_done'), 0)} not done{too_rec_s}"
+                f"{safe_int(acct_counts.get('not_done'), 0)} not done{extra_s}"
             )
         scope_warns = diff.get("scope_warnings") or []
         if scope_warns:

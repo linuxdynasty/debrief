@@ -144,8 +144,7 @@ function toggleAllGroups() {
   groups.forEach(g => { g.open = !allOpen; });
   syncExpandLabel();
 }
-function revealHash() {
-  const id = decodeURIComponent((location.hash || '').replace('#', ''));
+function revealById(id) {
   if (!id) return;
   const target = document.getElementById(id);
   if (!target) return;
@@ -157,6 +156,10 @@ function revealHash() {
   const group = target.closest('details.group');
   if (group) { setCurrentGroup(group.id); }
   syncExpandLabel();
+  requestAnimationFrame(() => { try { target.scrollIntoView({ block: 'nearest' }); } catch (e) {} });
+}
+function revealHash() {
+  revealById(decodeURIComponent((location.hash || '').replace('#', '')));
 }
 function reportNavLinks() {
   return Array.prototype.slice.call(document.querySelectorAll('.site-nav a[href^="#"]'));
@@ -286,6 +289,10 @@ document.addEventListener('DOMContentLoaded', () => {
   if (expandBtn) { expandBtn.addEventListener('click', toggleAllGroups); }
   groupDetails().forEach(g => g.addEventListener('toggle', syncExpandLabel));
   window.addEventListener('hashchange', revealHash);
+  document.addEventListener('click', event => {
+    const a = event.target && event.target.closest ? event.target.closest('a.metric-link[href^="#"]') : null;
+    if (a) { revealById(decodeURIComponent((a.getAttribute('href') || '').slice(1))); }
+  });
   const printOpen = () => { groupDetails().forEach(g => { g.dataset.wasOpen = g.open ? '1' : '0'; g.open = true; }); };
   const printRestore = () => { groupDetails().forEach(g => { if (g.dataset.wasOpen === '0') { g.open = false; } }); };
   window.addEventListener('beforeprint', printOpen);

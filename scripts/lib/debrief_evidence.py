@@ -60,7 +60,7 @@ _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _LONG_HEX_RE = re.compile(r"\b[0-9a-f]{16,}\b", re.I)
 _TIMESTAMP_LINE_RE = re.compile(r"^\s*(?:created|completed)\s+at\s*:", re.I)
 _CD_ONLY_RE = re.compile(r"^\s*cd(?:\s+.*)?$", re.I)
-_DICT_MSG_RE = re.compile(r"""['"](?:message|reason|error|detail)['"]\s*:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")""", re.I)
+_DICT_MSG_RE = re.compile(r"""['"](?:message|reason|error|detail)['"]\s*:\s*(?:'((?:\\.|[^'\\])*)(?:'|$)|"((?:\\.|[^"\\])*)(?:"|$))""", re.I)
 
 _FM_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:(.*)$")
 _FM_BLOCK_RE = re.compile(r"^([>|])[+-]?[0-9]*(?:\s+#.*)?$")
