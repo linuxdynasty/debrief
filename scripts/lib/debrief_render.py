@@ -219,14 +219,13 @@ def _fallback_horizon_workflows(agg):
 
     rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
     by_cat = [c for c in (rev.get("by_category") or []) if isinstance(c, dict) and str(c.get("category") or "").strip().lower() != "general"]
-    if by_cat:
-        top = by_cat[0]
+    for top in by_cat:
         cat = str(top.get("category") or "").strip()
         p0 = safe_int(top.get("p0"), 0)
         p1 = safe_int(top.get("p1"), 0)
         p2 = safe_int(top.get("p2"), 0)
         cnt = p0 + p1 + p2
-        if cat and cnt >= 2:
+        if cat and (p0 >= 1 or cnt >= 2):
             cat_repos = [str(r).strip() for r in (top.get("repos") or []) if str(r).strip()]
             repo_note = (
                 f" (top repos: {', '.join(cat_repos[:2])}"
@@ -237,12 +236,14 @@ def _fallback_horizon_workflows(agg):
             hint = str(top.get("hint") or "Add a pre-push verification check targeting this defect class.").strip()
             if hint and not hint.endswith("."):
                 hint += "."
+            noun = "catch" if cnt == 1 else "catches"
             items.append({
                 "title": f"Catch '{cat}' defects before push",
-                "possible": f"{cnt:,} post-push PR review catches in '{cat}' ({p0} P0, {p1} P1, {p2} P2){repo_note} can be shifted left into local pre-push checks.",
+                "possible": f"{cnt:,} post-push PR review {noun} in '{cat}' ({p0} P0, {p1} P1, {p2} P2){repo_note} can be shifted left into local pre-push checks.",
                 "tip": hint,
                 "prompt": f"Audit our recent '{cat}' PR review findings, add a pre-push check or failing-if-reverted test that catches them locally, and verify it passes.",
             })
+            break
 
     hh = agg.get("hook_health") if isinstance(agg.get("hook_health"), dict) else {}
     hooks_list = [h for h in (hh.get("hooks") or []) if isinstance(h, dict)]
@@ -280,7 +281,10 @@ def _fallback_horizon_workflows(agg):
             })
 
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
-    mr_recs = [r for r in (mr.get("recommendations") or []) if isinstance(r, dict)]
+    mr_recs = [
+        r for r in (mr.get("recommendations") or [])
+        if isinstance(r, dict) and str(r.get("action") or "").upper() in ("ADD_CHECK", "ESCALATE", "DOWNGRADE")
+    ]
     if mr_recs:
         top_mr = mr_recs[0]
         action = str(top_mr.get("action") or "").upper()

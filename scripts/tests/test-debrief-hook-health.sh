@@ -335,7 +335,7 @@ PY
 (
 	TMP_NT="$(mktemp -d)"
 	trap 'rm -rf "${TMP_NT}"' EXIT
-	mkdir -p "${TMP_NT}/cache/meta" "${TMP_NT}/cache/digests" "${TMP_NT}/skills" "${TMP_NT}/reports"
+	mkdir -p "${TMP_NT}/cache/meta" "${TMP_NT}/cache/digests" "${TMP_NT}/cache/facets" "${TMP_NT}/skills" "${TMP_NT}/reports"
 	: >"${TMP_NT}/hooks.jsonl"
 	python3 -B - "${TMP_NT}/cache" <<'PY'
 import json, os, sys, time
@@ -358,9 +358,17 @@ digest = {
     "id": "nt-outlier-1",
     "harness": "claude",
     "user_prompts": ["CONFIDENTIAL-E2E-MARKER-PROMPT check deploy"],
+    "error_samples": ["CONFIDENTIAL-FAIL-MARKER command exited 1"],
 }
 with open(os.path.join(cdir, "digests", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
     json.dump(digest, fh)
+facet = {
+    "session_id": "nt-outlier-1",
+    "harness": "claude",
+    "brief_summary": "CONFIDENTIAL-GOAL-MARKER fix prod migration",
+}
+with open(os.path.join(cdir, "facets", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(facet, fh)
 PY
 	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
 		bash "${KIT_DIR}/scripts/debrief.sh" aggregate --days 30 --cache-dir "${TMP_NT}/cache" --log "${TMP_NT}/hooks.jsonl" \
@@ -379,16 +387,18 @@ snap_txt = open(sys.argv[3], encoding="utf-8").read()
 demo_agg = build_demo_aggregate()
 assert agg.get("meta", {}).get("total_sessions") == 1, f"expected 1 seeded session, got {agg.get('meta')}"
 assert agg.get("session_health", {}).get("outliers"), "expected seeded outlier session to enter session_health"
-assert "CONFIDENTIAL-E2E-MARKER-PROMPT" in report_html, "outlier drill-down path must be live in report.html"
-assert "CONFIDENTIAL-E2E-MARKER-PROMPT" not in snap_txt, "snapshot must stay content-free"
+for marker in ("CONFIDENTIAL-E2E-MARKER-PROMPT", "CONFIDENTIAL-GOAL-MARKER", "CONFIDENTIAL-FAIL-MARKER"):
+    assert marker in report_html, f"outlier drill-down path must surface {marker} in report.html"
+    assert marker not in snap_txt, f"snapshot must stay content-free (found {marker})"
 for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
     nt = doc.get("not_tracked") or []
     joined = " ".join(str(x) for x in nt).lower()
     assert "per-hook firing counts" not in joined, f"{label}: stale claim in {nt}"
     assert "reports, and snapshots stay content-free" not in joined, f"{label}: false content-free-report claim in {nt}"
+    assert "only bounded, redacted prompt snippets" not in joined, f"{label}: understatement of drill-down content in {nt}"
     assert "full transcript contents, file contents, and secrets" in joined, f"{label}: missing listed privacy categories in {nt}"
     assert "telemetry logs and snapshots stay content-free" in joined, f"{label}: missing accurate privacy note in {nt}"
-    assert "redacted prompt snippets" in joined, f"{label}: missing drill-down disclosure in {nt}"
+    assert "redacted prompt snippets" in joined and "goal summaries" in joined and "sanitized failure samples" in joined, f"{label}: missing drill-down disclosures in {nt}"
 PY
 ) && ok "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary" || no "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary"
 
@@ -518,6 +528,26 @@ html_eval_rm = render_html(agg_eval_rm, syn={})
 horizon_eval_rm = html_eval_rm.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
 assert "heavily-used-skill" in horizon_eval_rm and "Blind A/B eval win rate 20%" in horizon_eval_rm, horizon_eval_rm
 assert "0 loads" not in horizon_eval_rm and "unused skill" not in horizon_eval_rm.lower(), horizon_eval_rm
+# Multi-candidate selection: single P0 surfaces immediately; 1-P2 skipped for later eligible category; INVESTIGATE skipped for later DOWNGRADE
+agg_p0 = copy.deepcopy(agg)
+agg_p0["review_escapes"]["by_category"] = [
+    {"category": "critical-security", "p0": 1, "p1": 0, "p2": 0, "repos": ["acme/api"]},
+    {"category": "missing-edge-test", "p0": 0, "p1": 0, "p2": 4, "repos": ["acme/web"]},
+]
+agg_p0["model_routing"]["recommendations"] = [
+    {"action": "INVESTIGATE", "priority": "P1", "model": "opus-max", "harness": "claude", "task_shape": "debug", "reason": "Investigate outliers."},
+    {"action": "DOWNGRADE", "priority": "P2", "model": "opus-max", "harness": "claude", "task_shape": "doc_edit", "reason": "Routine doc edits over-provisioned."},
+]
+horizon_p0 = html_mod.unescape(render_html(agg_p0, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'critical-security' defects before push" in horizon_p0 and "1 post-push PR review catch in 'critical-security' (1 P0, 0 P1, 0 P2)" in horizon_p0, horizon_p0
+assert "Save spend on routine tasks for doc edit in claude" in horizon_p0 and "Routine doc edits over-provisioned." in horizon_p0, horizon_p0
+agg_skip = copy.deepcopy(agg)
+agg_skip["review_escapes"]["by_category"] = [
+    {"category": "single-p2-noise", "p0": 0, "p1": 0, "p2": 1, "repos": ["acme/api"]},
+    {"category": "missing-edge-test", "p0": 0, "p1": 0, "p2": 4, "repos": ["acme/web"]},
+]
+horizon_skip = html_mod.unescape(render_html(agg_skip, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'missing-edge-test' defects before push" in horizon_skip and "4 post-push PR review catches in 'missing-edge-test' (0 P0, 0 P1, 4 P2)" in horizon_skip, horizon_skip
 # Explicit synthesis still overrides fallback verbatim
 html_with_syn = render_html(agg, syn={"horizon_intro": "Custom intro.", "horizon_workflows": [{"title": "Custom Play", "possible": "Custom impact."}]})
 horizon_blk = html_with_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
