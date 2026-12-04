@@ -548,6 +548,28 @@ agg_skip["review_escapes"]["by_category"] = [
 ]
 horizon_skip = html_mod.unescape(render_html(agg_skip, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
 assert "Catch 'missing-edge-test' defects before push" in horizon_skip and "4 post-push PR review catches in 'missing-edge-test' (0 P0, 0 P1, 4 P2)" in horizon_skip, horizon_skip
+# General category with P0 >= 1 surfaces; general category with P0 == 0 stays filtered
+agg_gen_p0 = copy.deepcopy(agg)
+agg_gen_p0["review_escapes"]["by_category"] = [
+    {"category": "general", "p0": 1, "p1": 0, "p2": 0, "repos": ["acme/api"]},
+]
+horizon_gen_p0 = html_mod.unescape(render_html(agg_gen_p0, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'general' defects before push" in horizon_gen_p0 and "1 post-push PR review catch in 'general' (1 P0, 0 P1, 0 P2)" in horizon_gen_p0, horizon_gen_p0
+agg_gen_p2 = copy.deepcopy(agg)
+agg_gen_p2["review_escapes"]["by_category"] = [
+    {"category": "general", "p0": 0, "p1": 0, "p2": 5, "repos": ["acme/api"]},
+]
+horizon_gen_p2 = html_mod.unescape(render_html(agg_gen_p2, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'general'" not in horizon_gen_p2, horizon_gen_p2
+# Resolved broken hook (ongoing=False) does not emit a repair card; empty aggregate omits #section-horizon entirely
+agg_resolved = copy.deepcopy(agg)
+agg_resolved["hook_health"]["hooks"] = [
+    {"hook": "recovered-hook.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 0, "ongoing": False}
+]
+horizon_resolved = html_mod.unescape(render_html(agg_resolved, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Repair failing hook recovered-hook.sh" not in horizon_resolved and "recovered-hook.sh" not in horizon_resolved, horizon_resolved
+html_empty = render_html({}, syn={})
+assert 'id="section-horizon"' not in html_empty and "Recommended next workflow improvements" not in html_empty, "evidence-free aggregate must omit #section-horizon"
 # Explicit synthesis still overrides fallback verbatim
 html_with_syn = render_html(agg, syn={"horizon_intro": "Custom intro.", "horizon_workflows": [{"title": "Custom Play", "possible": "Custom impact."}]})
 horizon_blk = html_with_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]

@@ -218,14 +218,16 @@ def _fallback_horizon_workflows(agg):
     agg = agg if isinstance(agg, dict) else {}
 
     rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
-    by_cat = [c for c in (rev.get("by_category") or []) if isinstance(c, dict) and str(c.get("category") or "").strip().lower() != "general"]
+    by_cat = [c for c in (rev.get("by_category") or []) if isinstance(c, dict)]
     for top in by_cat:
         cat = str(top.get("category") or "").strip()
         p0 = safe_int(top.get("p0"), 0)
         p1 = safe_int(top.get("p1"), 0)
         p2 = safe_int(top.get("p2"), 0)
         cnt = p0 + p1 + p2
-        if cat and (p0 >= 1 or cnt >= 2):
+        if not cat or (cat.lower() == "general" and p0 == 0):
+            continue
+        if p0 >= 1 or cnt >= 2:
             cat_repos = [str(r).strip() for r in (top.get("repos") or []) if str(r).strip()]
             repo_note = (
                 f" (top repos: {', '.join(cat_repos[:2])}"
