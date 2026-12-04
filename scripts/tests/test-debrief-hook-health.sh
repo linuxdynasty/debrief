@@ -331,6 +331,266 @@ assert 'id="section-hook-health"' in fric_html, fric_html
 assert tool_error_chart({"Hook Blocked": 500, "Hook Failed": 9, "Edit Failed": 3}) == {"Hook Failed": 9, "Edit Failed": 3}
 PY
 
+# --- 8. not_tracked reflects accurate privacy boundary (never stale per-hook claim or false content-free-report claim) ---
+(
+	TMP_NT="$(mktemp -d)"
+	trap 'rm -rf "${TMP_NT}"' EXIT
+	mkdir -p "${TMP_NT}/cache/meta" "${TMP_NT}/cache/digests" "${TMP_NT}/cache/facets" "${TMP_NT}/skills" "${TMP_NT}/reports"
+	: >"${TMP_NT}/hooks.jsonl"
+	python3 -B - "${TMP_NT}/cache" <<'PY'
+import json, os, sys, time
+cdir = sys.argv[1]
+now = time.time()
+meta = {
+    "id": "nt-outlier-1",
+    "harness": "claude",
+    "project": "/tmp/demo-proj",
+    "first_epoch": now - 600,
+    "last_epoch": now - 60,
+    "prompts": 4,
+    "tool_calls": 10,
+    "errors": {"Command Failed": 25},
+    "meta_version": 13,
+}
+with open(os.path.join(cdir, "meta", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(meta, fh)
+digest = {
+    "id": "nt-outlier-1",
+    "harness": "claude",
+    "user_prompts": ["CONFIDENTIAL-E2E-MARKER-PROMPT check deploy"],
+    "error_samples": ["CONFIDENTIAL-FAIL-MARKER command exited 1"],
+}
+with open(os.path.join(cdir, "digests", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(digest, fh)
+facet = {
+    "session_id": "nt-outlier-1",
+    "harness": "claude",
+    "brief_summary": "CONFIDENTIAL-GOAL-MARKER fix prod migration",
+}
+with open(os.path.join(cdir, "facets", "claude__nt-outlier-1.json"), "w", encoding="utf-8") as fh:
+    json.dump(facet, fh)
+PY
+	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
+		bash "${KIT_DIR}/scripts/debrief.sh" aggregate --days 30 --cache-dir "${TMP_NT}/cache" --log "${TMP_NT}/hooks.jsonl" \
+		--skills-dir "${TMP_NT}/skills" --no-auto-repos --no-github-cache --out "${TMP_NT}/agg.json" >/dev/null
+	HOME="${TMP_NT}" DEBRIEF_DATA_DIR="${TMP_NT}/data" XDG_DATA_HOME="${TMP_NT}/xdg-data" XDG_CONFIG_HOME="${TMP_NT}/xdg-config" \
+		bash "${KIT_DIR}/scripts/debrief.sh" render --aggregate "${TMP_NT}/agg.json" --reports-dir "${TMP_NT}/reports" \
+		--out "${TMP_NT}/report.html" --snapshot-out "${TMP_NT}/snap.json" >/dev/null
+	python3 -B - "${TMP_NT}/agg.json" "${TMP_NT}/report.html" "${TMP_NT}/snap.json" "${LIB}" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[4])
+from debrief_demo_fixture import build_demo_aggregate
+
+agg = json.load(open(sys.argv[1], encoding="utf-8"))
+report_html = open(sys.argv[2], encoding="utf-8").read()
+snap_txt = open(sys.argv[3], encoding="utf-8").read()
+demo_agg = build_demo_aggregate()
+assert agg.get("meta", {}).get("total_sessions") == 1, f"expected 1 seeded session, got {agg.get('meta')}"
+assert agg.get("session_health", {}).get("outliers"), "expected seeded outlier session to enter session_health"
+for marker in ("CONFIDENTIAL-E2E-MARKER-PROMPT", "CONFIDENTIAL-GOAL-MARKER", "CONFIDENTIAL-FAIL-MARKER"):
+    assert marker in report_html, f"outlier drill-down path must surface {marker} in report.html"
+    assert marker not in snap_txt, f"snapshot must stay content-free (found {marker})"
+for label, doc in (("aggregate", agg), ("demo_fixture", demo_agg)):
+    nt = doc.get("not_tracked") or []
+    joined = " ".join(str(x) for x in nt).lower()
+    assert "per-hook firing counts" not in joined, f"{label}: stale claim in {nt}"
+    assert "reports, and snapshots stay content-free" not in joined, f"{label}: false content-free-report claim in {nt}"
+    assert "only bounded, redacted prompt snippets" not in joined, f"{label}: understatement of drill-down content in {nt}"
+    assert "full transcript contents, file contents, and secrets" in joined, f"{label}: missing listed privacy categories in {nt}"
+    assert "telemetry logs and snapshots stay content-free" in joined, f"{label}: missing accurate privacy note in {nt}"
+    assert "redacted prompt snippets" in joined and "goal summaries" in joined and "sanitized failure samples" in joined, f"{label}: missing drill-down disclosures in {nt}"
+PY
+) && ok "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary" || no "not_tracked omits stale per-hook claim and accurately states snapshot/log vs HTML drill-down boundary"
+
+# --- 9. 07 Next renders deterministic On the Horizon cards when --synthesis is omitted ---
+python3 -B - "${LIB}" <<'PY' && ok "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit" || no "07 Next auto-populates grounded On the Horizon cards without --synthesis and passes audit"
+import copy, html as html_mod, sys
+sys.path.insert(0, sys.argv[1])
+from debrief_audit import audit_report
+from debrief_coaching import build_coaching_playbook
+from debrief_render import render_html
+
+agg = {
+    "meta": {
+        "from": "2026-11-03",
+        "to": "2026-12-03",
+        "days_active": 10,
+        "harnesses": ["claude"],
+        "prompts": 40,
+        "tool_calls": 120,
+        "top_level_sessions": 8,
+        "total_sessions": 8,
+        "facets_analyzed": 8,
+        "repos": [],
+    },
+    "by_harness": {"claude": {"sessions": 8, "top_sessions": 8, "prompts": 40, "tool_calls": 120, "errors": 4, "facets": 8}},
+    "charts": {},
+    "interjections": {"prompt_bearing_sessions": 8, "zero_prompt_sessions": 0, "follow_up_rate_pct": 25.0, "reasons": {}},
+    "review_escapes": {
+        "prs_reviewed": 6,
+        "prs_with_real_escapes": 3,
+        "escape_rate_pct": 50.0,
+        "real_p0": 0,
+        "real_p1": 2,
+        "real_p2": 2,
+        "by_category": [
+            {"category": "missing-edge-test", "p0": 0, "p1": 2, "p2": 2, "repos": ["acme/api", "acme/web", "acme/cli"], "hint": "Require a failing boundary test before pushing."}
+        ],
+    },
+    "hook_health": {
+        "hooks": [
+            {"hook": "skill-nudge.sh", "verdict": "friction", "blocked": 12, "retry_loops": 3, "failed": 0, "timed_out": 0, "ongoing": True}
+        ],
+        "summary": ["1 hook caused 3 retry loops: skill-nudge.sh."],
+    },
+    "model_routing": {
+        "recommendations": [
+            {"action": "ADD_CHECK", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "irreversible_side_effect"}
+        ],
+    },
+    "skill_recommendations": [
+        {"action": "remove", "skill": "unused-skill", "reason": "0 loads across this 14-day window"},
+    ],
+    "not_tracked": [
+        "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show bounded, redacted prompt snippets, goal summaries, and sanitized failure samples).",
+    ],
+}
+agg["coaching_playbook"] = build_coaching_playbook(agg, {})
+html_no_syn = render_html(agg, syn={})
+assert 'id="section-horizon"' in html_no_syn, "missing #section-horizon when syn is empty"
+horizon_no_syn = html_no_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+horizon_no_syn_txt = html_mod.unescape(horizon_no_syn)
+assert "missing-edge-test" in horizon_no_syn_txt and "horizon-card" in horizon_no_syn, "missing review-escape horizon card in #section-horizon"
+assert "4 post-push PR review catches in 'missing-edge-test' (0 P0, 2 P1, 2 P2)" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "acme/api, acme/web +1 more" in horizon_no_syn_txt, "missing top repos summary in horizon card"
+assert "Break retry loops on skill-nudge.sh" in horizon_no_syn_txt, "missing hook-health horizon card in #section-horizon"
+assert "skill-nudge.sh triggered 3 retry loop(s)" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "Gate irreversible actions on flash-mini" in horizon_no_syn_txt, "missing model-routing horizon card in #section-horizon"
+assert "Fast-tier" not in horizon_no_syn_txt and "without a verification check" not in horizon_no_syn_txt, horizon_no_syn_txt
+assert "ran irreversible actions without passing verification checks" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "executes irreversible actions, and verify it blocks unverified runs." in horizon_no_syn_txt, horizon_no_syn_txt
+assert "pushes" not in horizon_no_syn_txt.lower(), horizon_no_syn_txt
+assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn_txt and "unused-skill" in horizon_no_syn_txt, "missing unused-skill horizon card in #section-horizon"
+aud = audit_report(agg, html=html_no_syn)
+assert aud["ok"] and aud["checks_failed"] == 0, aud
+# Slow hook + ESCALATE and broken hook + DOWNGRADE fallback branches pin titles, counts, and verbs
+agg_slow_esc = copy.deepcopy(agg)
+agg_slow_esc["hook_health"]["hooks"] = [
+    {"hook": "slow-lint.sh", "verdict": "slow", "blocked": 0, "retry_loops": 0, "failed": 1, "timed_out": 4, "ongoing": True}
+]
+agg_slow_esc["model_routing"]["recommendations"] = [
+    {"action": "ESCALATE", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "complex_debug", "reason": "High retry rate on complex debug."}
+]
+horizon_slow_esc = html_mod.unescape(render_html(agg_slow_esc, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Eliminate timeouts in slow-lint.sh" in horizon_slow_esc and "slow-lint.sh timed out 4 time(s)" in horizon_slow_esc and "timed out 4 times" in horizon_slow_esc, horizon_slow_esc
+assert "Route harder tasks up for complex debug in agy" in horizon_slow_esc and "High retry rate on complex debug." in horizon_slow_esc, horizon_slow_esc
+agg_brk_down = copy.deepcopy(agg)
+agg_brk_down["hook_health"]["hooks"] = [
+    {"hook": "broken-guard.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 2, "ongoing": True}
+]
+agg_brk_down["model_routing"]["recommendations"] = [
+    {"action": "DOWNGRADE", "priority": "P2", "model": "opus-max", "harness": "claude", "task_shape": "doc_edit", "reason": "Routine doc edits over-provisioned."}
+]
+horizon_brk_down = html_mod.unescape(render_html(agg_brk_down, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Repair failing hook broken-guard.sh" in horizon_brk_down and "broken-guard.sh failed 6 time(s)" in horizon_brk_down, horizon_brk_down
+assert "Save spend on routine tasks for doc edit in claude" in horizon_brk_down and "Routine doc edits over-provisioned." in horizon_brk_down, horizon_brk_down
+# Heuristic ADD_CHECK with failing-check reason and non-push action_counts must render grounded reason, suggestion, and prompt
+agg_heur = copy.deepcopy(agg)
+agg_heur["model_routing"]["recommendations"] = [
+    {
+        "action": "ADD_CHECK",
+        "priority": "P1",
+        "model": "flash-mini",
+        "harness": "agy",
+        "task_shape": "irreversible_side_effect",
+        "tier_source": "heuristic",
+        "action_counts": {"npm publish": 2, "db migration": 1},
+        "reason": "2 flash-mini session(s) in agy ran remote/non-temp irreversible side effects (npm publish=2, db migration=1) with 3 check failure(s) and no stronger-tier gate.",
+        "suggestion": "Add a pre-action check within agy before flash-mini executes npm publish, db migration.",
+    },
+]
+html_heur = render_html(agg_heur, syn={})
+horizon_heur = html_mod.unescape(html_heur.split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "3 check failure(s)" in horizon_heur and "Add a pre-action check within agy" in horizon_heur, horizon_heur
+assert "before flash-mini in agy executes npm publish, db migration, and verify it blocks unverified runs." in horizon_heur, horizon_heur
+assert "Fast-tier" not in horizon_heur and "without a verification check" not in horizon_heur and "pushes" not in horizon_heur.lower(), horizon_heur
+# Non-zero-load action=remove (e.g. eval-underperforming skill) must NOT claim "0 loads" or "unused"
+agg_eval_rm = copy.deepcopy(agg)
+agg_eval_rm["skill_recommendations"] = [
+    {
+        "action": "remove",
+        "target": "heavily-used-skill",
+        "reason": "Blind A/B eval win rate 20% (±10% noise) underperformed stripped baseline.",
+        "suggestion": "Rewrite from scratch or retire this skill and re-run scripts/replay-eval.sh.",
+    },
+]
+html_eval_rm = render_html(agg_eval_rm, syn={})
+horizon_eval_rm = html_eval_rm.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "heavily-used-skill" in horizon_eval_rm and "Blind A/B eval win rate 20%" in horizon_eval_rm, horizon_eval_rm
+assert "0 loads" not in horizon_eval_rm and "unused skill" not in horizon_eval_rm.lower(), horizon_eval_rm
+# Multi-candidate selection: single P0 surfaces immediately; 1-P2 skipped for later eligible category; INVESTIGATE skipped for later DOWNGRADE
+agg_p0 = copy.deepcopy(agg)
+agg_p0["review_escapes"]["by_category"] = [
+    {"category": "critical-security", "p0": 1, "p1": 0, "p2": 0, "repos": ["acme/api"]},
+    {"category": "missing-edge-test", "p0": 0, "p1": 0, "p2": 4, "repos": ["acme/web"]},
+]
+agg_p0["model_routing"]["recommendations"] = [
+    {"action": "INVESTIGATE", "priority": "P1", "model": "opus-max", "harness": "claude", "task_shape": "debug", "reason": "Investigate outliers."},
+    {"action": "DOWNGRADE", "priority": "P2", "model": "opus-max", "harness": "claude", "task_shape": "doc_edit", "reason": "Routine doc edits over-provisioned."},
+]
+horizon_p0 = html_mod.unescape(render_html(agg_p0, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'critical-security' defects before push" in horizon_p0 and "1 post-push PR review catch in 'critical-security' (1 P0, 0 P1, 0 P2)" in horizon_p0, horizon_p0
+assert "Save spend on routine tasks for doc edit in claude" in horizon_p0 and "Routine doc edits over-provisioned." in horizon_p0, horizon_p0
+agg_skip = copy.deepcopy(agg)
+agg_skip["review_escapes"]["by_category"] = [
+    {"category": "single-p2-noise", "p0": 0, "p1": 0, "p2": 1, "repos": ["acme/api"]},
+    {"category": "exact-two-catches", "p0": 0, "p1": 1, "p2": 1, "repos": ["acme/web"]},
+]
+horizon_skip = html_mod.unescape(render_html(agg_skip, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "single-p2-noise" not in horizon_skip, horizon_skip
+assert "Catch 'exact-two-catches' defects before push" in horizon_skip and "2 post-push PR review catches in 'exact-two-catches' (0 P0, 1 P1, 1 P2)" in horizon_skip, horizon_skip
+# Override-tier ADD_CHECK with no reason preserves Fast-tier label
+agg_override = copy.deepcopy(agg)
+agg_override["model_routing"]["recommendations"] = [
+    {"action": "ADD_CHECK", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "irreversible_side_effect", "tier_source": "override"},
+]
+horizon_override = html_mod.unescape(render_html(agg_override, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Fast-tier flash-mini in agy ran irreversible actions without passing verification checks" in horizon_override, horizon_override
+# General category with P0 >= 1 surfaces; general category with P0 == 0 stays filtered
+agg_gen_p0 = copy.deepcopy(agg)
+agg_gen_p0["review_escapes"]["by_category"] = [
+    {"category": "general", "p0": 1, "p1": 0, "p2": 0, "repos": ["acme/api"]},
+]
+horizon_gen_p0 = html_mod.unescape(render_html(agg_gen_p0, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'general' defects before push" in horizon_gen_p0 and "1 post-push PR review catch in 'general' (1 P0, 0 P1, 0 P2)" in horizon_gen_p0, horizon_gen_p0
+agg_gen_p2 = copy.deepcopy(agg)
+agg_gen_p2["review_escapes"]["by_category"] = [
+    {"category": "general", "p0": 0, "p1": 0, "p2": 5, "repos": ["acme/api"]},
+]
+horizon_gen_p2 = html_mod.unescape(render_html(agg_gen_p2, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Catch 'general'" not in horizon_gen_p2, horizon_gen_p2
+# Resolved/inactive hooks (testing each gate independently plus combined production shape) and healthy/guarding hooks emit no card
+agg_resolved = copy.deepcopy(agg)
+agg_resolved["hook_health"]["hooks"] = [
+    {"hook": "recovered-hook.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 4, "ongoing": False, "failing": False},
+    {"hook": "stale-slow.sh", "verdict": "slow", "blocked": 0, "retry_loops": 0, "failed": 0, "timed_out": 4, "ongoing": False, "resolved_historical": False},
+    {"hook": "resolved-guard.sh", "verdict": "friction", "blocked": 8, "retry_loops": 2, "failed": 0, "timed_out": 0, "ongoing": True, "resolved_historical": True},
+    {"hook": "stopped-failing.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 3, "timed_out": 0, "ongoing": True, "failing": False},
+]
+horizon_resolved = html_mod.unescape(render_html(agg_resolved, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+for inactive_h in ("recovered-hook.sh", "stale-slow.sh", "resolved-guard.sh", "stopped-failing.sh"):
+    assert inactive_h not in horizon_resolved, f"inactive hook {inactive_h} must not appear in #section-horizon:\n{horizon_resolved}"
+assert "Repair failing hook" not in horizon_resolved and "Break retry loops" not in horizon_resolved and "Eliminate timeouts" not in horizon_resolved, horizon_resolved
+html_guarding = render_html({"hook_health": {"hooks": [{"hook": "healthy-guard.sh", "verdict": "guarding", "blocked": 10, "failed": 0, "timed_out": 0, "retry_loops": 0}]}}, syn={})
+assert 'id="section-horizon"' not in html_guarding and "Repair failing hook" not in html_guarding, "guarding hook must not emit repair card"
+html_empty = render_html({}, syn={})
+assert 'id="section-horizon"' not in html_empty and "Recommended next workflow improvements" not in html_empty, "evidence-free aggregate must omit #section-horizon"
+# Explicit synthesis still overrides fallback verbatim
+html_with_syn = render_html(agg, syn={"horizon_intro": "Custom intro.", "horizon_workflows": [{"title": "Custom Play", "possible": "Custom impact."}]})
+horizon_blk = html_with_syn.split('id="section-horizon"', 1)[1].split("</details>", 1)[0]
+assert "Custom Play" in horizon_blk and "missing-edge-test" not in horizon_blk, horizon_blk
+PY
+
 echo ""
 echo "hook-health: ${pass} passed, ${fail} failed"
 [ "${fail}" -eq 0 ]
