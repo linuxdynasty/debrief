@@ -252,7 +252,9 @@ def _fallback_horizon_workflows(agg):
     problem_hooks = [
         h for h in hooks_list
         if str(h.get("verdict") or "") in ("broken", "slow", "friction")
-        and (h.get("ongoing") is not False or safe_int(h.get("retry_loops"), 0) > 0 or safe_int(h.get("timed_out"), 0) >= 3)
+        and not h.get("resolved_historical")
+        and h.get("ongoing") is not False
+        and (str(h.get("verdict") or "") != "broken" or h.get("failing") is not False)
     ]
     if problem_hooks:
         top_h = problem_hooks[0]
