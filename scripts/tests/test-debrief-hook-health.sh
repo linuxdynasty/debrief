@@ -544,10 +544,18 @@ assert "Save spend on routine tasks for doc edit in claude" in horizon_p0 and "R
 agg_skip = copy.deepcopy(agg)
 agg_skip["review_escapes"]["by_category"] = [
     {"category": "single-p2-noise", "p0": 0, "p1": 0, "p2": 1, "repos": ["acme/api"]},
-    {"category": "missing-edge-test", "p0": 0, "p1": 0, "p2": 4, "repos": ["acme/web"]},
+    {"category": "exact-two-catches", "p0": 0, "p1": 1, "p2": 1, "repos": ["acme/web"]},
 ]
 horizon_skip = html_mod.unescape(render_html(agg_skip, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
-assert "Catch 'missing-edge-test' defects before push" in horizon_skip and "4 post-push PR review catches in 'missing-edge-test' (0 P0, 0 P1, 4 P2)" in horizon_skip, horizon_skip
+assert "single-p2-noise" not in horizon_skip, horizon_skip
+assert "Catch 'exact-two-catches' defects before push" in horizon_skip and "2 post-push PR review catches in 'exact-two-catches' (0 P0, 1 P1, 1 P2)" in horizon_skip, horizon_skip
+# Override-tier ADD_CHECK with no reason preserves Fast-tier label
+agg_override = copy.deepcopy(agg)
+agg_override["model_routing"]["recommendations"] = [
+    {"action": "ADD_CHECK", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "irreversible_side_effect", "tier_source": "override"},
+]
+horizon_override = html_mod.unescape(render_html(agg_override, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Fast-tier flash-mini in agy ran irreversible actions without passing verification checks" in horizon_override, horizon_override
 # General category with P0 >= 1 surfaces; general category with P0 == 0 stays filtered
 agg_gen_p0 = copy.deepcopy(agg)
 agg_gen_p0["review_escapes"]["by_category"] = [
@@ -561,13 +569,15 @@ agg_gen_p2["review_escapes"]["by_category"] = [
 ]
 horizon_gen_p2 = html_mod.unescape(render_html(agg_gen_p2, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
 assert "Catch 'general'" not in horizon_gen_p2, horizon_gen_p2
-# Resolved broken hook (ongoing=False) does not emit a repair card; empty aggregate omits #section-horizon entirely
+# Resolved broken hook (ongoing=False) and healthy/guarding hooks emit no repair card; empty aggregate omits #section-horizon
 agg_resolved = copy.deepcopy(agg)
 agg_resolved["hook_health"]["hooks"] = [
     {"hook": "recovered-hook.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 0, "ongoing": False}
 ]
 horizon_resolved = html_mod.unescape(render_html(agg_resolved, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
 assert "Repair failing hook recovered-hook.sh" not in horizon_resolved and "recovered-hook.sh" not in horizon_resolved, horizon_resolved
+html_guarding = render_html({"hook_health": {"hooks": [{"hook": "healthy-guard.sh", "verdict": "guarding", "blocked": 10, "failed": 0, "timed_out": 0, "retry_loops": 0}]}}, syn={})
+assert 'id="section-horizon"' not in html_guarding and "Repair failing hook" not in html_guarding, "guarding hook must not emit repair card"
 html_empty = render_html({}, syn={})
 assert 'id="section-horizon"' not in html_empty and "Recommended next workflow improvements" not in html_empty, "evidence-free aggregate must omit #section-horizon"
 # Explicit synthesis still overrides fallback verbatim
