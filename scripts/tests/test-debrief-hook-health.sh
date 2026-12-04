@@ -457,12 +457,33 @@ assert "Break retry loops on skill-nudge.sh" in horizon_no_syn_txt, "missing hoo
 assert "skill-nudge.sh triggered 3 retry loop(s)" in horizon_no_syn_txt, horizon_no_syn_txt
 assert "Gate irreversible actions on flash-mini" in horizon_no_syn_txt, "missing model-routing horizon card in #section-horizon"
 assert "Fast-tier" not in horizon_no_syn_txt and "without a verification check" not in horizon_no_syn_txt, horizon_no_syn_txt
-assert "without passing verification checks" in horizon_no_syn_txt, horizon_no_syn_txt
+assert "ran irreversible actions without passing verification checks" in horizon_no_syn_txt, horizon_no_syn_txt
 assert "executes irreversible actions, and verify it blocks unverified runs." in horizon_no_syn_txt, horizon_no_syn_txt
 assert "pushes" not in horizon_no_syn_txt.lower(), horizon_no_syn_txt
 assert "Prune 1 unused skill(s) to cut prompt overhead" in horizon_no_syn_txt and "unused-skill" in horizon_no_syn_txt, "missing unused-skill horizon card in #section-horizon"
 aud = audit_report(agg, html=html_no_syn)
 assert aud["ok"] and aud["checks_failed"] == 0, aud
+# Slow hook + ESCALATE and broken hook + DOWNGRADE fallback branches pin titles, counts, and verbs
+agg_slow_esc = copy.deepcopy(agg)
+agg_slow_esc["hook_health"]["hooks"] = [
+    {"hook": "slow-lint.sh", "verdict": "slow", "blocked": 0, "retry_loops": 0, "failed": 1, "timed_out": 4, "ongoing": True}
+]
+agg_slow_esc["model_routing"]["recommendations"] = [
+    {"action": "ESCALATE", "priority": "P1", "model": "flash-mini", "harness": "agy", "task_shape": "complex_debug", "reason": "High retry rate on complex debug."}
+]
+horizon_slow_esc = html_mod.unescape(render_html(agg_slow_esc, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Eliminate timeouts in slow-lint.sh" in horizon_slow_esc and "slow-lint.sh timed out 4 time(s)" in horizon_slow_esc and "timed out 4 times" in horizon_slow_esc, horizon_slow_esc
+assert "Route harder tasks up for complex debug in agy" in horizon_slow_esc and "High retry rate on complex debug." in horizon_slow_esc, horizon_slow_esc
+agg_brk_down = copy.deepcopy(agg)
+agg_brk_down["hook_health"]["hooks"] = [
+    {"hook": "broken-guard.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 2, "ongoing": True}
+]
+agg_brk_down["model_routing"]["recommendations"] = [
+    {"action": "DOWNGRADE", "priority": "P2", "model": "opus-max", "harness": "claude", "task_shape": "doc_edit", "reason": "Routine doc edits over-provisioned."}
+]
+horizon_brk_down = html_mod.unescape(render_html(agg_brk_down, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
+assert "Repair failing hook broken-guard.sh" in horizon_brk_down and "broken-guard.sh failed 6 time(s)" in horizon_brk_down, horizon_brk_down
+assert "Save spend on routine tasks for doc edit in claude" in horizon_brk_down and "Routine doc edits over-provisioned." in horizon_brk_down, horizon_brk_down
 # Heuristic ADD_CHECK with failing-check reason and non-push action_counts must render grounded reason, suggestion, and prompt
 agg_heur = copy.deepcopy(agg)
 agg_heur["model_routing"]["recommendations"] = [

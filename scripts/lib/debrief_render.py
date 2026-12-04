@@ -291,7 +291,8 @@ def _fallback_horizon_workflows(agg):
         if action == "ADD_CHECK":
             tier_src = str(top_mr.get("tier_source") or "").strip().lower()
             prefix = "Fast-tier " if tier_src == "override" else ""
-            fallback_possible = f"{prefix}{model}{where} ran irreversible actions ({shape}) without passing verification checks or a stronger-tier gate."
+            shape_note = f" ({shape})" if shape and "irreversible" not in shape.lower() else ""
+            fallback_possible = f"{prefix}{model}{where} ran irreversible actions{shape_note} without passing verification checks or a stronger-tier gate."
             raw_ac = top_mr.get("action_counts") if isinstance(top_mr.get("action_counts"), dict) else {}
             ac_cmds = [
                 str(k).strip()
