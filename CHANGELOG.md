@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Unified Multi-Repo Auto-Discovery & Per-Repo Dashboard (`scripts/lib/debrief_repos.py`)**:
+  - Automatically discovers active git repositories from the already scope-filtered session window (`--min-repo-sessions 2` with automatic fallback to `>= 1`, capped at `--max-repos 10`, or disabled via `--no-auto-repos`), collapsing worktrees via `git rev-parse --git-common-dir`, decoding Claude hyphen-encoded project paths against real directories, and keeping explicit `--repo` / `--gh-repo` as a strict restriction.
+  - Added scope-flag parity (`--since`, `--all-time`, `--harness`, `--project`, `--current`, `--session`, `--sessions-file`, `--no-children`) plus `--force` and window-aware 15-minute freshness TTL to `sync-github`, with per-repo `try/except` isolation under `--best-effort` and explicit sync coverage reporting.
+  - Unified **03 Work (`Activity by Repository`)** across sessions, tool errors, commits & churn, PRs reviewed, PRs with bugs caught, and top skills, and added **Breakdown by Repository** plus theme-native offline **Repo Filter Pills** and repo-qualified PR badges on **05 Skills (`Post-Push PR Review Catches & Escape Rate`)**.
+- **Two-Tab Offline Dashboard: "Since Last Run" Delta Strip & "History & Progress" (`scripts/lib/debrief_history.py`, `scripts/lib/debrief_render_history.py`)**:
+  - Added a net-window **Since Last Run** delta strip inside `Current Report` showing honest window deltas (`Chats in window`, `Serious PR bugs in window`, `+N net` / `-N net`) alongside earliest measured `Start -> Now` baselines across snapshot history.
+  - Added a plain-English **History & Progress** tab with dynamic masthead & `.site-nav` swapping, weekly trend charts, and per-PR event-week deduplicated serious P0/P1 stacked bars excluding CI-timing noise, backed by extended `debrief audit` invariants (`history_kpi_journey_missing` and delta-strip guards).
+- **Deterministic `07 Next` (`On the Horizon`) Fallback**:
+  - Populates up to 4 evidence-grounded action cards in **07 Next** from PR review escapes, active/ongoing hook health issues, actionable model-routing recommendations (`ADD_CHECK`, `ESCALATE`, `DOWNGRADE`), and skill removal recommendations whenever `--synthesis` omits horizon content, while preserving verbatim precedence for non-empty explicit synthesis.
+
+### Changed
+- **Warm-Path Performance, SQLite `HEAD`-Keyed Git Cache & No-Op Snapshot Deduplication**:
+  - Replaced unbounded `os.walk` with fixed-depth `os.scandir` discovery for Antigravity (`agy`) and Muse transcripts, added single-query bulk SQLite pre-checking and lazy digest loading, and introduced a thread-safe `HEAD`-keyed `git_cache` in `meta_index.db`.
+  - Added SHA-256 `run_fingerprint` tracking and no-op `snap-*.json` deduplication (with `--force-snapshot` and `--snapshot-out` overrides), delivering ~4x+ warm-path total speedup on 2,000-session workloads with byte-identical HTML output.
+- **Accurate `not_tracked` Privacy Boundary**:
+  - Replaced the stale `"Per-hook firing counts"` caveat with the real privacy boundary: telemetry logs and snapshots stay content-free by design, while local HTML outlier drill-downs show bounded, redacted prompt snippets, goal summaries, and sanitized failure samples.
+- **Count-Sorted Repo Attribution & Worktree-Safe Concurrency**:
+  - Ranked top-2 `(+N more)` repo attribution by finding count on **05 Skills** and Agent Brief PR recommendations, parallelized git stat collection across deduplicated git common dirs with bounded timeouts, isolated repo-level `hooks/` and `skills/` changepoints per repository, and exposed cross-repo skill name collisions explicitly.
+
+### Fixed
+- Fixed Claude-encoded and `.claude/worktrees/*` project path matching in PR review joins (`_session_matches_repo`) and enforced fail-closed deleted-checkout GitHub cache fallback (matching only unambiguous 1-to-1 basenames).
+- Fixed UTC-safe ISO week bucketing (`_iso_week_from_ts`) and per-snapshot pre-window week pruning (`_snapshot_min_iso_week`) in **History & Progress** stacked bars, and fixed earliest measured `Start -> Now` KPI baselines across pre-v3 snapshots.
+
 ## [0.2.3] - 2026-12-03
 
 ### Added
