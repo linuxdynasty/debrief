@@ -452,7 +452,7 @@ agg = {
         {"action": "remove", "skill": "unused-skill", "reason": "0 loads across this 14-day window"},
     ],
     "not_tracked": [
-        "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show only bounded, redacted prompt snippets).",
+        "Full transcript contents, file contents, and secrets (telemetry logs and snapshots stay content-free by design; outlier drill-downs show bounded, redacted prompt snippets, goal summaries, and sanitized failure samples).",
     ],
 }
 agg["coaching_playbook"] = build_coaching_playbook(agg, {})
@@ -569,17 +569,18 @@ agg_gen_p2["review_escapes"]["by_category"] = [
 ]
 horizon_gen_p2 = html_mod.unescape(render_html(agg_gen_p2, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
 assert "Catch 'general'" not in horizon_gen_p2, horizon_gen_p2
-# Resolved/inactive hooks (even with timed_out>=3, retry_loops>0, or failing=False) and healthy/guarding hooks emit no card
+# Resolved/inactive hooks (testing each gate independently plus combined production shape) and healthy/guarding hooks emit no card
 agg_resolved = copy.deepcopy(agg)
 agg_resolved["hook_health"]["hooks"] = [
     {"hook": "recovered-hook.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 6, "timed_out": 4, "ongoing": False, "failing": False},
-    {"hook": "old-guard.sh", "verdict": "friction", "blocked": 8, "retry_loops": 2, "failed": 0, "timed_out": 0, "ongoing": False, "resolved_historical": True},
+    {"hook": "stale-slow.sh", "verdict": "slow", "blocked": 0, "retry_loops": 0, "failed": 0, "timed_out": 4, "ongoing": False, "resolved_historical": False},
+    {"hook": "resolved-guard.sh", "verdict": "friction", "blocked": 8, "retry_loops": 2, "failed": 0, "timed_out": 0, "ongoing": True, "resolved_historical": True},
     {"hook": "stopped-failing.sh", "verdict": "broken", "blocked": 0, "retry_loops": 0, "failed": 3, "timed_out": 0, "ongoing": True, "failing": False},
 ]
 horizon_resolved = html_mod.unescape(render_html(agg_resolved, syn={}).split('id="section-horizon"', 1)[1].split("</details>", 1)[0])
-for inactive_h in ("recovered-hook.sh", "old-guard.sh", "stopped-failing.sh"):
+for inactive_h in ("recovered-hook.sh", "stale-slow.sh", "resolved-guard.sh", "stopped-failing.sh"):
     assert inactive_h not in horizon_resolved, f"inactive hook {inactive_h} must not appear in #section-horizon:\n{horizon_resolved}"
-assert "Repair failing hook" not in horizon_resolved and "Break retry loops" not in horizon_resolved, horizon_resolved
+assert "Repair failing hook" not in horizon_resolved and "Break retry loops" not in horizon_resolved and "Eliminate timeouts" not in horizon_resolved, horizon_resolved
 html_guarding = render_html({"hook_health": {"hooks": [{"hook": "healthy-guard.sh", "verdict": "guarding", "blocked": 10, "failed": 0, "timed_out": 0, "retry_loops": 0}]}}, syn={})
 assert 'id="section-horizon"' not in html_guarding and "Repair failing hook" not in html_guarding, "guarding hook must not emit repair card"
 html_empty = render_html({}, syn={})
