@@ -42,6 +42,14 @@ _CLAUDE_PREFIX_RE = re.compile(
     r"^-(?:Users|home|Volumes)-[^-]+-(?:(?:personal-repos|repos|projects|src|code|dev|work|workspace|git|Documents|Desktop)-)?",
     re.IGNORECASE,
 )
+_SLASH_CENTRAL_WT_RE = re.compile(
+    r"/(?:\.t3|t3)/worktrees/([^/]+)(?:/.*)?$",
+    re.IGNORECASE,
+)
+_CLAUDE_CENTRAL_WT_RE = re.compile(
+    r"(?:^|-)t3-worktrees-([A-Za-z0-9._-]+?)(?:-t3-[0-9a-f-]+)?$",
+    re.IGNORECASE,
+)
 _SLASH_WT_DIR_RE = re.compile(
     r"/(?:\.(?:claude|muse|codex|agy|opencode|pi|git|worktrees)|worktrees)(?:/.*)?$",
     re.IGNORECASE,
@@ -426,6 +434,21 @@ def normalize_repo_name(raw):
     if _HOME_DIR_RE.match(s):
         return "(home directory)"
 
+    # Central worktree directories (e.g. ~/.t3/worktrees/<repo>/t3-<id>):
+    # If the worktree itself still exists on disk, let git resolve its canonical repo name;
+    # otherwise extract <repo> directly before decode_claude_project_path walks up to ~/.t3.
+    m_cwt_raw = _SLASH_CENTRAL_WT_RE.search(s) if "/" in s else (
+        _CLAUDE_CENTRAL_WT_RE.search(s) if s.startswith(("-Users-", "-home-", "-Volumes-")) else None
+    )
+    if m_cwt_raw:
+        if "/" in s and os.path.isdir(s):
+            ginfo = resolve_git_repo(s)
+            if ginfo and not is_excluded_auto_repo(ginfo["path"]):
+                return ginfo["name"]
+        cand = _WT_SUFFIX_RE.sub("", m_cwt_raw.group(1)).strip("-_")
+        if cand and not _TEMP_NAME_RE.match(cand) and not _SUBAGENT_ID_RE.match(cand):
+            return cand
+
     # Try real filesystem decoding + git worktree collapse when the directory exists on disk.
     decoded = decode_claude_project_path(s)
     if decoded and not is_excluded_auto_repo(decoded):
@@ -433,6 +456,11 @@ def normalize_repo_name(raw):
         if ginfo and not is_excluded_auto_repo(ginfo["path"]):
             return ginfo["name"]
         # Existing non-git directory (not synthetic/home/temp): use its clean basename
+        m_cwt_dec = _SLASH_CENTRAL_WT_RE.search(decoded)
+        if m_cwt_dec:
+            cand = _WT_SUFFIX_RE.sub("", m_cwt_dec.group(1)).strip("-_")
+            if cand and not _TEMP_NAME_RE.match(cand) and not _SUBAGENT_ID_RE.match(cand):
+                return cand
         cleaned_dec = _SLASH_SIBLING_WT_RE.sub("", _SLASH_WT_DIR_RE.sub("", decoded)).rstrip("/")
         if cleaned_dec and not is_excluded_auto_repo(cleaned_dec):
             base = _WT_SUFFIX_RE.sub("", os.path.basename(cleaned_dec)).strip("-_")
@@ -450,6 +478,11 @@ def normalize_repo_name(raw):
         return "(scratch workspace)"
 
     if "/" in s:
+        m_cwt = _SLASH_CENTRAL_WT_RE.search(s)
+        if m_cwt:
+            cand = _WT_SUFFIX_RE.sub("", m_cwt.group(1)).strip("-_")
+            if cand and not _TEMP_NAME_RE.match(cand) and not _SUBAGENT_ID_RE.match(cand):
+                return cand
         s = _SLASH_WT_DIR_RE.sub("", s)
         s = _SLASH_SIBLING_WT_RE.sub("", s)
         if _HOME_DIR_RE.match(s):
@@ -464,6 +497,12 @@ def normalize_repo_name(raw):
             return "(subagent sandbox)"
         return base
 
+    if s.startswith(("-Users-", "-home-", "-Volumes-")):
+        m_ccwt = _CLAUDE_CENTRAL_WT_RE.search(s)
+        if m_ccwt:
+            cand = _WT_SUFFIX_RE.sub("", m_ccwt.group(1)).strip("-_")
+            if cand and not _TEMP_NAME_RE.match(cand) and not _SUBAGENT_ID_RE.match(cand):
+                return cand
     cleaned = _WT_SUFFIX_RE.sub("", s)
     if cleaned.startswith(("-Users-", "-home-", "-Volumes-")):
         cleaned = _CLAUDE_PREFIX_RE.sub("", cleaned)

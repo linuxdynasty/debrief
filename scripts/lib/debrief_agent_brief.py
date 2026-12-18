@@ -124,10 +124,10 @@ def build_agent_brief(agg, syn=None):
     }
     _RUNG_LABEL = {
         1: "L1 Check/Gate",
-        2: "L2 Script/Code",
+        2: "L2 Script/Make",
         3: "L3 Hook Guard",
         4: "L4 Skill/Rules",
-        5: "L5 Model Tier",
+        5: "L5 Model Escalation",
     }
 
     def _add_action(priority, kind, target, evidence, action, repo="", rung=None):
@@ -503,7 +503,7 @@ def format_agent_brief_markdown(agg, syn=None):
             f"{cov['tool_calls']:,} tool calls | {cov['errors']:,} errors ({cov['errors_per_session']:.2f}/sess) | "
             f"cache hit {cache_s}"
         ),
-        "- **Determinism Order:** Fix at the lowest layer first — Check/CI Gate > Script/Make Target > Hook Guard > Skill/Rules (<15 KB) > Model Tier.",
+        "- **Determinism Order:** Fix at the lowest layer first — Check/CI Gate > Script/Make Target > Hook Guard > Skill/Rules (<15 KB) > Model Escalation.",
     ]
 
     if b["scope_warnings"]:
