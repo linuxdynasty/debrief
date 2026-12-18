@@ -224,7 +224,7 @@ def render_flow_determinism_card(agg):
         '<span class="det-rung is-primary">2. Script / Make Target</span> &rsaquo; '
         '<span class="det-rung">3. Hook Guard</span> &rsaquo; '
         '<span class="det-rung">4. Skill / Rules (&lt;15 KB)</span> &rsaquo; '
-        '<span class="det-rung">5. Stronger Model</span>'
+        '<span class="det-rung">5. Model Escalation</span>'
         '</div>'
         '<div class="stats-row" data-det-kpis>'
         f'<div class="stat" data-det-metric="verification-rate" data-det-value="{_e(ver_attr)}">'

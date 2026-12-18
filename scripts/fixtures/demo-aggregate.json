@@ -216,6 +216,11 @@
   "coaching_playbook": {
     "for_agents": [
       {
+        "action": "Wire a single deterministic repo check command (e.g. `make verify` or `scripts/verify.sh`) and run it via pre-push hook or CI gate in quarry-cli.",
+        "evidence": "7/15 code-editing sessions (46.7%) in quarry-cli ended without a passing check after the last edit.",
+        "title": "Deterministic fix (Add Verification): quarry-cli (post-edit verification)"
+      },
+      {
         "action": "Make the block message state the exact next step, pre-load what the guard demands (for a skill guard, the skill) in role and subagent briefs, or narrow the hook's matcher if it fires on work it should allow.",
         "evidence": "Retry loops (the same guard blocking 3+ times in a row): 2 in total \u2014 skill-nudge.sh (2 of 23 blocks).",
         "title": "Break retry loops into guard hooks"
@@ -229,11 +234,6 @@
         "action": "Add an explicit AGENTS.md rule: locate paths before opening them, read target lines immediately before editing, and keep doc/skill path references up to date.",
         "evidence": "12 File Not Found reads and 9 Edit Failed target mismatches.",
         "title": "Stop blind path guesses and stale edits"
-      },
-      {
-        "action": "Put copy-pasteable working commands inside your top skills, run slow suites asynchronously, and document or fix brittle repo scripts.",
-        "evidence": "22 Command Failed exits and 4 tool timeouts (0 sessions hit 20+ errors).",
-        "title": "Harden recurring shell commands and slow tests"
       }
     ],
     "for_you": [
@@ -490,6 +490,454 @@
     "skills_evaluated": 9
   },
   "facet_summaries": [],
+  "flow_determinism": {
+    "determinism_hierarchy": [
+      "code_check_ci_gate",
+      "script_make_target",
+      "hook_guard",
+      "skill_or_agents_prose",
+      "model_escalation"
+    ],
+    "false_green": {
+      "examples": [],
+      "false_green_p0": 0,
+      "false_green_p1": 0,
+      "false_green_rate_pct": null,
+      "false_green_sessions": 0,
+      "joined_green_sessions": 0,
+      "status": "unavailable",
+      "top_categories": {},
+      "unverified_false_greens": 0,
+      "weak_check_false_greens": 0
+    },
+    "oversized_or_violated_skills": [
+      {
+        "bytes": 9556,
+        "context_lost": 0,
+        "escaped_p0": 0,
+        "escaped_p1": 2,
+        "kb": 9.3,
+        "location": "",
+        "location_path": "",
+        "mined_loads": 9,
+        "re_demanded": 0,
+        "redirect_interjections": 8,
+        "redirect_rate": 0.89,
+        "skill": "guard-the-contract",
+        "triggers": [
+          "loaded_with_pr_escapes"
+        ],
+        "unrecovered_failures": 0
+      },
+      {
+        "bytes": 8629,
+        "context_lost": 0,
+        "escaped_p0": 0,
+        "escaped_p1": 2,
+        "kb": 8.4,
+        "location": "",
+        "location_path": "",
+        "mined_loads": 7,
+        "re_demanded": 0,
+        "redirect_interjections": 9,
+        "redirect_rate": 1.29,
+        "skill": "trace-the-regression",
+        "triggers": [
+          "loaded_with_pr_escapes"
+        ],
+        "unrecovered_failures": 0
+      },
+      {
+        "bytes": 22400,
+        "context_lost": 0,
+        "escaped_p0": 0,
+        "escaped_p1": 0,
+        "kb": 21.9,
+        "location": "",
+        "location_path": "",
+        "mined_loads": 3,
+        "re_demanded": 0,
+        "redirect_interjections": 11,
+        "redirect_rate": 3.67,
+        "skill": "break-the-cycle",
+        "triggers": [
+          "oversized_gt_15kb"
+        ],
+        "unrecovered_failures": 0
+      },
+      {
+        "bytes": 17800,
+        "context_lost": 0,
+        "escaped_p0": 0,
+        "escaped_p1": 0,
+        "kb": 17.4,
+        "location": "",
+        "location_path": "",
+        "mined_loads": 2,
+        "re_demanded": 0,
+        "redirect_interjections": 11,
+        "redirect_rate": 5.5,
+        "skill": "read-the-signal",
+        "triggers": [
+          "oversized_gt_15kb"
+        ],
+        "unrecovered_failures": 0
+      },
+      {
+        "bytes": 17100,
+        "context_lost": 0,
+        "escaped_p0": 0,
+        "escaped_p1": 0,
+        "kb": 16.7,
+        "location": "",
+        "location_path": "",
+        "mined_loads": 8,
+        "re_demanded": 0,
+        "redirect_interjections": 8,
+        "redirect_rate": 1.0,
+        "skill": "trim-the-noise",
+        "triggers": [
+          "oversized_gt_15kb"
+        ],
+        "unrecovered_failures": 0
+      }
+    ],
+    "recommendations": [
+      {
+        "action": "ADD_VERIFICATION",
+        "metric_baseline": 53.3,
+        "metric_direction": "max",
+        "metric_key": "post_edit_verified_pct",
+        "priority": "P1",
+        "reason": "7/15 code-editing sessions (46.7%) in quarry-cli ended without a passing check after the last edit.",
+        "repo": "quarry-cli",
+        "rung": 1,
+        "rung_label": "Check / CI Gate",
+        "sample_sessions": [
+          "demo-38",
+          "demo-62",
+          "demo-b2"
+        ],
+        "suggestion": "Wire a single deterministic repo check command (e.g. `make verify` or `scripts/verify.sh`) and run it via pre-push hook or CI gate in quarry-cli.",
+        "target": "quarry-cli (post-edit verification)"
+      },
+      {
+        "action": "PROMOTE_TO_CHECK",
+        "metric_baseline": 0.2143,
+        "metric_direction": "min",
+        "metric_key": "review_cat_rate:schema-drift",
+        "priority": "P1",
+        "reason": "3 real PR review escape(s) in mechanical class `schema-drift` (0 P0, 2 P1) \u2014 prose instructions are not preventing it.",
+        "repo": "",
+        "review_category": "schema-drift",
+        "rung": 1,
+        "rung_label": "Check / CI Gate",
+        "suggestion": "Promote `schema-drift` into a deterministic pre-push check, linter rule, or unit/schema test and delete redundant prose reminders.",
+        "target": "deterministic check (schema-drift)"
+      },
+      {
+        "action": "SCRIPT_IT",
+        "chain": "ruff check -> pytest",
+        "metric_baseline": 11,
+        "metric_direction": "min",
+        "metric_key": "chain_sessions:atlas-relay|ruff check -> pytest",
+        "priority": "P1",
+        "reason": "Agents improvised `ruff check -> pytest` 22 times across 11 sessions in atlas-relay.",
+        "repo": "atlas-relay",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "sample_sessions": [
+          "demo-m13",
+          "demo-u21",
+          "demo-33"
+        ],
+        "suggestion": "Wrap this 2-step sequence into one deterministic scripts/verify-ruff-check.sh (or Makefile target).",
+        "target": "atlas-relay: ruff check -> pytest"
+      },
+      {
+        "action": "SCRIPT_IT",
+        "chain": "npm run lint -> npm test",
+        "metric_baseline": 7,
+        "metric_direction": "min",
+        "metric_key": "chain_sessions:quarry-cli|npm run lint -> npm test",
+        "priority": "P1",
+        "reason": "Agents improvised `npm run lint -> npm test` 14 times across 7 sessions in quarry-cli.",
+        "repo": "quarry-cli",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "sample_sessions": [
+          "demo-27",
+          "demo-51",
+          "demo-k11"
+        ],
+        "suggestion": "Wrap this 2-step sequence into one deterministic package.json script (e.g. `npm run check:npm-run-lint`).",
+        "target": "quarry-cli: npm run lint -> npm test"
+      },
+      {
+        "action": "SHRINK_TO_CODE",
+        "location": "",
+        "location_path": "",
+        "metric_baseline": 22400,
+        "metric_direction": "min",
+        "metric_key": "skill_on_disk_bytes",
+        "priority": "P1",
+        "reason": "Skill `break-the-cycle` is 21.9 KB on disk (over 15 KB compaction-safe cap); 11 user redirects (367%/load) \u2014 large prose skills degrade after compaction and fail probabilistically even when loaded.",
+        "repo": "",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "skill": "break-the-cycle",
+        "suggestion": "Move mechanical steps/checks out of `break-the-cycle` into runnable scripts/tests, move reference tables to `references/`, and shrink `SKILL.md` under 15 KB.",
+        "target": "break-the-cycle",
+        "threshold_bytes": 15000
+      },
+      {
+        "action": "ADD_VERIFICATION",
+        "metric_baseline": 69.0,
+        "metric_direction": "max",
+        "metric_key": "post_edit_verified_pct",
+        "priority": "P2",
+        "reason": "9/29 code-editing sessions (31.0%) in atlas-relay ended without a passing check after the last edit.",
+        "repo": "atlas-relay",
+        "rung": 1,
+        "rung_label": "Check / CI Gate",
+        "sample_sessions": [
+          "demo-26",
+          "demo-32",
+          "demo-44"
+        ],
+        "suggestion": "Wire a single deterministic repo check command (e.g. `make verify` or `scripts/verify.sh`) and run it via pre-push hook or CI gate in atlas-relay.",
+        "target": "atlas-relay (post-edit verification)"
+      },
+      {
+        "action": "PROMOTE_TO_CHECK",
+        "hook_name": "skill-nudge.sh",
+        "metric_baseline": 2,
+        "metric_direction": "min",
+        "metric_key": "hook_retry_loops:skill-nudge.sh",
+        "priority": "P2",
+        "reason": "Hook `skill-nudge.sh` had 2 retry loop(s) and 0 zero-compaction re-demand(s) \u2014 propping up a probabilistic workflow with reactive hook blocks.",
+        "repo": "",
+        "rung": 1,
+        "rung_label": "Check / CI Gate",
+        "suggestion": "Move the invariant enforced by `skill-nudge.sh` into a deterministic repo script, linter, or pre-push verification command so agents do not keep tripping the guard.",
+        "target": "skill-nudge.sh"
+      },
+      {
+        "action": "SHRINK_TO_CODE",
+        "location": "",
+        "location_path": "",
+        "metric_baseline": 0.89,
+        "metric_direction": "min",
+        "metric_key": "redirect_rate_per_session",
+        "priority": "P2",
+        "reason": "Skill `guard-the-contract` is 0 P0 / 2 P1 PR escapes even after loading; 8 user redirects (89%/load) \u2014 large prose skills degrade after compaction and fail probabilistically even when loaded.",
+        "repo": "",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "skill": "guard-the-contract",
+        "suggestion": "Move mechanical steps/checks out of `guard-the-contract` into runnable scripts/tests, move reference tables to `references/`, and shrink `SKILL.md` under 15 KB.",
+        "target": "guard-the-contract"
+      },
+      {
+        "action": "SHRINK_TO_CODE",
+        "location": "",
+        "location_path": "",
+        "metric_baseline": 17800,
+        "metric_direction": "min",
+        "metric_key": "skill_on_disk_bytes",
+        "priority": "P2",
+        "reason": "Skill `read-the-signal` is 17.4 KB on disk (over 15 KB compaction-safe cap); 11 user redirects (550%/load) \u2014 large prose skills degrade after compaction and fail probabilistically even when loaded.",
+        "repo": "",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "skill": "read-the-signal",
+        "suggestion": "Move mechanical steps/checks out of `read-the-signal` into runnable scripts/tests, move reference tables to `references/`, and shrink `SKILL.md` under 15 KB.",
+        "target": "read-the-signal",
+        "threshold_bytes": 15000
+      },
+      {
+        "action": "SHRINK_TO_CODE",
+        "location": "",
+        "location_path": "",
+        "metric_baseline": 1.29,
+        "metric_direction": "min",
+        "metric_key": "redirect_rate_per_session",
+        "priority": "P2",
+        "reason": "Skill `trace-the-regression` is 0 P0 / 2 P1 PR escapes even after loading; 9 user redirects (129%/load) \u2014 large prose skills degrade after compaction and fail probabilistically even when loaded.",
+        "repo": "",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "skill": "trace-the-regression",
+        "suggestion": "Move mechanical steps/checks out of `trace-the-regression` into runnable scripts/tests, move reference tables to `references/`, and shrink `SKILL.md` under 15 KB.",
+        "target": "trace-the-regression"
+      },
+      {
+        "action": "SHRINK_TO_CODE",
+        "location": "",
+        "location_path": "",
+        "metric_baseline": 17100,
+        "metric_direction": "min",
+        "metric_key": "skill_on_disk_bytes",
+        "priority": "P2",
+        "reason": "Skill `trim-the-noise` is 16.7 KB on disk (over 15 KB compaction-safe cap); 8 user redirects (100%/load) \u2014 large prose skills degrade after compaction and fail probabilistically even when loaded.",
+        "repo": "",
+        "rung": 2,
+        "rung_label": "Script / Make Target",
+        "skill": "trim-the-noise",
+        "suggestion": "Move mechanical steps/checks out of `trim-the-noise` into runnable scripts/tests, move reference tables to `references/`, and shrink `SKILL.md` under 15 KB.",
+        "target": "trim-the-noise",
+        "threshold_bytes": 15000
+      }
+    ],
+    "repeated_chains": [
+      {
+        "chain": "ruff check -> pytest",
+        "mode": "compound",
+        "occurrences": 22,
+        "repo": "atlas-relay",
+        "sample_sessions": [
+          "demo-m13",
+          "demo-u21",
+          "demo-33"
+        ],
+        "sessions": 11,
+        "steps": 2,
+        "suggested_wrapper": "scripts/verify-ruff-check.sh (or Makefile target)"
+      },
+      {
+        "chain": "npm run lint -> npm test",
+        "mode": "compound",
+        "occurrences": 14,
+        "repo": "quarry-cli",
+        "sample_sessions": [
+          "demo-27",
+          "demo-51",
+          "demo-k11"
+        ],
+        "sessions": 7,
+        "steps": 2,
+        "suggested_wrapper": "package.json script (e.g. `npm run check:npm-run-lint`)"
+      }
+    ],
+    "skill_size_limit_bytes": 15000,
+    "summary_kpis": {
+      "code_editing_sessions": 54,
+      "false_green_rate_pct": null,
+      "false_green_sessions": 0,
+      "legacy_unextracted_sessions": 0,
+      "oversized_or_violated_skills_count": 5,
+      "oversized_skills_count": 3,
+      "repeated_chains_count": 2,
+      "unobservable_sessions": 0,
+      "unverified_false_greens": 0,
+      "unverified_finishes": 18,
+      "verification_rate_pct": 66.7,
+      "verified_after_last_edit": 36,
+      "weak_check_false_greens": 0
+    },
+    "verification": {
+      "by_harness": {
+        "agy": {
+          "observable": 18,
+          "unobservable": 0,
+          "unverified": 8,
+          "verified": 10,
+          "verified_rate_pct": 55.6
+        },
+        "claude": {
+          "observable": 11,
+          "unobservable": 0,
+          "unverified": 2,
+          "verified": 9,
+          "verified_rate_pct": 81.8
+        },
+        "muse": {
+          "observable": 25,
+          "unobservable": 0,
+          "unverified": 8,
+          "verified": 17,
+          "verified_rate_pct": 68.0
+        }
+      },
+      "by_repo": [
+        {
+          "observable": 29,
+          "repo": "atlas-relay",
+          "sample_sessions": [
+            "demo-26",
+            "demo-32",
+            "demo-44"
+          ],
+          "unverified": 9,
+          "unverified_escaped": 0,
+          "unverified_joined": 0,
+          "unverified_p0": 0,
+          "unverified_p1": 0,
+          "verified": 20,
+          "verified_escaped": 0,
+          "verified_joined": 0,
+          "verified_rate_pct": 69.0
+        },
+        {
+          "observable": 15,
+          "repo": "quarry-cli",
+          "sample_sessions": [
+            "demo-38",
+            "demo-62",
+            "demo-b2"
+          ],
+          "unverified": 7,
+          "unverified_escaped": 0,
+          "unverified_joined": 0,
+          "unverified_p0": 0,
+          "unverified_p1": 0,
+          "verified": 8,
+          "verified_escaped": 0,
+          "verified_joined": 0,
+          "verified_rate_pct": 53.3
+        },
+        {
+          "observable": 10,
+          "repo": "signal-desk",
+          "sample_sessions": [
+            "demo-29",
+            "demo-53"
+          ],
+          "unverified": 2,
+          "unverified_escaped": 0,
+          "unverified_joined": 0,
+          "unverified_p0": 0,
+          "unverified_p1": 0,
+          "verified": 8,
+          "verified_escaped": 0,
+          "verified_joined": 0,
+          "verified_rate_pct": 80.0
+        }
+      ],
+      "code_editing_sessions": 54,
+      "escape_correlation": {
+        "status": "unavailable",
+        "unverified_escape_rate_pct": null,
+        "unverified_escaped_sessions": 0,
+        "unverified_joined_sessions": 0,
+        "unverified_p0": 0,
+        "unverified_p1": 0,
+        "verified_escape_rate_pct": null,
+        "verified_escaped_sessions": 0,
+        "verified_joined_sessions": 0
+      },
+      "legacy_unextracted_sessions": 0,
+      "unobservable_sessions": 0,
+      "unverified_breakdown": {
+        "edited_after_last_pass": 11,
+        "ended_on_check_failure": 3,
+        "no_checks_run": 4
+      },
+      "unverified_sessions": 18,
+      "verified_rate_pct": 66.7,
+      "verified_sessions": 36
+    }
+  },
   "hook_health": {
     "compaction": {
       "compactions": 9,

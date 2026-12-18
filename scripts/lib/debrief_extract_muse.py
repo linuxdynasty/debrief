@@ -76,8 +76,41 @@ def _probe_muse_session_dir(sdir, out, seen, since_epoch, subagent_depth=0):
     return found_here
 
 
+_YEAR_DIR_RE = re.compile(r"^\d{4}$")
+_TWO_DIGIT_DIR_RE = re.compile(r"^\d{2}$")
+
+
+def _scan_muse_date_sharded_year(year_dir, out, seen, since_epoch):
+    """Fixed-depth scan of <year_dir>/<MM>/<DD>/<sid>/session.jsonl (+ bounded subagents)."""
+    try:
+        with os.scandir(year_dir) as mit:
+            for m_entry in mit:
+                if not _TWO_DIGIT_DIR_RE.match(m_entry.name):
+                    continue
+                try:
+                    if not m_entry.is_dir():
+                        continue
+                except OSError:
+                    continue
+                try:
+                    with os.scandir(m_entry.path) as dit:
+                        for d_entry in dit:
+                            if not _TWO_DIGIT_DIR_RE.match(d_entry.name):
+                                continue
+                            try:
+                                if not d_entry.is_dir():
+                                    continue
+                            except OSError:
+                                continue
+                            _scan_muse_sessions_dir(d_entry.path, out, seen, since_epoch)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def _scan_muse_sessions_dir(sessions_dir, out, seen, since_epoch):
-    """Fixed-depth scan of <sessions_dir>/<sid>/session.jsonl (+ bounded subagent trees)."""
+    """Fixed-depth scan of <sessions_dir>/<sid>/session.jsonl and date-sharded YYYY/MM/DD/<sid>/session.jsonl."""
     try:
         with os.scandir(sessions_dir) as sit:
             for sub in sit:
@@ -86,7 +119,10 @@ def _scan_muse_sessions_dir(sessions_dir, out, seen, since_epoch):
                         continue
                 except OSError:
                     continue
-                _probe_muse_session_dir(sub.path, out, seen, since_epoch, subagent_depth=0)
+                if _YEAR_DIR_RE.match(sub.name):
+                    _scan_muse_date_sharded_year(sub.path, out, seen, since_epoch)
+                else:
+                    _probe_muse_session_dir(sub.path, out, seen, since_epoch, subagent_depth=0)
     except OSError:
         pass
 
@@ -112,6 +148,8 @@ def discover(roots, since_epoch):
                         continue
                     if name == "sessions":
                         _scan_muse_sessions_dir(entry.path, out, seen, since_epoch)
+                    elif _YEAR_DIR_RE.match(name):
+                        _scan_muse_date_sharded_year(entry.path, out, seen, since_epoch)
                     else:
                         _probe_muse_session_dir(entry.path, out, seen, since_epoch, subagent_depth=0)
                         nested_sessions = os.path.join(entry.path, "sessions")

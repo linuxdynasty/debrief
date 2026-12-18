@@ -413,5 +413,113 @@ else
   no "Stage-3 determinism engine, subagent rollups, spread guard, closed-loop diff, and audit mutants"
 fi
 
+# 4. Live-data calibration & review regressions:
+#    - scratch/brain/tmp paths excluded from code edits; repo YAML counts as code
+#    - read-only inspect & shell-keyword chains dropped (both Stage 1 and Stage 3); substantive chains preserved
+#    - Muse date-sharded YYYY/MM/DD/<sid>/session.jsonl discovery (+ subagents)
+#    - false_green reads real pr_escapes list & categories even when entry["prs"] is an int
+#    - central T3 worktree paths collapse to the real repo name (not ".t3")
+#    - canonical rung-5 label ("5. Model Escalation") & demo HTML exercises Flow Determinism card
+if python3 - "${ROOT}" "${TMP}" <<'PY'; then
+import json, os, sys
+root, tmp = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(root, "scripts", "lib"))
+
+import debrief_extract_muse as ex_mu
+from debrief_flow import FlowTracker, classify_edited_path, compute_flow_determinism
+from debrief_render_flow import render_flow_determinism_card
+from debrief_repos import normalize_repo_name
+
+# 4a. Scratch / brain / tmp paths are not repo code edits; repo YAML is code
+assert classify_edited_path("/Users/alice/.gemini/antigravity-cli/brain/abc/scratch/draft_issues.py") == "other"
+assert classify_edited_path("/Users/alice/.t3/userdata/brain/abc/scratch/helper.sh") == "other"
+assert classify_edited_path("/tmp/one_off.py") == "other"
+assert classify_edited_path("/private/var/folders/xx/tmp.py") == "other"
+assert classify_edited_path("config/settings.yaml") == "code"
+assert classify_edited_path(".github/workflows/ci.yml") == "code"
+
+# 4b. Read-only inspect chains & shell keywords dropped; substantive chains preserved cleanly
+ft = FlowTracker()
+for i, cmd in enumerate([
+    "rg -n foo src/ | head -n 20 && rg -n bar src/ | head -n 20",
+    "sed -n '1,20p' a.go | rg -n func | head -n 10",
+    "for r in a b; do echo $r; done && for x in c d; do echo $x; done",
+    "go test ./... | head -n 30 && go vet ./...",
+    "gh pr view 12 --json state && gh api repos/o/r/pulls/12/comments",
+], 1):
+    ft.record_shell_command(f"c{i}", cmd, turn=i, epoch=100.0 + i)
+    ft.record_tool_result(f"c{i}", ok=True, epoch=100.5 + i)
+chain_strs = {c["chain"] for c in ft.to_meta()["command_chains"]}
+assert not any(tok in s for s in chain_strs for tok in ("rg", "sed", "head", "for", "do")), chain_strs
+assert "go test -> go vet" in chain_strs, chain_strs
+assert "gh pr view -> gh api" in chain_strs, chain_strs
+
+# 4c. Muse date-sharded discovery (YYYY/MM/DD/<sid>/session.jsonl + subagent)
+muse_root = os.path.join(tmp, "muse-sharded", "sessions")
+m_main = os.path.join(muse_root, "2026", "11", "24", "sess-root", "session.jsonl")
+m_sub = os.path.join(muse_root, "2026", "11", "24", "sess-root", "subagent", "sess-child", "session.jsonl")
+for p in (m_main, m_sub):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "session_meta", "id": os.path.basename(os.path.dirname(p))}) + "\n")
+found_paths = {os.path.abspath(p) for p, _ in ex_mu.discover([muse_root], 0)}
+assert os.path.abspath(m_main) in found_paths and os.path.abspath(m_sub) in found_paths, found_paths
+
+# 4d. false_green reads pr_escapes list & categories when entry["prs"] is an integer, and Stage-3 drops noisy cached chains
+metas = {}
+for idx in range(3):
+    sid = f"fg-{idx}"
+    metas[f"agy__{sid}"] = {
+        "meta_version": 14, "id": sid, "harness": "agy",
+        "project": "/Users/alice/.t3/worktrees/eshu/t3-52fda953-a186d616179594dc",
+        "languages": {"Go": 5},
+        "flow": {
+            "observability": "full", "code_edits_confirmed": 2, "doc_edits_confirmed": 0,
+            "last_edit_seq": 4, "last_edit_turn": 2, "last_edit_epoch": 100.0,
+            "last_passing_check_seq": 5, "last_passing_check_turn": 2, "last_passing_check_epoch": 101.0,
+            "last_passing_check_kind": "test", "passing_checks": 1, "failing_checks": 0,
+            "verified_after_last_edit": True,
+            "command_chains": [
+                {"chain": "rg -n -> head -> rg -n -> head", "steps": 4, "count": 5, "mode": "compound"},
+                {"chain": "go test -> go vet", "steps": 2, "count": 2, "mode": "compound"},
+            ],
+        },
+    }
+facets = {f"agy__fg-{i}": {"outcome": "fully_achieved"} for i in range(3)}
+re_int_prs = {
+    "prs_reviewed": 3, "real_p0": 0, "real_p1": 1,
+    "per_session": {
+        "agy__fg-0": {
+            "prs": 2, "blamed_prs": 2, "real_p0": 0, "real_p1": 1,
+            "pr_escapes": [{"pr_key": "linuxdynasty/debrief#19", "p0": 0, "p1": 1, "cats": {"false-green-proof": 2}}],
+        },
+    },
+}
+fd_reg = compute_flow_determinism(metas, facets=facets, review_escapes=re_int_prs)
+ex0 = fd_reg["false_green"]["examples"][0]
+assert ex0["prs"] == ["linuxdynasty/debrief#19"], ex0
+assert "false-green-proof" in ex0["categories"], ex0
+assert fd_reg["false_green"]["top_categories"].get("false-green-proof") == 2, fd_reg["false_green"]
+assert [c["chain"] for c in fd_reg["repeated_chains"]] == ["go test -> go vet"], fd_reg["repeated_chains"]
+assert fd_reg["verification"]["by_repo"][0]["repo"] == "eshu", fd_reg["verification"]["by_repo"]
+
+# 4e. Central T3 worktree repo-name normalization (including when parent .t3 dir exists on disk)
+t3_real = os.path.join(tmp, ".t3")
+os.makedirs(t3_real, exist_ok=True)
+assert normalize_repo_name(os.path.join(t3_real, "worktrees", "eshu", "t3-1cdc429a-4db7528674d01256")) == "eshu"
+assert normalize_repo_name("/Users/alice/.t3/worktrees/eshu/t3-52fda953-a186d616179594dc") == "eshu"
+assert normalize_repo_name("-Users-alice--t3-worktrees-eshu-t3-52fda953-a186d616179594dc") == "eshu"
+
+# 4f. Canonical rung-5 label & demo HTML renders Flow Determinism card
+card_html = render_flow_determinism_card({"flow_determinism": fd_reg})
+assert "5. Model Escalation" in card_html and "Stronger Model" not in card_html, card_html
+demo_html = open(os.path.join(root, "examples", "demo-sample-report.html"), encoding="utf-8").read()
+assert 'id="section-flow-determinism"' in demo_html and "5. Model Escalation" in demo_html
+PY
+  ok "Live-data calibration regressions (scratch paths, chain noise, Muse sharded discover, false_green pr_escapes, T3 worktree repo, demo card)"
+else
+  no "Live-data calibration regressions (scratch paths, chain noise, Muse sharded discover, false_green pr_escapes, T3 worktree repo, demo card)"
+fi
+
 echo "PASS test-debrief-flow-determinism: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]
