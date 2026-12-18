@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from debrief_common import safe_int, safe_key  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
+from debrief_flow import compute_flow_determinism  # noqa: E402
 from debrief_hook_report import build_hook_summary  # noqa: E402
 from debrief_pareto import compute_pareto_analysis  # noqa: E402
 from debrief_radar import compare_radar_profiles, compute_radar_profile  # noqa: E402
@@ -246,6 +247,51 @@ _STACK_CYCLE = (0, 1, 2, 1, 3, 2, 4, 1, 0, 2)
 _SKILL_NAMES = tuple(SKILLS)
 
 
+def _demo_flow_block(idx, repo):
+    """Deterministic synthetic Stage-1 flow telemetry for the demo corpus."""
+    if repo == "atlas-relay-docs":
+        return {
+            "observability": "full",
+            "code_edits_confirmed": 0,
+            "doc_edits_confirmed": 3,
+            "edited_code_exts": {},
+            "last_edit_seq": None,
+            "last_edit_turn": None,
+            "last_edit_epoch": None,
+            "last_passing_check_seq": None,
+            "last_passing_check_turn": None,
+            "last_passing_check_epoch": None,
+            "last_passing_check_kind": "",
+            "passing_checks": 0,
+            "failing_checks": 0,
+            "verified_after_last_edit": None,
+            "command_chains": [],
+        }
+    verified = (idx % 3) != 1
+    chains = []
+    if repo == "atlas-relay" and idx % 2 == 0:
+        chains.append({"chain": "ruff check -> pytest", "steps": 2, "count": 2, "mode": "compound"})
+    elif repo == "quarry-cli" and idx % 2 == 0:
+        chains.append({"chain": "npm run lint -> npm test", "steps": 2, "count": 2, "mode": "compound"})
+    return {
+        "observability": "full",
+        "code_edits_confirmed": 2 + (idx % 4),
+        "doc_edits_confirmed": 1 if idx % 3 == 0 else 0,
+        "edited_code_exts": {".py": 2} if repo != "quarry-cli" else {".ts": 2},
+        "last_edit_seq": 10,
+        "last_edit_turn": 4,
+        "last_edit_epoch": 1770000000.0 + idx * 60.0,
+        "last_passing_check_seq": 12 if verified else (6 if idx % 6 == 1 else None),
+        "last_passing_check_turn": 4 if verified else (2 if idx % 6 == 1 else None),
+        "last_passing_check_epoch": (1770000020.0 + idx * 60.0) if verified else None,
+        "last_passing_check_kind": "test" if verified else "",
+        "passing_checks": 2 if verified else (1 if idx % 6 == 1 else 0),
+        "failing_checks": 1 if not verified and idx % 9 == 4 else 0,
+        "verified_after_last_edit": verified,
+        "command_chains": chains,
+    }
+
+
 def _demo_metas(count=62):
     """One population drives every derived table, so the numbers agree."""
     out = []
@@ -263,6 +309,8 @@ def _demo_metas(count=62):
             "duration_minutes": dur,
             "skill_loads": list(skills),
             "session_models": {_MODEL_CYCLE[i % 4]: 2 + i % 3},
+            "languages": {"Python": 4} if repo != "quarry-cli" else {"TypeScript": 4},
+            "flow": _demo_flow_block(i, repo),
         })
     for i in range(len(_SPEC), count):
         prompts = 2 + (i * 7) % 13
@@ -272,10 +320,11 @@ def _demo_metas(count=62):
         want = _STACK_CYCLE[i % len(_STACK_CYCLE)]
         start = (i * 3) % len(_SKILL_NAMES)
         skills = tuple(_SKILL_NAMES[(start + k) % len(_SKILL_NAMES)] for k in range(want))
+        repo_i = _REPO_CYCLE[i % len(_REPO_CYCLE)]
         out.append({
             "id": f"demo-{i + 1:02d}",
             "harness": _HARNESS_CYCLE[i % len(_HARNESS_CYCLE)],
-            "project": _REPO_CYCLE[i % len(_REPO_CYCLE)],
+            "project": repo_i,
             "prompts": prompts,
             "tool_calls": tools,
             "errors": {"Command Failed": errors, "Edit Failed": errors // 2},
@@ -285,6 +334,8 @@ def _demo_metas(count=62):
             "duration_minutes": float(6 + (i * 11) % 70),
             "skill_loads": list(skills),
             "session_models": {_MODEL_CYCLE[i % 4]: 1 + i % 4},
+            "languages": {"Python": 3} if repo_i != "quarry-cli" else {"TypeScript": 3},
+            "flow": _demo_flow_block(i, repo_i),
         })
     return out
 
@@ -825,6 +876,16 @@ def build_demo_aggregate():
     }
     agg["session_health"] = session_health_stats(DEMO_METAS, agg["skill_costs"], skill_sizes=demo_skill_sizes)
     agg["model_routing"] = _build_demo_model_routing()
+    agg["flow_determinism"] = compute_flow_determinism(
+        {f"{m['harness']}__{m['id']}": m for m in DEMO_METAS},
+        facets={},
+        review_escapes=agg.get("review_escapes"),
+        hook_health=agg.get("hook_health"),
+        failure_evidence=agg.get("failure_evidence"),
+        skill_table=agg.get("skill_table"),
+        skill_inventory=agg.get("skill_inventory"),
+        skill_sizes=demo_skill_sizes,
+    )
     agg["coaching_playbook"] = build_coaching_playbook(agg, agg["session_health"])
     agg["radar_profile"] = compute_radar_profile(agg)
     prev_radar = {

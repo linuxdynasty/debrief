@@ -47,8 +47,11 @@ _CODE_BASENAMES = frozenset({
     "cmakelists.txt", "build.gradle", "pom.xml", "chart.yaml", "compose.yaml", "compose.yml",
     "docker-compose.yml", "docker-compose.yaml",
 })
-_INFRA_YAML_RE = re.compile(
-    r"(?:^|/)(?:\.github/workflows/|k8s/|manifests/|helm/|charts/|deploy/|values[^/]*\.ya?ml$)",
+_SCRATCH_PATH_RE = re.compile(
+    r"(?:^|/)(?:"
+    r"\.(?:gemini|t3|claude|codex|opencode|muse|cursor)/(?:[^/]+/)*(?:brain|scratch|artifacts|tmp|plans)"
+    r"|scratch-workspaces|\.system_generated"
+    r")(?:/|$)|^(?:/private)?/(?:tmp|var/tmp|var/folders)/",
     re.IGNORECASE,
 )
 
@@ -74,7 +77,15 @@ _TWO_LEVEL_PREFIXES = {
 }
 _ALLOWLISTED_FLAGS = frozenset({
     "--fix", "--check", "--dry-run", "--race", "--json", "--watch", "--no-verify",
-    "--build", "--release", "--test", "--frozen", "--locked", "-n",
+    "--build", "--release", "--test", "--frozen", "--locked",
+})
+
+_DROPPED_SHELL_LEADS = frozenset({
+    "cd", "export", "set", "unset", "true", "false", "sleep", "echo", "printf",
+    "for", "do", "done", "if", "then", "else", "elif", "fi", "while", "until",
+    "case", "esac", "in", "function", "break", "continue", "return", "shift",
+    "local", "declare", "readonly", "trap", "wait", "eval", "exec", "read",
+    "select", "source", ".", "from", "where",
 })
 
 _TRIVIAL_INSPECT_STEPS = frozenset({
@@ -82,6 +93,7 @@ _TRIVIAL_INSPECT_STEPS = frozenset({
     "find", "fd", "which", "whereis", "type", "sleep", "true", "false", "wc", "sort", "uniq",
     "awk", "sed", "less", "more", "cut", "tr", "tee", "jq", "xargs", "export", "set", "unset",
     "mkdir", "touch", "test", "[", "basename", "dirname", "realpath", "readlink", "date", "uname",
+    "base64", "stat", "du", "df", "env", "printenv", "whoami", "id", "hostname", "ps", "pgrep",
     "git status", "git diff", "git log", "git show", "git branch", "git rev-parse", "git remote",
 })
 _ROUTINE_GIT_STEPS = frozenset({
@@ -114,6 +126,8 @@ def classify_edited_path(path):
     if not raw:
         return "other"
     norm = raw.replace("\\", "/")
+    if _SCRATCH_PATH_RE.search(norm):
+        return "other"
     base = os.path.basename(norm).lower()
     if not base:
         return "other"
@@ -124,7 +138,8 @@ def classify_edited_path(path):
     if ext in _DOC_EXTS or base in ("license", "license.txt", "changelog", "readme"):
         return "doc"
     if ext in (".yml", ".yaml"):
-        return "code" if (_INFRA_YAML_RE.search(norm) or "/.github/" in norm) else "code"
+        # All repo YAML/workflow/schema config files count as code edits.
+        return "code"
     if ext in _CODE_EXTS:
         return "code"
     return "other"
@@ -176,7 +191,7 @@ def canonicalize_shell_step(raw_seg):
     rest = [_unquote(w) for w in words[1:]]
     rest_low = [w.lower() for w in rest]
 
-    if lead in ("cd", "export", "set", "unset", "true", "false", "sleep", "echo", "printf"):
+    if lead in _DROPPED_SHELL_LEADS:
         return ""
 
     # Local executable script e.g. ./scripts/verify-all.sh -> script:verify-all.sh
@@ -251,16 +266,40 @@ def canonicalize_shell_step(raw_seg):
     return sig[:MAX_STEP_LEN]
 
 
+def _is_trivial_inspect_step(step):
+    s = str(step or "").strip().lower()
+    if not s:
+        return True
+    if s in _TRIVIAL_INSPECT_STEPS:
+        return True
+    lead = s.split()[0]
+    if lead in _DROPPED_SHELL_LEADS or lead in _TRIVIAL_INSPECT_STEPS:
+        return True
+    if lead == "git":
+        parts = s.split()
+        if len(parts) >= 2 and f"git {parts[1]}" in _TRIVIAL_INSPECT_STEPS:
+            return True
+    return False
+
+
+def _is_routine_git_step(step):
+    s = str(step or "").strip().lower()
+    if s in _ROUTINE_GIT_STEPS:
+        return True
+    parts = s.split()
+    return len(parts) >= 2 and parts[0] == "git" and f"git {parts[1]}" in _ROUTINE_GIT_STEPS
+
+
 def _is_trivial_or_routine_chain(steps):
     if len(steps) < 2:
         return True
     # Drop chains composed entirely of trivial inspection commands or routine git workflows.
-    if all(s in _TRIVIAL_INSPECT_STEPS for s in steps):
+    if all(_is_trivial_inspect_step(s) for s in steps):
         return True
-    if all((s in _ROUTINE_GIT_STEPS or s in _TRIVIAL_INSPECT_STEPS) for s in steps):
+    if all((_is_routine_git_step(s) or _is_trivial_inspect_step(s)) for s in steps):
         return True
-    # Require at least one non-trivial action step.
-    action_steps = [s for s in steps if s not in _TRIVIAL_INSPECT_STEPS]
+    # Require at least two non-trivial action steps.
+    action_steps = [s for s in steps if not _is_trivial_inspect_step(s)]
     return len(action_steps) < 2
 
 
@@ -343,7 +382,7 @@ class FlowTracker:
         steps = []
         for seg in segs:
             st = canonicalize_shell_step(seg)
-            if not st:
+            if not st or _is_trivial_inspect_step(st):
                 continue
             if not steps or steps[-1] != st:
                 steps.append(st)
@@ -356,7 +395,7 @@ class FlowTracker:
             return
         if len(steps) == 1:
             st = steps[0]
-            if st in _TRIVIAL_INSPECT_STEPS:
+            if _is_trivial_inspect_step(st):
                 return
             # Prune stale turns (>2 turns apart)
             self._seq_window = [(t, s) for (t, s) in self._seq_window if (turn - t) <= 2]
@@ -601,7 +640,9 @@ def _rollup_tree_pr_escapes(root_key, metas_dict, review_escapes, tree):
         entry = per_sess.get(nk) or (per_sess.get(sid) if sid else None)
         if not isinstance(entry, dict):
             continue
-        pr_list = entry.get("prs") or entry.get("pr_escapes")
+        pr_list = entry.get("pr_escapes") if isinstance(entry.get("pr_escapes"), list) else None
+        if pr_list is None and isinstance(entry.get("prs"), list):
+            pr_list = entry.get("prs")
         if isinstance(pr_list, list) and pr_list:
             for item in pr_list:
                 if not isinstance(item, dict):
@@ -844,8 +885,9 @@ def compute_flow_determinism(
                         continue
                     cstr = str(ch.get("chain") or "").strip()
                     cnt = max(1, safe_int(ch.get("count"), 1))
-                    steps_n = safe_int(ch.get("steps"), len(cstr.split(" -> ")) if cstr else 0)
-                    if cstr and steps_n >= 2:
+                    parts = [p.strip() for p in cstr.split(" -> ") if p.strip()] if cstr else []
+                    steps_n = safe_int(ch.get("steps"), len(parts))
+                    if cstr and steps_n >= 2 and not _is_trivial_or_routine_chain(parts):
                         tree_chains[cstr] += cnt
                         tree_meta[cstr] = (steps_n, str(ch.get("mode") or "compound"))
             for cstr, cnt in tree_chains.items():
