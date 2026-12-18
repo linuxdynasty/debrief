@@ -8,6 +8,8 @@ from debrief_evidence import sanitize_error_reason
 from debrief_routing import _SIMPLE_SHAPES
 
 MIN_ROUTING_FACETS = 5
+MIN_ESCALATE_SPREAD_SESSIONS = 3
+MAX_SINGLE_SESSION_CHECK_SHARE_PCT = 60.0
 _EXCLUDED_PROOF_CATEGORIES = frozenset({"File Not Found", "Hook Blocked", "User Rejected"})
 
 
@@ -254,8 +256,31 @@ def _build_routing_recommendations(
 
             loop_rate = c_loops / float(n)
             cf_w_low, _ = _wilson_ci(cf, c_runs) if c_runs > 0 else (0.0, 1.0)
-            causal_check_rate = c_runs >= 10 and cf >= 5 and c_fail_rate >= 0.25 and cf_w_low >= 0.15
-            causal_check_loops = c_loops >= 3 and loop_rate >= 0.15
+            raw_check_rate = c_runs >= 10 and cf >= 5 and c_fail_rate >= 0.25 and cf_w_low >= 0.15
+            raw_check_loops = c_loops >= 3 and loop_rate >= 0.15
+
+            sw_cf = row.get("sessions_with_check_failure")
+            sw_cl = row.get("sessions_with_check_retry_loop")
+            max_cf_share = row.get("max_session_check_failure_share_pct")
+            max_cl_share = row.get("max_session_check_loop_share_pct")
+            min_spread = min(n, MIN_ESCALATE_SPREAD_SESSIONS)
+            cf_spread_ok = (
+                sw_cf is None
+                or (
+                    safe_int(sw_cf, 0) >= min_spread
+                    and (max_cf_share is None or float(max_cf_share) < MAX_SINGLE_SESSION_CHECK_SHARE_PCT)
+                )
+            )
+            cl_spread_ok = (
+                sw_cl is None
+                or (
+                    safe_int(sw_cl, 0) >= min_spread
+                    and (max_cl_share is None or float(max_cl_share) < MAX_SINGLE_SESSION_CHECK_SHARE_PCT)
+                )
+            )
+            causal_check_rate = raw_check_rate and cf_spread_ok
+            causal_check_loops = raw_check_loops and cl_spread_ok
+            outlier_concentrated = (raw_check_rate and not cf_spread_ok) or (raw_check_loops and not cl_spread_ok)
 
             causal_reasons = []
             if sr is not None and f_cnt >= MIN_ROUTING_FACETS and sr <= 60.0 and w_high < 0.75:
@@ -273,7 +298,14 @@ def _build_routing_recommendations(
 
             obs_reasons = []
             if not (causal_check_rate or causal_check_loops):
-                if c_runs >= 5 and cf >= 3 and c_fail_rate >= 0.35:
+                if outlier_concentrated:
+                    conc_sess = safe_int(sw_cf, 0) if (raw_check_rate and not cf_spread_ok) else safe_int(sw_cl, 0)
+                    conc_share = max_cf_share if (raw_check_rate and not cf_spread_ok) else max_cl_share
+                    share_txt = f" ({conc_share:.0f}% in one session)" if conc_share is not None else ""
+                    obs_reasons.append(
+                        f"{cf}/{c_runs} check failures concentrated in {conc_sess}/{n} session(s){share_txt} — check local env/tooling before escalating model"
+                    )
+                elif c_runs >= 5 and cf >= 3 and c_fail_rate >= 0.35:
                     loop_txt = f", {c_loops} retry loop(s)" if c_loops else ""
                     obs_reasons.append(f"{cf}/{c_runs} check failures ({c_fail_rate * 100:.0f}% fail rate, small sample{loop_txt})")
                 elif c_loops >= 2 and loop_rate >= 0.05:
@@ -308,6 +340,8 @@ def _build_routing_recommendations(
                     "check_runs": c_runs,
                     "check_failures": cf,
                     "check_retry_loops": c_loops,
+                    "sessions_with_check_failure": sw_cf,
+                    "outlier_session_concentrated": bool(outlier_concentrated),
                     "non_path_error_rate_pct": round(np_rate * 100.0, 1),
                     "review_escapes": None if esc_unavail else rev_esc_cnt,
                     "tier_source": row.get("tier_source") or "unknown",

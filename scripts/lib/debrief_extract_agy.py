@@ -25,6 +25,7 @@ from debrief_common import (
     ts_to_epoch,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -313,6 +314,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
     evidence_tracker = FailureEvidenceTracker()
+    flow_tracker = FlowTracker()
     edited_files = set()
     touched_files = []
     touched_seen = set()
@@ -327,6 +329,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         rtype = rec.get("type") or ""
         if rtype == "PLANNER_RESPONSE":
             assistants += 1
+            flow_tracker.note_turn(assistants)
             if ep is not None:
                 last_assistant_ep = ep
             inp_tok = max(0, safe_int(rec.get("input_tokens"), 0))
@@ -368,6 +371,9 @@ def extract_session(path, mtime=0.0, db_cache=None):
                     if fp:
                         if tname not in ("read_file", "view_file"):
                             edited_files.add(fp)
+                            flow_tracker.record_edit_attempt(
+                                f"{assistants}:{len(pending) - 1}", fp, tool_name=tname, turn=assistants, epoch=ep,
+                            )
                         sk = skill_from_read_path(tname, fp, read_tools=("read_file", "view_file"))
                         if sk:
                             hooks.skill_attempt((assistants, len(pending) - 1), sk)
@@ -382,6 +388,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 elif tname == "run_command":
                     if cmd:
                         model_tracker.record_command(cmd, tool_use_id=f"{assistants}:{len(pending) - 1}", epoch=ep)
+                        flow_tracker.record_shell_command(f"{assistants}:{len(pending) - 1}", cmd, turn=assistants, epoch=ep)
                     if re.search(r"\bgit\s+commit\b", cmd):
                         git_commits += 1
                     if re.search(r"\bgit\s+push\b", cmd):
@@ -449,11 +456,13 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 err_txt = str(rec.get("error") or rec.get("output") or rec.get("status") or "")
                 # Guard blocks and hook failures/timeouts are tracked separately from tool errors.
                 if hooks.tool_error(err_txt, tool=tname, ep=ep, turn=assistants or None, trigger=trig):
+                    flow_tracker.record_tool_result(cmd_uid, ok=False, guard_blocked=True, epoch=ep)
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
                 model_tracker.note_error()
                 model_tracker.note_command_error(cmd_uid)
+                flow_tracker.record_tool_result(cmd_uid, ok=False, epoch=ep)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -470,8 +479,10 @@ def extract_session(path, mtime=0.0, db_cache=None):
                 hooks.tool_ran()
                 model_tracker.note_command_ok(cmd_uid)
                 evidence_tracker.record_success(tname, cmd=cmd, turn=assistants)
+                flow_tracker.record_tool_result(cmd_uid, ok=True, epoch=ep)
         elif rtype == "USER_INPUT":
             prompts += 1
+            flow_tracker.note_user_prompt()
             pending = []
             pending_idx = 0
             hr = epoch_to_utc_hour(ep)
@@ -563,6 +574,7 @@ def extract_session(path, mtime=0.0, db_cache=None):
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
         "failure_evidence": evidence_tracker.to_meta(),
+        "flow": flow_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

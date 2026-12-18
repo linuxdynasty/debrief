@@ -190,8 +190,25 @@ def _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data):
     return working
 
 
-def _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=None):
+def _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=None, fd=None):
     ranked = []
+    fd = _as_dict(fd)
+    fd_kpis = _as_dict(fd.get("summary_kpis"))
+    unv_fin = max(0, safe_int(fd_kpis.get("unverified_finishes"), 0))
+    code_s = max(0, safe_int(fd_kpis.get("code_editing_sessions"), 0))
+    ver_r = fd_kpis.get("verification_rate_pct")
+    if unv_fin >= 3 and code_s >= 3 and isinstance(ver_r, (int, float)) and ver_r < 70.0:
+        ranked.append((
+            2,
+            f"{unv_fin:,} of {code_s:,} code-editing chats ended without a passing check after the last edit ({ver_r:.0f}% verified).",
+        ))
+    fg_n = max(0, safe_int(fd_kpis.get("false_green_sessions"), 0))
+    fg_r = fd_kpis.get("false_green_rate_pct")
+    if fg_n >= 1 and isinstance(fg_r, (int, float)):
+        ranked.append((
+            2,
+            f"{fg_n:,} reviewed 'achieved' {_plural(fg_n, 'chat')} ({fg_r:.0f}%) still shipped real P0/P1 PR bugs.",
+        ))
 
     # 1. Active failing / ongoing hook issues (priority 1)
     hooks_rows = [h for h in _as_list(hh.get("hooks")) if isinstance(h, dict)]
@@ -318,6 +335,12 @@ def _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=None):
 
 def _quick_win_bullets(agg, mr, has_data):
     quick_wins = []
+    # Lead with deterministic code/script upgrades before prose or model-routing changes.
+    fd_recs = [r for r in _as_list(_as_dict(agg.get("flow_determinism")).get("recommendations")) if isinstance(r, dict)]
+    for frec in fd_recs[:2]:
+        sug = _humanize_shapes(str(frec.get("suggestion") or frec.get("reason") or "").strip())
+        if sug:
+            quick_wins.append(sug)
     # Never treat observational INVESTIGATE items as model-routing escalations in quick_wins.
     mr_recs = [
         r for r in _as_list(mr.get("recommendations"))
@@ -422,7 +445,7 @@ def build_fallback_at_a_glance(agg):
 
     cards = {
         "working": _working_bullets(agg, meta, charts, by_h, diff, hh, cp, has_data),
-        "hindering": _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=meta.get("project")),
+        "hindering": _hindering_bullets(charts, by_h, hh, mr, rev, has_data, project=meta.get("project"), fd=agg.get("flow_determinism")),
         "quick_wins": _quick_win_bullets(agg, mr, has_data),
         "ambitious": _ambitious_bullets(diff, hh, mr, pf, has_data),
     }

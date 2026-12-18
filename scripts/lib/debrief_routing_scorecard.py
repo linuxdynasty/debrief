@@ -332,6 +332,8 @@ def compute_routing_scorecard(
     shape_buckets = defaultdict(lambda: {
         "sessions": 0, "tokens": 0, "tool_calls": 0, "tool_errors": 0,
         "non_path_errors": 0, "check_runs": 0, "check_failures": 0, "check_retry_loops": 0,
+        "sessions_with_check_failure": 0, "sessions_with_check_retry_loop": 0,
+        "max_session_check_failures": 0, "max_session_check_loops": 0,
         "escalations": 0, "sessions_with_escalation": 0, "side_effect_sessions": 0,
         "pr_escapes": {}, "fb_prs": 0, "fb_p0": 0, "fb_p1": 0, "fb_p2": 0,
         "outcomes": Counter(), "facets_count": 0,
@@ -553,6 +555,14 @@ def compute_routing_scorecard(
         sb["check_runs"] += c_runs
         sb["check_failures"] += c_fails
         sb["check_retry_loops"] += c_loops
+        if c_fails > 0:
+            sb["sessions_with_check_failure"] += 1
+            if c_fails > sb["max_session_check_failures"]:
+                sb["max_session_check_failures"] = c_fails
+        if c_loops > 0:
+            sb["sessions_with_check_retry_loop"] += 1
+            if c_loops > sb["max_session_check_loops"]:
+                sb["max_session_check_loops"] = c_loops
         sb["escalations"] += sess_up
         if sess_up > 0:
             sb["sessions_with_escalation"] += 1
@@ -667,6 +677,16 @@ def compute_routing_scorecard(
             "check_failures": b["check_failures"],
             "check_failure_rate": round(b["check_failures"] / float(b["check_runs"]), 4) if b["check_runs"] > 0 else 0.0,
             "check_retry_loops": b["check_retry_loops"],
+            "sessions_with_check_failure": b["sessions_with_check_failure"],
+            "sessions_with_check_retry_loop": b["sessions_with_check_retry_loop"],
+            "max_session_check_failure_share_pct": (
+                round(100.0 * b["max_session_check_failures"] / float(b["check_failures"]), 1)
+                if b["check_failures"] > 0 else 0.0
+            ),
+            "max_session_check_loop_share_pct": (
+                round(100.0 * b["max_session_check_loops"] / float(b["check_retry_loops"]), 1)
+                if b["check_retry_loops"] > 0 else 0.0
+            ),
             "escalations": b["escalations"],
             "sessions_with_escalation": b["sessions_with_escalation"],
             "pr_join_coverage": cov,

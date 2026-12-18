@@ -17,6 +17,7 @@ from html.parser import HTMLParser
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from debrief_agent_brief import build_agent_brief, format_agent_brief_markdown  # noqa: E402
 from debrief_common import safe_float, safe_int  # noqa: E402
+from debrief_evidence import _HOME_PATH_RE, _TOKEN_PREFIX_RE, _URL_USERINFO_RE  # noqa: E402
 
 _RAW_DICT_RE = re.compile(r"""\{\s*['"][A-Za-z_][A-Za-z0-9_.-]{0,63}['"]\s*:""")
 _NEG_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])-0\.0+(?![0-9])")
@@ -24,7 +25,9 @@ _SIGNED_ZERO_RE = re.compile(r"(?<![A-Za-z0-9_])[+-]0\.0+(?:%|(?![0-9.]))")
 _FACET_PROSE_RE = re.compile(r"\bfacets?\b", re.IGNORECASE)
 _SCHEMA_JARGON_RE = re.compile(
     r"(?:auto-deduplicated\s+ledger|\brun_fingerprint\b|\bdiff_from_prev\b|"
-    r"\bmissing_path_probe\b|\bby_shape_model\b|\bunchecked_side_effects\b|\bskill_metrics\b)",
+    r"\bmissing_path_probe\b|\bby_shape_model\b|\bunchecked_side_effects\b|\bskill_metrics\b|"
+    r"\blast_edit_seq\b|\blast_edit_turn\b|\blast_passing_check_turn\b|\bflow_determinism\b|"
+    r"\bfalse_green_sessions\b|\bcode_edits_confirmed\b|\bsessions_with_check_failure\b)",
     re.IGNORECASE,
 )
 _SNAP_ID_RE = re.compile(r"\bsnap-[A-Za-z0-9_-]+")
@@ -53,6 +56,7 @@ class _HtmlInspector(HTMLParser):
         self.nav_views = set()
         self.delta_strip_unchanged = None
         self.delta_metrics = {}
+        self.det_metrics = {}
         self.history_kpis = {}
         self.journey_cards = {}
         self._skip_depth = 0
@@ -94,6 +98,8 @@ class _HtmlInspector(HTMLParser):
                 "prev": amap.get("data-delta-prev"),
                 "curr": amap.get("data-delta-curr"),
             }
+        if amap.get("data-det-metric"):
+            self.det_metrics[amap["data-det-metric"]] = amap.get("data-det-value", "")
         if amap.get("data-history-kpi"):
             self._active_history_kpi = amap["data-history-kpi"]
             self._history_kpi_chunks = []
@@ -365,6 +371,8 @@ def _check_cross_section(agg, brief, brief_md, findings):
             guard_hooks.add(tgt)
         elif k == "review_escape_guard" and tgt.startswith("pre-push check (") and tgt.endswith(")"):
             escape_cats.add(tgt[len("pre-push check ("):-1])
+        elif k == "flow_promote_to_check" and tgt.startswith("deterministic check (") and tgt.endswith(")"):
+            escape_cats.add(tgt[len("deterministic check ("):-1])
     for a in p_acts:
         k, tgt = str(a.get("kind") or ""), str(a.get("target") or "").strip()
         if k == "agent_coaching" and any(tgt == f"Make {h} fire less" for h in guard_hooks):
@@ -715,7 +723,174 @@ def _check_html(agg, html, findings):
     if not hist_err:
         passed += 1
 
+    # 17. Flow Determinism DOM parity (when #section-flow-determinism is rendered).
+    fd = agg.get("flow_determinism") if isinstance(agg.get("flow_determinism"), dict) else {}
+    fd_k = fd.get("summary_kpis") if isinstance(fd.get("summary_kpis"), dict) else {}
+    if "section-flow-determinism" in insp.ids and fd_k:
+        det_dom_err = False
+        vr_agg = fd_k.get("verification_rate_pct")
+        vr_dom = insp.det_metrics.get("verification-rate")
+        if vr_agg is not None and vr_dom not in (None, ""):
+            if abs(safe_float(vr_dom, -999.0) - safe_float(vr_agg, 0.0)) > 0.15:
+                _add_finding(
+                    findings,
+                    "det_html_consistency",
+                    "html",
+                    f"Flow Determinism tile verification-rate={vr_dom!r} disagrees with aggregate {vr_agg!r}",
+                )
+                det_dom_err = True
+        rc_dom = insp.det_metrics.get("repeated-chains")
+        if rc_dom not in (None, "") and safe_int(rc_dom, -1) != safe_int(fd_k.get("repeated_chains_count"), 0):
+            _add_finding(
+                findings,
+                "det_html_consistency",
+                "html",
+                f"Flow Determinism tile repeated-chains={rc_dom!r} != {fd_k.get('repeated_chains_count')!r}",
+            )
+            det_dom_err = True
+        if not det_dom_err:
+            passed += 1
+
     return passed, parsed_brief
+
+
+def _check_flow_determinism(agg, brief, findings):
+    """Verify Flow Determinism conservation, false-green bounds, chain privacy, and brief rung ordering."""
+    passed = 0
+    fd = agg.get("flow_determinism")
+    if isinstance(fd, dict):
+        kpis = fd.get("summary_kpis") if isinstance(fd.get("summary_kpis"), dict) else {}
+        ver = fd.get("verification") if isinstance(fd.get("verification"), dict) else {}
+        fg = fd.get("false_green") if isinstance(fd.get("false_green"), dict) else {}
+
+        # 1. Verification conservation + no fabricated rate when code_editing_sessions == 0.
+        code_n = safe_int(kpis.get("code_editing_sessions"), 0)
+        ver_n = safe_int(kpis.get("verified_after_last_edit"), 0)
+        unv_n = safe_int(kpis.get("unverified_finishes"), 0)
+        vr = kpis.get("verification_rate_pct")
+        ver_err = False
+        if ver_n + unv_n != code_n:
+            _add_finding(
+                findings,
+                "det_verification_conservation",
+                "flow_determinism",
+                f"verified ({ver_n}) + unverified ({unv_n}) != code_editing_sessions ({code_n})",
+            )
+            ver_err = True
+        if code_n == 0 and vr is not None:
+            _add_finding(
+                findings,
+                "det_verification_conservation",
+                "flow_determinism",
+                f"verification_rate_pct={vr!r} must be None when code_editing_sessions == 0",
+            )
+            ver_err = True
+        elif code_n > 0 and vr is not None:
+            expected_vr = round(100.0 * ver_n / float(code_n), 1)
+            if abs(safe_float(vr, -1.0) - expected_vr) > 0.15:
+                _add_finding(
+                    findings,
+                    "det_verification_conservation",
+                    "flow_determinism",
+                    f"verification_rate_pct={vr!r} != expected {expected_vr!r}",
+                )
+                ver_err = True
+        if not ver_err:
+            passed += 1
+
+        # 2. False-green bounds & non-timing-noise strictness.
+        fg_err = False
+        jg = safe_int(fg.get("joined_green_sessions"), 0)
+        fgs = safe_int(fg.get("false_green_sessions"), 0)
+        ufg = safe_int(fg.get("unverified_false_greens"), 0)
+        wfg = safe_int(fg.get("weak_check_false_greens"), 0)
+        if fgs > jg or (ufg + wfg) > fgs:
+            _add_finding(
+                findings,
+                "det_false_green_honesty",
+                "flow_determinism",
+                f"false-green bounds violated: unverified={ufg}, weak={wfg}, false_green={fgs}, joined_green={jg}",
+            )
+            fg_err = True
+        if fg.get("status") != "available" and fg.get("false_green_rate_pct") is not None:
+            _add_finding(
+                findings,
+                "det_false_green_honesty",
+                "flow_determinism",
+                f"false_green_rate_pct={fg.get('false_green_rate_pct')!r} must be None when status={fg.get('status')!r}",
+            )
+            fg_err = True
+        rev = agg.get("review_escapes") if isinstance(agg.get("review_escapes"), dict) else {}
+        if rev and safe_int(rev.get("prs_reviewed"), 0) > 0:
+            if safe_int(rev.get("real_p0"), 0) + safe_int(rev.get("real_p1"), 0) == 0 and fgs > 0:
+                _add_finding(
+                    findings,
+                    "det_false_green_honesty",
+                    "flow_determinism",
+                    f"false_green_sessions={fgs} despite zero real P0/P1 escapes",
+                )
+                fg_err = True
+        if not fg_err:
+            passed += 1
+
+        # 3. Command-chain privacy & spread floors.
+        chain_err = False
+        for ch in (fd.get("repeated_chains") or []):
+            if not isinstance(ch, dict):
+                continue
+            cstr = str(ch.get("chain") or "")
+            if safe_int(ch.get("sessions"), 0) < 3 or safe_int(ch.get("steps"), 0) < 2:
+                _add_finding(
+                    findings,
+                    "det_threshold_honesty",
+                    "flow_determinism",
+                    f"repeated_chains entry {cstr!r} violates spread/length floor (sessions={ch.get('sessions')}, steps={ch.get('steps')})",
+                )
+                chain_err = True
+            if _TOKEN_PREFIX_RE.search(cstr) or _HOME_PATH_RE.search(cstr) or _URL_USERINFO_RE.search(cstr):
+                _add_finding(
+                    findings,
+                    "det_chain_privacy",
+                    "flow_determinism",
+                    f"repeated_chains entry leaked secret/path pattern: {cstr!r}",
+                )
+                chain_err = True
+        if not chain_err:
+            passed += 1
+
+    # 4. Brief determinism-rung ordering within priority tiers + ESCALATE spread guard.
+    ord_err = False
+    actions = (brief or {}).get("priority_actions") if isinstance(brief, dict) else []
+    prev_key = None
+    for act in (actions or []):
+        if not isinstance(act, dict) or act.get("determinism_rung") is None:
+            continue
+        cur_key = (_PRIO_RANK.get(act.get("priority"), 9), safe_int(act.get("determinism_rung"), 4))
+        if prev_key is not None and cur_key < prev_key:
+            _add_finding(
+                findings,
+                "det_brief_hierarchy",
+                "agent_brief",
+                f"priority_actions out of determinism order: {cur_key} after {prev_key} ({act.get('kind')})",
+            )
+            ord_err = True
+            break
+        prev_key = cur_key
+    mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
+    for rec in (mr.get("recommendations") or []):
+        if isinstance(rec, dict) and str(rec.get("action") or "").upper() == "ESCALATE":
+            epkt = rec.get("evidence_packet") if isinstance(rec.get("evidence_packet"), dict) else {}
+            if epkt.get("outlier_session_concentrated") is True:
+                _add_finding(
+                    findings,
+                    "det_threshold_honesty",
+                    "model_routing",
+                    f"ESCALATE emitted for outlier-concentrated target {rec.get('target')!r}",
+                )
+                ord_err = True
+    if not ord_err:
+        passed += 1
+    return passed
 
 
 def audit_report(agg, html=None, syn=None):
@@ -731,6 +906,7 @@ def audit_report(agg, html=None, syn=None):
     brief = parsed_brief if isinstance(parsed_brief, dict) else build_agent_brief(agg, syn)
     brief_md = format_agent_brief_markdown(agg, syn)
     passed += _check_cross_section(agg, brief, brief_md, findings)
+    passed += _check_flow_determinism(agg, brief, findings)
     return {
         "ok": len(findings) == 0,
         "checks_passed": passed,

@@ -26,6 +26,7 @@ from debrief_common import (
     validate_facet,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, clean_model_name, finalize_routing_meta
@@ -369,6 +370,7 @@ def extract_session(path, mtime=0.0):
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
     evidence_tracker = FailureEvidenceTracker()
+    flow_tracker = FlowTracker()
     edited_files = set()
     bash_family, skill_uses = {}, {}
     touched_files = []
@@ -418,6 +420,7 @@ def extract_session(path, mtime=0.0):
             if is_new_turn:
                 assistants += 1
                 assistant_turn += 1
+                flow_tracker.note_turn(assistant_turn)
                 if mid:
                     seen_mids.add(mid)
             if ep is not None:
@@ -508,6 +511,7 @@ def extract_session(path, mtime=0.0):
                         if fp:
                             if tname != "Read":
                                 edited_files.add(fp)
+                                flow_tracker.record_edit_attempt(uid, fp, tool_name=tname, turn=assistant_turn, epoch=ep)
                             sk = skill_from_read_path(tname, fp, read_tools=("read",))
                             if sk:
                                 if uid:
@@ -524,6 +528,7 @@ def extract_session(path, mtime=0.0):
                         cmd = str(inp.get("command") or "")
                         if cmd:
                             model_tracker.record_command(cmd, tool_use_id=uid, epoch=ep)
+                            flow_tracker.record_shell_command(uid, cmd, turn=assistant_turn, epoch=ep)
                         if uid:
                             bash_family[uid] = command_families(cmd)
                             if cmd:
@@ -567,6 +572,7 @@ def extract_session(path, mtime=0.0):
                         etxt, ep, turn=use_id_to_turn.get(tuid, assistant_turn), call_id=tuid,
                         trigger=bash_family.get(tuid) or use_id_to_tool.get(tuid, ""),
                     ):
+                        flow_tracker.record_tool_result(tuid, ok=False, guard_blocked=True, epoch=ep)
                         continue
                     hooks.tool_ran()
                     tool = use_id_to_tool.get(tuid, "unknown")
@@ -576,7 +582,9 @@ def extract_session(path, mtime=0.0):
                         hooks.skill_loaded(skill_uses.get(tuid))
                         model_tracker.note_command_ok(tuid)
                         evidence_tracker.record_success(tool, cmd=tcmd, turn=tturn)
+                        flow_tracker.record_tool_result(tuid, ok=True, epoch=ep)
                     if block.get("is_error"):
+                        flow_tracker.record_tool_result(tuid, ok=False, epoch=ep)
                         errors[tool] += 1
                         model_tracker.note_error()
                         model_tracker.note_command_error(tuid)
@@ -600,6 +608,7 @@ def extract_session(path, mtime=0.0):
             clean_u = truncate_text(user_txt, 260)
             if _is_owner_turn(rec, clean_u, has_tool_result):
                 prompts += 1
+                flow_tracker.note_user_prompt()
                 if prompts >= 2 and user_txt.strip():
                     record_interjection(interjection_reasons, interjection_by_skill, user_txt, skill_loads)
                 hr = epoch_to_utc_hour(ep)
@@ -698,6 +707,7 @@ def extract_session(path, mtime=0.0):
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
         "failure_evidence": evidence_tracker.to_meta(),
+        "flow": flow_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

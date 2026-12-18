@@ -363,17 +363,35 @@ def build_coaching_playbook(agg, health):
 
     tot_sess = max(1, safe_int(meta.get("total_sessions"), 1))
     unattr_sess = safe_int(((agg.get("skill_costs") or {}).get("unattributed") or {}).get("sessions"), 0)
+    has_configured_skills = bool(agg.get("skill_inventory") or agg.get("skill_table"))
     real_repos = [r for r in repos if r.get("repo") not in _SYNTHETIC_REPOS and r.get("unattributed_sessions", 0) > 0]
-    if unattr_sess > 0 and (100.0 * unattr_sess / tot_sess) >= 35.0:
+    fd_kpis = ((agg.get("flow_determinism") or {}).get("summary_kpis")) if isinstance(agg.get("flow_determinism"), dict) else {}
+    fd_recs = ((agg.get("flow_determinism") or {}).get("recommendations")) if isinstance(agg.get("flow_determinism"), dict) else []
+    if has_configured_skills and unattr_sess > 0 and (100.0 * unattr_sess / tot_sess) >= 35.0:
         top_r = max(real_repos, key=lambda r: r["unattributed_sessions"]) if real_repos else None
         repo_hint = f" (most often in {top_r['repo']}: {top_r['unattributed_sessions']} skill-free sessions)" if top_r else ""
         for_you.append({
             "title": "Stop repeating baseline instructions by hand",
             "evidence": f"{round(100.0 * unattr_sess / tot_sess)}% of sessions ({unattr_sess:,}/{tot_sess:,}) ran with zero skills loaded{repo_hint}.",
-            "action": "Load the relevant skill on turn 1 or add a lightweight repo overlay so you do not have to re-explain team conventions.",
+            "action": "Load the relevant skill on turn 1 or wrap repeatable repo checks into a deterministic script so you do not re-explain conventions.",
+        })
+    elif not has_configured_skills and safe_int((fd_kpis or {}).get("unverified_finishes"), 0) >= 3:
+        vr = (fd_kpis or {}).get("verification_rate_pct")
+        vr_s = f"{vr:.0f}%" if isinstance(vr, (int, float)) else "low"
+        for_you.append({
+            "title": "Finish code chats with one passing check command",
+            "evidence": f"Only {vr_s} of code-editing chats ({safe_int((fd_kpis or {}).get('verified_after_last_edit'), 0)}/{safe_int((fd_kpis or {}).get('code_editing_sessions'), 0)}) ran a passing check after the last edit.",
+            "action": "Add a single repo verify command (`make verify` or `scripts/verify.sh`) and run it before committing so verification is mechanical.",
         })
 
-    # --- FOR YOUR AGENTS (skills, rules & hooks to fix) ---
+    # --- FOR YOUR AGENTS (deterministic flows, hooks & lean skills to fix) ---
+    for frec in (fd_recs or [])[:2]:
+        if isinstance(frec, dict) and frec.get("action") in ("ADD_VERIFICATION", "SCRIPT_IT", "SHRINK_TO_CODE", "FALSE_GREEN"):
+            for_agents.append({
+                "title": f"Deterministic fix ({frec['action'].replace('_', ' ').title()}): {frec.get('target') or 'workflow'}",
+                "evidence": str(frec.get("reason") or ""),
+                "action": str(frec.get("suggestion") or ""),
+            })
     # Guard blocks are the hooks working, never friction: friction cards need a broken, looping, or slow
     # hook. The busiest guard also gets one "Make X fire less" card explaining why it fired.
     for_agents.extend(hook_coaching_cards(agg))

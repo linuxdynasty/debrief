@@ -26,6 +26,7 @@ from debrief_common import (
     ts_to_epoch,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -251,6 +252,7 @@ def extract_session(path, mtime=0.0):
     hooks = HookTracker(tracks_skill_loads=True)
     model_tracker = ModelTurnTracker()
     evidence_tracker = FailureEvidenceTracker()
+    flow_tracker = FlowTracker()
     edited_files = set()
     call_triggers, call_cmds, call_tools, call_models = {}, {}, {}, {}
     gaps = []
@@ -303,6 +305,7 @@ def extract_session(path, mtime=0.0):
                 if not text:
                     continue
                 prompts += 1
+                flow_tracker.note_user_prompt()
                 hour = epoch_to_utc_hour(ep)
                 if hour is not None:
                     msg_hours[str(hour)] += 1
@@ -324,6 +327,7 @@ def extract_session(path, mtime=0.0):
                 if isinstance(agents_model, str) and agents_model and not last_model:
                     last_model = agents_model[:60]
                 assistants += 1
+                flow_tracker.note_turn(assistants)
                 if ep is not None:
                     last_assistant_ep = ep
                 fresh_tok, out_tok, cr_tok, cw_tok = _usage_tuple(msg.get("usage"))
@@ -355,6 +359,7 @@ def extract_session(path, mtime=0.0):
                     if tool_path:
                         if tool_name.strip().lower() in ("edit", "edit_file", "write", "write_file", "patch", "apply_patch"):
                             edited_files.add(tool_path)
+                            flow_tracker.record_edit_attempt(call_id, tool_path, tool_name=tool_name.strip().lower(), turn=assistants, epoch=ep)
                         skill = skill_from_read_path(tool_name, tool_path)
                         if skill:
                             hooks.skill_attempt(str(block.get("id") or ""), skill)
@@ -392,6 +397,7 @@ def extract_session(path, mtime=0.0):
                     if isinstance(command, str):
                         if command:
                             model_tracker.record_command(command, tool_use_id=call_id, epoch=ep)
+                            flow_tracker.record_shell_command(call_id, command, turn=assistants, epoch=ep)
                         if call_id and command:
                             call_triggers[call_id] = command_families(command) or tool_name
                             call_cmds[call_id] = command
@@ -409,14 +415,17 @@ def extract_session(path, mtime=0.0):
                     hooks.tool_ran()
                     model_tracker.note_command_ok(tcid)
                     evidence_tracker.record_success(tool_name, cmd=tcmd, turn=assistants)
+                    flow_tracker.record_tool_result(tcid, ok=True, epoch=ep)
                     continue
                 text = _text_of(msg.get("content"))
                 if hooks.tool_error(text, tool=tool_name, ep=ep, turn=assistants or None, trigger=call_triggers.get(tcid, tool_name)):
+                    flow_tracker.record_tool_result(tcid, ok=False, guard_blocked=True, epoch=ep)
                     continue
                 hooks.tool_ran()
                 errors[tool_name] += 1
                 model_tracker.note_error()
                 model_tracker.note_command_error(tcid)
+                flow_tracker.record_tool_result(tcid, ok=False, epoch=ep)
                 cat = categorize_error(tool_name, text)
                 error_cats[cat] += 1
                 evidence_tracker.record_failure(
@@ -524,6 +533,7 @@ def extract_session(path, mtime=0.0):
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
         "failure_evidence": evidence_tracker.to_meta(),
+        "flow": flow_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

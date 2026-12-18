@@ -161,6 +161,9 @@ def _legacy_snapshot_signature(snap):
         kpis.get("serious_pr_bugs"),
         kpis.get("clean_prs_pct"),
         kpis.get("skills_self_loaded_pct"),
+        kpis.get("post_edit_verified_pct"),
+        kpis.get("oversized_skills_count"),
+        kpis.get("false_green_sessions"),
     )
     return (scope_key, heads, kpi_sig, rev_sig, wk_sig, recs_sig)
 
@@ -567,6 +570,14 @@ def _format_impact_from_metric(metric, status):
         return f"{fmt_plain_num(pv, 2)} → {fmt_plain_num(cv, 2)} trigger F1"
     if mname == "hook_problems_per_session":
         return f"{fmt_plain_num(pv, 2)} → {fmt_plain_num(cv, 2)} hook issues/chat"
+    if mname == "post_edit_verified_pct":
+        return f"{fmt_plain_num(pv, 0)}% → {fmt_plain_num(cv, 0)}% checks after edit"
+    if mname.startswith("chain_sessions:"):
+        return f"{fmt_plain_num(pv, 0)} → {fmt_plain_num(cv, 0)} chats improvising chain"
+    if mname.startswith("hook_retry_loops:"):
+        return f"{fmt_plain_num(pv, 0)} → {fmt_plain_num(cv, 0)} retry loops"
+    if mname == "false_green_rate_pct":
+        return f"{fmt_plain_num(pv, 0)}% → {fmt_plain_num(cv, 0)}% false-green chats"
     return f"{fmt_plain_num(pv, 2)} → {fmt_plain_num(cv, 2)}"
 
 

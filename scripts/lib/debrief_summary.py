@@ -215,6 +215,31 @@ def format_terminal_summary(
         if scope_warns:
             lines.append(f"  Scope Warn: {'; '.join(str(w) for w in scope_warns)}")
 
+    fd = agg.get("flow_determinism") or {}
+    fd_k = fd.get("summary_kpis") if isinstance(fd.get("summary_kpis"), dict) else {}
+    fd_recs = [r for r in (fd.get("recommendations") or []) if isinstance(r, dict)]
+    if isinstance(fd, dict) and (safe_int(fd_k.get("code_editing_sessions"), 0) > 0 or fd_recs or safe_int(fd_k.get("oversized_or_violated_skills_count"), 0) > 0):
+        vr = fd_k.get("verification_rate_pct")
+        vr_s = f"{vr:.1f}%" if isinstance(vr, (int, float)) else "n/a"
+        fg_r = fd_k.get("false_green_rate_pct")
+        fg_s = f"{safe_int(fd_k.get('false_green_sessions'), 0)} ({fg_r:.1f}%)" if isinstance(fg_r, (int, float)) else "n/a"
+        lines.append("")
+        lines.append("FLOW DETERMINISM (Check/Gate > Script > Hook > Skill <15 KB > Model)")
+        lines.append(
+            f"  Checks   : {vr_s} after last edit ({safe_int(fd_k.get('verified_after_last_edit'), 0)}/"
+            f"{safe_int(fd_k.get('code_editing_sessions'), 0)} code chats) | "
+            f"repeated chains: {safe_int(fd_k.get('repeated_chains_count'), 0)} | "
+            f"skills >15 KB: {safe_int(fd_k.get('oversized_skills_count'), 0)} | "
+            f"false-green: {fg_s}"
+        )
+        for rec in fd_recs[:3]:
+            act = str(rec.get("action") or "CHECK").upper()
+            tgt = str(rec.get("target") or "")
+            sug = str(rec.get("suggestion") or rec.get("reason") or "").strip()
+            if len(sug) > 130:
+                sug = sug[:127].rstrip() + "..."
+            lines.append(f"    - [{act}] {tgt} — {sug}")
+
     mr = agg.get("model_routing") or {}
     if isinstance(mr, dict) and safe_int(mr.get("sessions_analyzed"), 0) > 0:
         esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
