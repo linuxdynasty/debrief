@@ -28,6 +28,9 @@ _METRIC_MIN_MARGINS = {
     "review_timing_noise_rate": 0.05,
     "review_timing_noise_p1": 1.0,
     "skill_on_disk_bytes": 1.0,
+    "post_edit_verified_pct": 5.0,
+    "false_green_rate_pct": 5.0,
+    "repeated_chains_count": 1.0,
 }
 _EVAL_METRICS = frozenset({
     "eval_win_rate",
@@ -187,6 +190,14 @@ def _extract_kpis(agg):
     mr = agg.get("model_routing") if isinstance(agg.get("model_routing"), dict) else {}
     has_mr = safe_int(mr.get("sessions_analyzed"), 0) > 0
     mr_esc = mr.get("escalations") if isinstance(mr.get("escalations"), dict) else {}
+    fd = agg.get("flow_determinism") if isinstance(agg.get("flow_determinism"), dict) else {}
+    fd_k = fd.get("summary_kpis") if isinstance(fd.get("summary_kpis"), dict) else {}
+    has_fd = bool(fd_k) and (
+        safe_int(fd_k.get("code_editing_sessions"), 0) > 0
+        or safe_int(fd_k.get("repeated_chains_count"), 0) > 0
+        or safe_int(fd_k.get("oversized_skills_count"), 0) > 0
+        or fd_k.get("false_green_rate_pct") is not None
+    )
     return {
         "total_sessions": tot_sess,
         "top_level_sessions": top_sess,
@@ -221,6 +232,13 @@ def _extract_kpis(agg):
         "routing_escalation_rate_pct": mr_esc.get("escalation_rate_pct") if has_mr else None,
         "routing_overrouted_frontier_pct": mr.get("overrouted_frontier_pct") if has_mr else None,
         "routing_unchecked_side_effects": safe_int(mr.get("unchecked_side_effects_count"), 0) if has_mr else None,
+        "post_edit_verified_pct": fd_k.get("verification_rate_pct") if has_fd else None,
+        "code_editing_sessions": safe_int(fd_k.get("code_editing_sessions"), 0) if has_fd else None,
+        "unverified_finishes": safe_int(fd_k.get("unverified_finishes"), 0) if has_fd else None,
+        "repeated_chains_count": safe_int(fd_k.get("repeated_chains_count"), 0) if has_fd else None,
+        "oversized_skills_count": safe_int(fd_k.get("oversized_skills_count"), 0) if has_fd else None,
+        "false_green_rate_pct": fd_k.get("false_green_rate_pct") if has_fd else None,
+        "false_green_sessions": safe_int(fd_k.get("false_green_sessions"), 0) if (has_fd and fd_k.get("false_green_rate_pct") is not None) else None,
     }
 
 
@@ -464,7 +482,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             "skill": fallback_target if fallback_kind == "skill_lifecycle" else None,
         }
 
-    def add_rec(kind, action, target, summary, location=None, location_path=None):
+    def add_rec(kind, action, target, summary, location=None, location_path=None, explicit_metric=None):
         rid = _rec_id(kind, action, target)
         if rid in seen:
             return
@@ -486,9 +504,14 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             carry_over = 0
         else:
             target_sha = _file_sha256(fp) or (sm_map.get(target) or {}).get("skill_sha")
-            target_metric = _pick_target_metric(
-                action, target, sm_map, kpis, review_cat_counts=review_cat_counts, skill_bytes=sk_bytes
-            )
+            if isinstance(explicit_metric, dict):
+                target_metric = dict(explicit_metric)
+                if target_metric.get("name") == "skill_on_disk_bytes" and target_metric.get("baseline") is None:
+                    target_metric["baseline"] = sk_bytes
+            else:
+                target_metric = _pick_target_metric(
+                    action, target, sm_map, kpis, review_cat_counts=review_cat_counts, skill_bytes=sk_bytes
+                )
             carry_over = safe_int(prev_r.get("carry_over_count"), 0)
         rec_obj = {
             "rec_id": rid,
@@ -525,6 +548,36 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         )
     for item in (syn or {}).get("agents_md_additions") or []:
         add_rec("agents_rule", "add_rule", item.get("target") or "AGENTS.md", item.get("why") or item.get("snippet") or "")
+
+    fd_obj = agg.get("flow_determinism") if isinstance(agg.get("flow_determinism"), dict) else {}
+    for frec in (fd_obj.get("recommendations") or []):
+        if not isinstance(frec, dict):
+            continue
+        fact = str(frec.get("action") or "").strip().lower()
+        ftgt = str(frec.get("target") or "").strip()
+        if not fact or not ftgt:
+            continue
+        mkey = str(frec.get("metric_key") or "").strip()
+        exp_m = None
+        if mkey:
+            exp_m = {
+                "name": mkey,
+                "baseline": frec.get("metric_baseline"),
+                "direction": frec.get("metric_direction") or "min",
+                "skill": frec.get("skill"),
+                "repo": frec.get("repo") or None,
+                "category": frec.get("review_category") or None,
+                "threshold_bytes": frec.get("threshold_bytes"),
+            }
+        add_rec(
+            "flow_determinism",
+            fact,
+            ftgt,
+            frec.get("suggestion") or frec.get("reason") or "",
+            location=frec.get("location"),
+            location_path=frec.get("location_path"),
+            explicit_metric=exp_m,
+        )
 
     # Carry forward implemented_pending_data recommendations with their original baseline & pre-edit SHA
     # so they automatically verify once >=5 post-edit samples accumulate on a later run.
@@ -661,6 +714,43 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
             "post": dict(hooks_cp.get("post") or {}),
         })
 
+    determinism_metrics = None
+    if fd_obj:
+        fd_ver = fd_obj.get("verification") if isinstance(fd_obj.get("verification"), dict) else {}
+        fd_fg = fd_obj.get("false_green") if isinstance(fd_obj.get("false_green"), dict) else {}
+        by_repo_ver = {
+            str(r.get("repo")): {
+                "editing_sessions": safe_int(r.get("observable"), 0),
+                "verification_rate_pct": r.get("verified_rate_pct"),
+                "unverified": safe_int(r.get("unverified"), 0),
+            }
+            for r in (fd_ver.get("by_repo") or [])
+            if isinstance(r, dict) and r.get("repo")
+        }
+        rep_chains_map = {
+            f"{c.get('repo')}|{c.get('chain')}": {
+                "sessions": safe_int(c.get("sessions"), 0),
+                "occurrences": safe_int(c.get("occurrences"), 0),
+            }
+            for c in (fd_obj.get("repeated_chains") or [])
+            if isinstance(c, dict) and c.get("repo") and c.get("chain")
+        }
+        hook_loops_map = {
+            str(h.get("hook") or h.get("name")): safe_int(h.get("retry_loops"), 0)
+            for h in ((agg.get("hook_health") or {}).get("hooks") or [])
+            if isinstance(h, dict) and (h.get("hook") or h.get("name"))
+        }
+        determinism_metrics = {
+            "by_repo_verification": by_repo_ver,
+            "repeated_chains": rep_chains_map,
+            "hook_retry_loops": hook_loops_map,
+            "false_green": {
+                "joined_green": safe_int(fd_fg.get("joined_green_sessions"), 0),
+                "false_green": safe_int(fd_fg.get("false_green_sessions"), 0),
+                "rate_pct": fd_fg.get("false_green_rate_pct"),
+            },
+        }
+
     snap_payload = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "snapshot_id": sid,
@@ -673,6 +763,7 @@ def build_snapshot(agg, syn=None, repo_paths=None, skills_dirs=None, snapshot_id
         "review_cat_counts": review_cat_counts,
         "serious_pr_bugs_by_repo": serious_pr_bugs_by_repo,
         "review_summary": review_summary,
+        "determinism_metrics": determinism_metrics,
         "radar": radar,
         "pareto_hv": pareto_hv,
         "pareto_portfolio_hv": pareto_portfolio_hv,
@@ -849,6 +940,44 @@ def _verify_recommendation(
             curr_v = 0 if base_v is not None else None
         sample_n = 1
         noise = 0.0
+    elif mname == "post_edit_verified_pct":
+        det_m = curr_snap.get("determinism_metrics") if isinstance(curr_snap.get("determinism_metrics"), dict) else {}
+        tm_repo = str(tm.get("repo") or "").strip()
+        if tm_repo and isinstance(det_m.get("by_repo_verification"), dict) and tm_repo in det_m["by_repo_verification"]:
+            rv = det_m["by_repo_verification"][tm_repo]
+            curr_v = rv.get("verification_rate_pct")
+            sample_n = safe_int(rv.get("editing_sessions"), 0)
+        else:
+            curr_v = (curr_snap.get("kpis") or {}).get("post_edit_verified_pct")
+            sample_n = safe_int((curr_snap.get("kpis") or {}).get("code_editing_sessions"), 0)
+        noise = 0.0
+    elif isinstance(mname, str) and mname.startswith("chain_sessions:"):
+        ckey = mname.split(":", 1)[1]
+        det_m = curr_snap.get("determinism_metrics") if isinstance(curr_snap.get("determinism_metrics"), dict) else {}
+        rc_map = det_m.get("repeated_chains") if isinstance(det_m.get("repeated_chains"), dict) else {}
+        if ckey in rc_map:
+            curr_v = safe_int((rc_map[ckey] or {}).get("sessions"), 0)
+        elif det_m:
+            curr_v = 0
+        else:
+            curr_v = None
+        kpis_curr = curr_snap.get("kpis") or {}
+        sample_n = safe_int(kpis_curr.get("top_level_sessions"), safe_int(kpis_curr.get("total_sessions"), 0))
+        noise = 0.0
+    elif isinstance(mname, str) and mname.startswith("hook_retry_loops:"):
+        hkey = mname.split(":", 1)[1]
+        det_m = curr_snap.get("determinism_metrics") if isinstance(curr_snap.get("determinism_metrics"), dict) else {}
+        hl_map = det_m.get("hook_retry_loops") if isinstance(det_m.get("hook_retry_loops"), dict) else {}
+        curr_v = safe_int(hl_map.get(hkey), 0) if det_m else None
+        kpis_curr = curr_snap.get("kpis") or {}
+        sample_n = safe_int(kpis_curr.get("top_level_sessions"), safe_int(kpis_curr.get("total_sessions"), 0))
+        noise = 0.0
+    elif mname == "false_green_rate_pct":
+        det_m = curr_snap.get("determinism_metrics") if isinstance(curr_snap.get("determinism_metrics"), dict) else {}
+        fg_m = det_m.get("false_green") if isinstance(det_m.get("false_green"), dict) else {}
+        curr_v = fg_m.get("rate_pct") if fg_m else (curr_snap.get("kpis") or {}).get("false_green_rate_pct")
+        sample_n = safe_int(fg_m.get("joined_green"), 0) if fg_m else 0
+        noise = 0.0
     elif is_review_cat:
         cat_k = tm.get("category") or mname.split(":", 1)[1]
         curr_cats = curr_snap.get("review_cat_counts")
@@ -927,18 +1056,32 @@ def _verify_recommendation(
         metric_delta = round(float(curr_v) - float(base_v), 4)
         if mname == "overhead_per_load":
             base_margin = max(1000.0, abs(float(base_v)) * 0.05)
+        elif mname == "skill_on_disk_bytes" and tm.get("threshold_bytes") is not None:
+            thresh_b = safe_float(tm.get("threshold_bytes"), 15000.0)
+            improved = (float(curr_v) <= thresh_b) and (float(base_v) - float(curr_v) >= 1.0)
+            base_margin = None
+        elif isinstance(mname, str) and mname.startswith("chain_sessions:"):
+            improved = (float(curr_v) == 0.0 and float(base_v) > 0.0) or ((float(base_v) - float(curr_v)) >= 2.0)
+            base_margin = None
+        elif isinstance(mname, str) and mname.startswith("hook_retry_loops:"):
+            improved = (float(curr_v) == 0.0 and float(base_v) > 0.0) or ((float(base_v) - float(curr_v)) >= 2.0)
+            base_margin = None
+        elif mname == "false_green_rate_pct":
+            improved = (float(curr_v) == 0.0 and float(base_v) > 0.0) or ((float(base_v) - float(curr_v)) >= 5.0)
+            base_margin = None
         elif is_review_cat_rate:
             base_margin = 0.05
         elif is_review_cat:
             base_margin = 1.0
         else:
             base_margin = _METRIC_MIN_MARGINS.get(mname, 0.05)
-        margin = max(noise, base_margin)
-        diff_val = (float(curr_v) - float(base_v)) if direction == "max" else (float(base_v) - float(curr_v))
-        if noise > 0 and margin == noise:
-            improved = diff_val > margin
-        else:
-            improved = round(diff_val, 6) >= margin
+        if base_margin is not None:
+            margin = max(noise, base_margin)
+            diff_val = (float(curr_v) - float(base_v)) if direction == "max" else (float(base_v) - float(curr_v))
+            if noise > 0 and margin == noise:
+                improved = diff_val > margin
+            else:
+                improved = round(diff_val, 6) >= margin
 
     prev_carry = safe_int(rec.get("carry_over_count"), 0)
     if changed:
@@ -1057,6 +1200,10 @@ def diff_snapshots(prev_snap, curr_snap, repo_paths=None, skills_dirs=None):
         ("review_prs_reviewed", "max"),
         ("serious_pr_bugs", "min"),
         ("clean_prs_pct", "max"),
+        ("post_edit_verified_pct", "max"),
+        ("repeated_chains_count", "min"),
+        ("oversized_skills_count", "min"),
+        ("false_green_rate_pct", "min"),
     )
     kpi_deltas = {name: _kpi_delta(pk.get(name), ck.get(name), d) for name, d in kpi_specs}
     kpi_deltas["errors_per_chat"] = _kpi_delta(_epc(pk), _epc(ck), "min")

@@ -30,6 +30,7 @@ from debrief_diff import (  # noqa: E402
 from debrief_history import build_history_model  # noqa: E402
 from debrief_pareto import render_pareto_card  # noqa: E402
 from debrief_radar import render_diff_accountability_card, render_radar_card  # noqa: E402
+from debrief_render_flow import render_flow_determinism_card  # noqa: E402
 from debrief_render_history import (  # noqa: E402
     render_delta_strip,
     render_history_masthead,
@@ -514,6 +515,7 @@ def render_html(agg, syn=None, reports_dir=None, snapshots=None, history=None, c
     ov_sess = safe_int(ov.get("sessions_involved"), 0)
     ov_pct = safe_int(ov.get("pct_of_messages"), 0)
     agent_brief_json = _safe_js_json(build_agent_brief(agg, syn))
+    flow_card_html = render_flow_determinism_card(agg)
     routing_card_html = render_model_routing_card(agg)
     review_card_html = render_review_escapes_card(agg)
     coaching_html = render_coaching_playbook_card(agg)
@@ -678,7 +680,7 @@ def render_html(agg, syn=None, reports_dir=None, snapshots=None, history=None, c
     <div class="group-body">
       {render_radar_card(agg)}
       {render_diff_accountability_card(agg)}
-      {render_changepoint_card(agg)}
+      {render_changepoint_card(agg)}{("" if not flow_card_html else "\n      " + flow_card_html)}
       {render_session_health_section(agg)}{("" if not routing_card_html else "\n      " + routing_card_html)}
     </div>
   </details>

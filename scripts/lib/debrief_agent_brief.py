@@ -101,7 +101,36 @@ def build_agent_brief(agg, syn=None):
         hits = [orig for lk, orig in known_repos.items() if len(lk) >= 3 and (f"{lk}-" in low or f"/{lk}" in low)]
         return hits[0] if len(set(hits)) == 1 else ""
 
-    def _add_action(priority, kind, target, evidence, action, repo=""):
+    _KIND_RUNG = {
+        "flow_add_verification": 1,
+        "flow_false_green": 1,
+        "flow_promote_to_check": 1,
+        "model_routing_add_check": 1,
+        "review_escape_guard": 1,
+        "pareto_regression": 1,
+        "flow_script_it": 2,
+        "flow_shrink_to_code": 2,
+        "hook_repair": 3,
+        "guard_upstream_fix": 3,
+        "skill_create_hook": 3,
+        "rule_addition": 4,
+        "agent_coaching": 4,
+        "skill_modify": 4,
+        "skill_create": 4,
+        "skill_remove": 4,
+        "model_routing_escalate": 5,
+        "model_routing_investigate": 5,
+        "model_routing_downgrade": 5,
+    }
+    _RUNG_LABEL = {
+        1: "L1 Check/Gate",
+        2: "L2 Script/Code",
+        3: "L3 Hook Guard",
+        4: "L4 Skill/Rules",
+        5: "L5 Model Tier",
+    }
+
+    def _add_action(priority, kind, target, evidence, action, repo="", rung=None):
         tgt, act = str(target or "").strip(), str(action or "").strip()
         if not tgt or not act:
             return
@@ -109,10 +138,46 @@ def build_agent_brief(agg, syn=None):
         if dedupe_key in seen:
             return
         seen.add(dedupe_key)
-        item = {"priority": priority, "kind": kind, "target": tgt, "evidence": str(evidence or "").strip(), "action": act}
+        eff_rung = safe_int(rung, _KIND_RUNG.get(kind, 4)) if rung is not None else _KIND_RUNG.get(kind, 4)
+        item = {
+            "priority": priority,
+            "kind": kind,
+            "determinism_rung": eff_rung,
+            "determinism_rung_label": _RUNG_LABEL.get(eff_rung, "L4 Skill/Rules"),
+            "target": tgt,
+            "evidence": str(evidence or "").strip(),
+            "action": act,
+        }
         if str(repo or "").strip():
             item["repo"] = str(repo).strip()
         priority_actions.append(item)
+
+    # Flow Determinism actions (Layer 1-2: checks, scripts, hook/failure promotions, skill shrinking, false-green).
+    # PR-category checks are emitted below by review_escape_guard (Layer 1, with per-category repo + PR refs).
+    fd = agg.get("flow_determinism") if isinstance(agg.get("flow_determinism"), dict) else {}
+    fd_recs = [r for r in (fd.get("recommendations") or []) if isinstance(r, dict)]
+    promoted_hooks = set()
+    shrunk_skills = set()
+    for frec in fd_recs:
+        fact = str(frec.get("action") or "").strip().lower()
+        if not fact:
+            continue
+        if fact == "promote_to_check" and frec.get("review_category") and safe_int(rev.get("prs_reviewed"), 0) > 0:
+            continue
+        fkind = f"flow_{fact}"
+        if fact == "promote_to_check" and frec.get("hook_name"):
+            promoted_hooks.add(str(frec.get("hook_name")).strip())
+        if fact == "shrink_to_code" and frec.get("skill"):
+            shrunk_skills.add(str(frec.get("skill")).strip())
+        _add_action(
+            str(frec.get("priority") or "P2"),
+            fkind,
+            frec.get("target") or frec.get("repo") or "workflow",
+            frec.get("reason") or "",
+            frec.get("suggestion") or "",
+            repo=str(frec.get("repo") or ""),
+            rung=frec.get("rung"),
+        )
 
     # P0: Pareto HEAD regressions + hooks still actively failing now.
     for reg in pareto.get("head_regressions") or []:
@@ -136,11 +201,13 @@ def build_agent_brief(agg, syn=None):
         if isinstance(hh.get("explanations"), list)
         else hook_explanations(hh, rows=hooks_rows)
     )
-    explained_hooks = set()
+    explained_hooks = set(promoted_hooks)
     for ex in explained[:3]:
         sugs = [str(s).strip() for s in (ex.get("suggestions") or []) if str(s).strip()]
         if sugs:
             hook_name = str(ex.get("hook") or "").strip()
+            if hook_name and hook_name in promoted_hooks:
+                continue
             if hook_name:
                 explained_hooks.add(hook_name)
             g_repo = _infer_guard_repo(f"{ex.get('because') or ''} {' '.join(sugs[:2])}")
@@ -236,6 +303,8 @@ def build_agent_brief(agg, syn=None):
         if isinstance(rec, dict):
             tgt = str(rec.get("target") or "")
             if tgt in emitted_escape_targets or tgt == "pre-push guard (general)":
+                continue
+            if str(rec.get("action") or "modify").lower() == "modify" and tgt in shrunk_skills:
                 continue
             ev_txt = str(rec.get("reason") or "").strip()
             proof = _format_failure_proof(rec.get("evidence_failures"), limit=2)
@@ -344,10 +413,38 @@ def build_agent_brief(agg, syn=None):
                 "silent_miss_rate_pct": safe_float(sh_aud.get("silent_miss_rate_pct"), 0.0),
             }
 
-    priority_actions.sort(key=lambda a: {"P0": 0, "P1": 1, "P2": 2}.get(a.get("priority"), 9))
+    flow_brief = None
+    fd_kpis = fd.get("summary_kpis") if isinstance(fd.get("summary_kpis"), dict) else {}
+    fd_ver = fd.get("verification") if isinstance(fd.get("verification"), dict) else {}
+    fd_ec = fd_ver.get("escape_correlation") if isinstance(fd_ver.get("escape_correlation"), dict) else {}
+    if safe_int(fd_kpis.get("code_editing_sessions"), 0) > 0 or fd_recs or safe_int(fd_kpis.get("oversized_or_violated_skills_count"), 0) > 0:
+        flow_brief = {
+            "verification_rate_pct": fd_kpis.get("verification_rate_pct"),
+            "code_editing_sessions": safe_int(fd_kpis.get("code_editing_sessions"), 0),
+            "verified_after_last_edit": safe_int(fd_kpis.get("verified_after_last_edit"), 0),
+            "unverified_finishes": safe_int(fd_kpis.get("unverified_finishes"), 0),
+            "unverified_pr_escape_rate_pct": fd_ec.get("unverified_escape_rate_pct"),
+            "verified_pr_escape_rate_pct": fd_ec.get("verified_escape_rate_pct"),
+            "repeated_chains_count": safe_int(fd_kpis.get("repeated_chains_count"), 0),
+            "oversized_skills_count": safe_int(fd_kpis.get("oversized_skills_count"), 0),
+            "false_green_sessions": safe_int(fd_kpis.get("false_green_sessions"), 0),
+            "false_green_rate_pct": fd_kpis.get("false_green_rate_pct"),
+            "unverified_false_greens": safe_int(fd_kpis.get("unverified_false_greens"), 0),
+            "weak_check_false_greens": safe_int(fd_kpis.get("weak_check_false_greens"), 0),
+        }
+
+    priority_actions.sort(
+        key=lambda a: (
+            {"P0": 0, "P1": 1, "P2": 2}.get(a.get("priority"), 9),
+            safe_int(a.get("determinism_rung"), 4),
+        )
+    )
     raw_harnesses = meta.get("harnesses") if isinstance(meta.get("harnesses"), list) and meta.get("harnesses") else sorted(by_h.keys())
     out = {
         "schema_version": 1,
+        "determinism_hierarchy": [
+            "code_check_ci_gate", "script_make_target", "hook_guard", "skill_or_agents_prose", "model_escalation"
+        ],
         "window": {
             "from": meta.get("from"),
             "to": meta.get("to"),
@@ -379,6 +476,8 @@ def build_agent_brief(agg, syn=None):
         "friction_remediations": friction_rems,
         "not_tracked": list(agg.get("not_tracked") or []),
     }
+    if flow_brief is not None:
+        out["flow_determinism"] = flow_brief
     if routing_brief is not None:
         out["model_routing"] = routing_brief
     return out
@@ -404,6 +503,7 @@ def format_agent_brief_markdown(agg, syn=None):
             f"{cov['tool_calls']:,} tool calls | {cov['errors']:,} errors ({cov['errors_per_session']:.2f}/sess) | "
             f"cache hit {cache_s}"
         ),
+        "- **Determinism Order:** Fix at the lowest layer first — Check/CI Gate > Script/Make Target > Hook Guard > Skill/Rules (<15 KB) > Model Tier.",
     ]
 
     if b["scope_warnings"]:
@@ -424,7 +524,22 @@ def format_agent_brief_markdown(agg, syn=None):
         for a in b["priority_actions"]:
             ev = f" — *Evidence:* {a['evidence']}" if a["evidence"] else ""
             r_tag = f" [repo: {a['repo']}]" if (a.get("repo") and not w.get("project")) else ""
-            lines.append(f"- [ ] **[{a['priority']} · {a['kind']}]{r_tag} `{a['target']}`**: {a['action']}{ev}")
+            rung_tag = f" ({a['determinism_rung_label']})" if a.get("determinism_rung_label") else ""
+            lines.append(f"- [ ] **[{a['priority']} · {a['kind']}]{r_tag} `{a['target']}`**{rung_tag}: {a['action']}{ev}")
+
+    fb = b.get("flow_determinism")
+    if fb:
+        vr_s = f"{fb['verification_rate_pct']:.1f}%" if fb.get("verification_rate_pct") is not None else "n/a"
+        fg_s = f"{fb['false_green_sessions']} ({fb['false_green_rate_pct']:.1f}%)" if fb.get("false_green_rate_pct") is not None else "n/a"
+        lines.extend([
+            "",
+            "## Flow Determinism",
+            (
+                f"- **Checks After Last Edit:** {vr_s} ({fb['verified_after_last_edit']}/{fb['code_editing_sessions']} code chats, "
+                f"{fb['unverified_finishes']} unverified) | **Repeated Chains:** {fb['repeated_chains_count']} | "
+                f"**Oversized Skills (>15 KB):** {fb['oversized_skills_count']} | **False-Green Chats:** {fg_s}"
+            ),
+        ])
 
     hh = b.get("hook_health")
     if hh and hh.get("summary"):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/tests/test-debrief-evidence.sh — Wave D1 deterministic failure evidence
 # capture, secret/path redaction, Hook Blocked categorization, SKILL.md frontmatter
-# + hook-guard inventory, all-7 extractors (META_SCHEMA_VERSION == 13), and aggregate rollup.
+# + hook-guard inventory, all-7 extractors (META_SCHEMA_VERSION == 14), and aggregate rollup.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -229,14 +229,14 @@ else
 	no "secret/path redaction, error reason sanitization, and command pattern normalization"
 fi
 
-# 2. categorize_error Hook Blocked phrases + META_SCHEMA_VERSION == 13.
+# 2. categorize_error Hook Blocked phrases + META_SCHEMA_VERSION == 14.
 if python3 -B - "${LIB}" <<'PYEOF'
 import sys
 
 sys.path.insert(0, sys.argv[1])
 from debrief_common import META_SCHEMA_VERSION, categorize_error
 
-assert META_SCHEMA_VERSION == 13, META_SCHEMA_VERSION
+assert META_SCHEMA_VERSION == 14, META_SCHEMA_VERSION
 
 hook_msgs = [
     ("edit_file", "tool call denied by pre-tool hook: BLOCKED (auto-hook): load skill golang-engineering"),
@@ -268,9 +268,9 @@ assert categorize_error("Bash", "Operation rejected by user") == "User Rejected"
 assert categorize_error("read_file", "ENOENT: no such file or directory") == "File Not Found"
 PYEOF
 then
-	ok "categorize_error classifies Antigravity/generic hook blocks as Hook Blocked and META_SCHEMA_VERSION == 13"
+	ok "categorize_error classifies Antigravity/generic hook blocks as Hook Blocked and META_SCHEMA_VERSION == 14"
 else
-	no "categorize_error classifies Antigravity/generic hook blocks as Hook Blocked and META_SCHEMA_VERSION == 13"
+	no "categorize_error classifies Antigravity/generic hook blocks as Hook Blocked and META_SCHEMA_VERSION == 14"
 fi
 
 # 3. FailureEvidenceTracker recovery tracking + rollup_failure_evidence multi-model & skill attribution.
@@ -634,7 +634,7 @@ with open(agy_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_agy, _ = ex_agy.extract_session(agy_p, 1796119212.0)
-assert m_agy["meta_version"] == 13, m_agy["meta_version"]
+assert m_agy["meta_version"] == 14, m_agy["meta_version"]
 assert m_agy["non_path_errors"] == 2, m_agy  # ONLY run_command + edit_file; BOTH hook blocks excluded!
 assert sum(m_agy["hook_blocks"].values()) == 1, m_agy["hook_blocks"]
 agy_ev = {(e["tool"], e["command"]): e for e in m_agy["failure_evidence"]}
@@ -669,7 +669,7 @@ with open(cl_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_cl, _ = ex_claude.extract_session(cl_p, 1796122806.0)
-assert m_cl["meta_version"] == 13 and len(m_cl["failure_evidence"]) == 1, m_cl
+assert m_cl["meta_version"] == 14 and len(m_cl["failure_evidence"]) == 1, m_cl
 assert m_cl["failure_evidence"][0]["command"] == "pytest tests/test_a.py"
 assert m_cl["failure_evidence"][0]["recovered"] == 1
 assert m_cl["failure_evidence"][0]["models"] == {"claude-sonnet-4-5": 1}
@@ -692,7 +692,7 @@ with open(cx_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_cx, _ = ex_codex.extract_session(cx_p, 1796126403.0)
-assert m_cx["meta_version"] == 13 and len(m_cx["failure_evidence"]) == 1, m_cx
+assert m_cx["meta_version"] == 14 and len(m_cx["failure_evidence"]) == 1, m_cx
 assert m_cx["failure_evidence"][0]["command"] == "cargo test --lib" and m_cx["failure_evidence"][0]["recovered"] == 0
 metas.append(m_cx)
 
@@ -718,7 +718,7 @@ con.execute("INSERT INTO session_message VALUES ('oc-d1', 2, 'assistant', 179613
 con.commit()
 con.close()
 m_oc, _ = ex_oc.extract_session(f"{oc_db}#v2:oc-d1", 1796130010.0)
-assert m_oc["meta_version"] == 13 and len(m_oc["failure_evidence"]) == 2, m_oc
+assert m_oc["meta_version"] == 14 and len(m_oc["failure_evidence"]) == 2, m_oc
 oc_ev = {e["command"]: e for e in m_oc["failure_evidence"]}
 assert oc_ev["npm test"]["recovered"] == 1, oc_ev
 assert oc_ev["npm run lint"]["recovered"] == 0, oc_ev
@@ -739,7 +739,7 @@ with open(mu_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_mu, _ = ex_muse.extract_session(mu_p, 1796133603.0)
-assert m_mu["meta_version"] == 13 and len(m_mu["failure_evidence"]) == 1, m_mu
+assert m_mu["meta_version"] == 14 and len(m_mu["failure_evidence"]) == 1, m_mu
 assert m_mu["failure_evidence"][0]["command"] == "make lint" and m_mu["failure_evidence"][0]["recovered"] == 0
 metas.append(m_mu)
 
@@ -758,7 +758,7 @@ with open(cur_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_cur, _ = ex_cursor.extract_session(cur_p, 1796137202.0)
-assert m_cur["meta_version"] == 13 and len(m_cur["failure_evidence"]) == 1, m_cur
+assert m_cur["meta_version"] == 14 and len(m_cur["failure_evidence"]) == 1, m_cur
 assert m_cur["failure_evidence"][0]["command"] == "npx vitest run"
 metas.append(m_cur)
 
@@ -780,7 +780,7 @@ with open(pi_p, "w", encoding="utf-8") as fh:
     ]:
         fh.write(json.dumps(rec) + "\n")
 m_pi, _ = ex_pi.extract_session(pi_p, 1796140802.0)
-assert m_pi["meta_version"] == 13 and len(m_pi["failure_evidence"]) == 1, m_pi
+assert m_pi["meta_version"] == 14 and len(m_pi["failure_evidence"]) == 1, m_pi
 assert m_pi["failure_evidence"][0]["command"] == "ruff check ."
 metas.append(m_pi)
 
@@ -788,9 +788,9 @@ for m in metas:
     atomic_write_json(os.path.join(meta_dir, safe_key(m["harness"], m["id"]) + ".json"), m)
 PYEOF
 then
-	ok "all 7 extractors emit meta_version 13, redacted failure_evidence, recovery tracking, and Hook Blocked exclusions"
+	ok "all 7 extractors emit meta_version 14, redacted failure_evidence, recovery tracking, and Hook Blocked exclusions"
 else
-	no "all 7 extractors emit meta_version 13, redacted failure_evidence, recovery tracking, and Hook Blocked exclusions"
+	no "all 7 extractors emit meta_version 14, redacted failure_evidence, recovery tracking, and Hook Blocked exclusions"
 fi
 
 # 6. debrief aggregate emits failure_evidence and skill_inventory with hook-guard cross-reference.

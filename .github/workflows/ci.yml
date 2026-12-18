@@ -23,6 +23,11 @@ jobs:
             scripts/tests/*.sh
       - name: Check JS report asset syntax
         run: node --check scripts/assets/report.js
+      - name: Check SKILL.md byte budget (<= 15000 B)
+        run: |
+          bytes="$(wc -c < skills/debrief/SKILL.md | tr -d ' ')"
+          echo "skills/debrief/SKILL.md: ${bytes} bytes"
+          test "${bytes}" -le 15000
       - name: Run full test suite
         run: npm test
       - name: Verify packed npm tarball contents and CLI smoke test
@@ -51,12 +56,14 @@ jobs:
             "scripts/lib/debrief_audit.py"
             "scripts/lib/debrief_briefing.py"
             "scripts/lib/debrief_evidence.py"
+            "scripts/lib/debrief_flow.py"
             "scripts/lib/debrief_format.py"
             "scripts/lib/debrief_history.py"
             "scripts/lib/debrief_html_assets.py"
             "scripts/lib/debrief_pipeline.py"
             "scripts/lib/debrief_meta_index.py"
             "scripts/lib/debrief_render.py"
+            "scripts/lib/debrief_render_flow.py"
             "scripts/lib/debrief_render_history.py"
             "scripts/lib/debrief_render_pareto.py"
             "scripts/lib/debrief_repos.py"
@@ -68,6 +75,8 @@ jobs:
             "scripts/lib/debrief_routing_recs.py"
             "scripts/lib/debrief_side_effects.py"
             "skills/debrief/SKILL.md"
+            "skills/debrief/references/cli-options-and-joins.md"
+            "skills/debrief/references/diagnosis-and-hook-guide.md"
             "hooks/hooks.json"
             "hooks/lib/telemetry-events.sh"
             "hooks/skill-loaded.sh"

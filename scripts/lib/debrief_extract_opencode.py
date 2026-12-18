@@ -24,6 +24,7 @@ from debrief_common import (
     ts_to_epoch,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -157,11 +158,14 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
             st["skill_loads"].add(sk)
             st["skill_first_turn"].setdefault(sk, max(1, st["assistants"]))
 
+    edit_fp = ""
     for key in ("filePath", "file_path", "path", "Path", "target_file"):
         fp = inp.get(key)
         if isinstance(fp, str) and fp.strip():
             if low_t in ("edit", "edit_file", "write", "write_file", "multiedit", "apply_patch", "patch"):
                 st["edited_files"].add(fp.strip())
+                if not edit_fp:
+                    edit_fp = fp.strip()
             sk = skill_from_read_path(tname, fp, read_tools=("read", "read_file", "view_file"))
             if sk:
                 if done:
@@ -197,16 +201,26 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
     err_val = state.get("error")
     cmd_str = cmd if isinstance(cmd, str) else ""
     cur_mdl = st["model_tracker"].active_model() or st["last_model"] or st["fallback_model"] or ""
+    flow_turn = st.get("flow_turn") or st["assistants"] or 1
+    non_terminal = status in ("pending", "running", "cancelled", "canceled", "aborted")
     if status == "error" or err_val:
         err_txt = str(err_val or state.get("output") or status)
         trig = (command_families(cmd_str) or tname) if cmd_str else tname
         if st["hooks"].tool_error(err_txt, tool=tname, ep=ep, turn=turn, trigger=trig):
+            if edit_fp:
+                st["flow_tracker"].record_inline_edit(edit_fp, ok=False, tool_name=low_t, turn=flow_turn, epoch=ep, guard_blocked=True)
+            if cmd_str:
+                st["flow_tracker"].record_inline_shell(cmd_str, ok=False, turn=flow_turn, epoch=ep, guard_blocked=True)
             return
         st["hooks"].tool_ran()
         st["errors"][tname] += 1
         st["model_tracker"].note_error()
         if cmd_uid:
             st["model_tracker"].note_command_error(cmd_uid)
+        if edit_fp:
+            st["flow_tracker"].record_inline_edit(edit_fp, ok=False, tool_name=low_t, turn=flow_turn, epoch=ep)
+        if cmd_str:
+            st["flow_tracker"].record_inline_shell(cmd_str, ok=False, turn=flow_turn, epoch=ep)
         if st["skill_loads"]:
             share = 1.0 / float(len(st["skill_loads"]))
             for sk in st["skill_loads"]:
@@ -220,14 +234,19 @@ def _handle_tool_call(tname, state, st, ep=None, turn=None):
             st["error_samples"].append(f"{tname}: {truncate_text(err_txt, 140)}")
     else:
         st["hooks"].tool_ran()
-        if cmd_uid:
-            st["model_tracker"].note_command_ok(cmd_uid)
-        if status not in ("pending", "running", "cancelled", "canceled", "aborted"):
+        if not non_terminal:
+            if cmd_uid:
+                st["model_tracker"].note_command_ok(cmd_uid)
+            if edit_fp:
+                st["flow_tracker"].record_inline_edit(edit_fp, ok=True, tool_name=low_t, turn=flow_turn, epoch=ep)
+            if cmd_str:
+                st["flow_tracker"].record_inline_shell(cmd_str, ok=True, turn=flow_turn, epoch=ep)
             st["evidence_tracker"].record_success(tname, cmd=cmd_str, turn=st["assistants"])
 
 
 def _record_user_prompt(txt, ep, st):
     st["prompts"] += 1
+    st["flow_tracker"].note_user_prompt()
     hr = epoch_to_utc_hour(ep)
     if hr is not None:
         st["msg_hours"][str(hr)] += 1
@@ -302,6 +321,8 @@ def _extract_v2(con, sid, st):
             st["hooks"].note_compaction()
         elif mtype == "assistant":
             st["assistants"] += 1
+            st["flow_turn"] = st["assistants"]
+            st["flow_tracker"].note_turn(st["flow_turn"])
             if ep is not None:
                 st["last_assistant_ep"] = ep
             mname = _extract_model_name(obj.get("model"))
@@ -387,6 +408,7 @@ def _extract_v1(con, sid, st):
             if cur_m:
                 v1_asst_models.append(cur_m)
     seen_user_msgs = set()
+    v1_turn_by_mid = {}
     for mid, t_crt, raw in con.execute(
         "SELECT message_id, time_created, data FROM part WHERE session_id = ? ORDER BY time_created ASC, rowid ASC",
         (sid,),
@@ -400,8 +422,13 @@ def _extract_v1(con, sid, st):
             continue
         ptype = obj.get("type")
         role, mep = msg_roles.get(mid, ("", ep))
-        if role == "assistant" and msg_models.get(mid):
-            st["model_tracker"].set_model(msg_models[mid])
+        if role == "assistant":
+            if mid not in v1_turn_by_mid:
+                v1_turn_by_mid[mid] = len(v1_turn_by_mid) + 1
+            st["flow_turn"] = v1_turn_by_mid[mid]
+            st["flow_tracker"].note_turn(st["flow_turn"])
+            if msg_models.get(mid):
+                st["model_tracker"].set_model(msg_models[mid])
         if ptype == "text" and isinstance(obj.get("text"), str) and obj["text"].strip():
             if role == "user" and mid not in seen_user_msgs:
                 seen_user_msgs.add(mid)
@@ -453,6 +480,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "post_err": defaultdict(float), "saw_step_tokens": False, "row_tokens": (0, 0, 0, 0),
         "hooks": HookTracker(tracks_skill_loads=True),
         "model_tracker": ModelTurnTracker(), "evidence_tracker": FailureEvidenceTracker(),
+        "flow_tracker": FlowTracker(), "flow_turn": 0,
         "edited_files": set(),
     }
     con = None
@@ -539,6 +567,7 @@ def extract_session(ref, mtime=0.0, db_cache=None):
         "interjection_reasons": dict(st["interjection_reasons"]),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(st["interjection_by_skill"]),
         "failure_evidence": st["evidence_tracker"].to_meta(),
+        "flow": st["flow_tracker"].to_meta(),
     }
     meta.update(routing_meta)
     digest = {

@@ -23,7 +23,8 @@ _HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _BAD_BRANCH_CHARS_RE = re.compile(r"[\s$`|;&<>()*?{}\[\]'\"\\]")
 _VAR_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _TEST_SCRIPT_RE = re.compile(
-    r"(?:^|/)(?:scripts/)?(?:run-tests\.sh|tests/test-[A-Za-z0-9._-]+\.sh|test-[A-Za-z0-9._-]+\.sh)$"
+    r"(?:^|/)(?:scripts/)?(?:run-tests\.sh|tests/test-[A-Za-z0-9._-]+\.(?:sh|py|mjs)|"
+    r"(?:test|verify|check|lint|validate)-[A-Za-z0-9._-]+\.(?:sh|py|mjs)|lint\.(?:sh|py|mjs))$"
 )
 
 _GIT_GLOBAL_VAL_FLAGS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"})
@@ -71,7 +72,8 @@ _DIRECT_BIN_CHECKS = {
 }
 _PY_MOD_CHECKS = {
     "pytest": "test", "unittest": "test", "ruff": "lint", "flake8": "lint",
-    "pylint": "lint", "mypy": "typecheck", "pyright": "typecheck", "pyre": "typecheck", "jsonschema": "schema",
+    "pylint": "lint", "mypy": "typecheck", "pyright": "typecheck", "pyre": "typecheck",
+    "jsonschema": "schema", "py_compile": "syntax",
 }
 _SUBCMD_CHECKS = {
     ("go", "test"): "test", ("go", "vet"): "typecheck", ("go", "build"): "build",
@@ -79,7 +81,17 @@ _SUBCMD_CHECKS = {
     ("buf", "lint"): "schema", ("prisma", "validate"): "schema",
     ("terraform", "validate"): "schema", ("tofu", "validate"): "schema", ("terragrunt", "validate"): "schema",
     ("helm", "lint"): "schema",
+    ("deno", "test"): "test", ("deno", "check"): "typecheck", ("deno", "lint"): "lint",
+    ("dotnet", "test"): "test", ("dotnet", "build"): "build",
+    ("bazel", "test"): "test", ("bazel", "build"): "build",
+    ("mix", "test"): "test",
+    ("swift", "test"): "test", ("swift", "build"): "build",
+    ("dart", "test"): "test", ("dart", "analyze"): "typecheck",
+    ("flutter", "test"): "test", ("flutter", "analyze"): "typecheck",
+    ("pre-commit", "run"): "lint",
 }
+_MASKED_OR_RE = re.compile(r"\|\|\s*(?:true|:|echo\b|printf\b)")
+_SET_ERR_RE = re.compile(r"\bset\s+(?:-[a-zA-Z]*e[a-zA-Z]*|-o\s+errexit)\b")
 
 
 def _unquote(tok):
@@ -317,6 +329,8 @@ def _classify_segment_kinds(seg, depth=0):
     if _TEST_SCRIPT_RE.search(raw0):
         return ["test"]
     if lead in ("bash", "sh", "zsh"):
+        if "-n" in rest_low:
+            return ["syntax"]
         if depth == 0:
             for i, tok in enumerate(rest):
                 if tok in ("-c", "-lc") and i + 1 < len(rest):
@@ -332,24 +346,35 @@ def _classify_segment_kinds(seg, depth=0):
                 return [_PY_MOD_CHECKS[rest_low[i + 1]]]
         return []
     if lead == "node":
-        return ["test"] if "--test" in rest_low else []
+        if "--test" in rest_low:
+            return ["test"]
+        return ["syntax"] if "--check" in rest_low else []
     if lead in ("npm", "pnpm", "yarn", "bun"):
         non_flags = [w for w in rest_low if not w.startswith("-")]
         if not non_flags:
             return []
         target = non_flags[1] if (non_flags[0] == "run" and len(non_flags) > 1) else non_flags[0]
-        for pref, fam in (("test", "test"), ("build", "build"), ("lint", "lint"), ("typecheck", "typecheck"), ("type-check", "typecheck")):
-            if target == pref or target.startswith(pref + ":") or (pref == "test" and target == "t"):
+        for pref, fam in (
+            ("test", "test"), ("check", "lint"), ("verify", "test"), ("ci", "test"),
+            ("validate", "schema"), ("format:check", "lint"), ("fmt:check", "lint"),
+            ("build", "build"), ("lint", "lint"), ("typecheck", "typecheck"), ("type-check", "typecheck"),
+        ):
+            if target == pref or target.startswith(pref + ":") or target.startswith(pref + "-") or (pref == "test" and target == "t"):
                 return [fam]
         return []
     if lead in ("mvn", "mvnw", "gradle", "gradlew"):
         if "test" in rest_low:
             return ["test"]
         return ["build"] if any(t in rest_low for t in ("compile", "package", "test-compile", "build", "assemble")) else []
-    if lead == "make":
-        for tok, fam in (("test", "test"), ("build", "build"), ("lint", "lint")):
-            if tok in rest_low:
-                return [fam]
+    if lead in ("make", "just", "task"):
+        non_flags = [w for w in rest_low if not w.startswith("-") and "=" not in w]
+        for tok in non_flags:
+            for pref, fam in (
+                ("test", "test"), ("check", "lint"), ("verify", "test"), ("ci", "test"),
+                ("lint", "lint"), ("fmt-check", "lint"), ("typecheck", "typecheck"), ("build", "build"),
+            ):
+                if tok == pref or tok.startswith(pref + "-") or tok.startswith(pref + "_"):
+                    return [fam]
         return []
     if lead == "cmake":
         return ["build"] if "--build" in rest_low else []
@@ -373,6 +398,28 @@ def classify_check_command(cmd):
     """Return the first concrete check family for cmd, or '' if not a check command."""
     kinds = classify_check_commands(cmd)
     return kinds[0] if kinds else ""
+
+
+def has_masked_check_exit(cmd):
+    """Return True if a check command's exit status is masked (e.g. `|| true`, `|| :`, `; echo done`)."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return False
+    if _MASKED_OR_RE.search(cmd):
+        # Check whether the segment immediately preceding `|| true/:/echo` is a check command.
+        for m in _MASKED_OR_RE.finditer(cmd):
+            prefix = cmd[:m.start()]
+            segs = _split_shell_segments(prefix)
+            if segs and _classify_segment_kinds(segs[-1]):
+                return True
+    # Unguarded `; <non-check>` after a check without `set -e` masks the check exit code.
+    if ";" in cmd and not _SET_ERR_RE.search(cmd):
+        parts = [p.strip() for p in cmd.split(";") if p.strip()]
+        if len(parts) >= 2:
+            last_is_check = bool(classify_check_commands(parts[-1]))
+            earlier_has_check = any(classify_check_commands(p) for p in parts[:-1])
+            if earlier_has_check and not last_is_check:
+                return True
+    return False
 
 
 def _meta_non_path_errors(meta):

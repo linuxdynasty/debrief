@@ -466,6 +466,8 @@ def render_diff_accountability_card(agg):
         "hook_retry_loops": "Hook Retry Loops",
         "redirect_per_session": "Redirects/Sess",
         "cache_hit_pct": "Cache Hit %",
+        "post_edit_verified_pct": "Checks After Edit %",
+        "false_green_rate_pct": "False-Green %",
         "eval_mean_win_rate": "Eval Win Rate",
         "trigger_mean_f1": "Trigger F1",
     }
@@ -538,6 +540,18 @@ def render_diff_accountability_card(agg):
                     return "n/a"
                 return "removed" if safe_int(v, 0) == 0 else f"{safe_float(v, 0.0) / 1024.0:.1f} KB"
             return f"on disk: {_kb(pv)} -> {_kb(cv)}"
+        if mname == "post_edit_verified_pct":
+            p_s = f"{safe_float(pv, 0.0):.0f}%" if pv is not None else "n/a"
+            c_s = f"{safe_float(cv, 0.0):.0f}%" if cv is not None else "n/a"
+            return f"checks after edit: {p_s} -> {c_s}"
+        if mname.startswith("chain_sessions:"):
+            return f"improvised in chats: {pv} -> {cv}"
+        if mname.startswith("hook_retry_loops:"):
+            return f"retry loops: {pv} -> {cv}"
+        if mname == "false_green_rate_pct":
+            p_s = f"{safe_float(pv, 0.0):.0f}%" if pv is not None else "n/a"
+            c_s = f"{safe_float(cv, 0.0):.0f}%" if cv is not None else "n/a"
+            return f"false-green chats: {p_s} -> {c_s}"
         return f"{mname}: {pv} -> {cv}"
 
     rows = []

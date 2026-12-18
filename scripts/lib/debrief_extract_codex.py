@@ -28,6 +28,7 @@ from debrief_common import (
     ts_to_epoch,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text, is_hook_failure_text
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -278,6 +279,7 @@ def extract_session(path, mtime=0.0):
     hooks, call_batch, in_call_batch = HookTracker(tracks_skill_loads=True), 0, False
     model_tracker = ModelTurnTracker()
     evidence_tracker = FailureEvidenceTracker()
+    flow_tracker = FlowTracker()
     edited_files = set()
     gaps, user_prompts, assistant_tail, subagent_runs, error_samples, touched_files = [], [], [], [], [], []
     tokens_fresh = tokens_out = tokens_cr = tokens_cw = 0
@@ -370,6 +372,7 @@ def extract_session(path, mtime=0.0):
             if role == "user":
                 if _is_owner_prompt(txt):
                     prompts += 1
+                    flow_tracker.note_user_prompt()
                     hr = epoch_to_utc_hour(ep)
                     if hr is not None:
                         msg_hours[str(hr)] += 1
@@ -399,6 +402,7 @@ def extract_session(path, mtime=0.0):
             if not in_call_batch:
                 call_batch += 1
                 in_call_batch = True
+                flow_tracker.note_turn(call_batch)
             tname = str(pl.get("name") or "unknown")
             tools[tname] += 1
             cid = str(pl.get("call_id") or pl.get("id") or "")
@@ -432,18 +436,26 @@ def extract_session(path, mtime=0.0):
                 cmd_txt = cmd_val if isinstance(cmd_val, str) and cmd_val else raw_arg
                 if cmd_txt:
                     model_tracker.record_command(cmd_txt, tool_use_id=cid, epoch=ep)
+                    flow_tracker.record_shell_command(cid, cmd_txt, turn=call_batch, epoch=ep)
                     if cid:
                         call_cmds[cid] = cmd_txt
                 read_skills = skills_from_read_command(cmd_txt)
             elif low_t in ("edit", "edit_file", "write", "write_file", "apply_patch", "patch", "str_replace", "create_file"):
+                edit_paths = []
                 for key in ("path", "file_path", "filePath", "Path", "AbsolutePath"):
                     val = parsed.get(key)
                     if isinstance(val, str) and val.strip():
                         edited_files.add(val.strip())
+                        edit_paths.append(val.strip())
                 patch_texts = [v for v in parsed.values() if isinstance(v, str)] or [raw_arg]
                 for ptxt in patch_texts:
                     for pm in re.finditer(r"\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+([^\r\n]+)", ptxt):
-                        edited_files.add(pm.group(1).strip())
+                        p_clean = pm.group(1).strip()
+                        edited_files.add(p_clean)
+                        edit_paths.append(p_clean)
+                if edit_paths:
+                    chosen_p = next((p for p in edit_paths if p and not p.lower().endswith((".md", ".mdx", ".txt"))), edit_paths[0])
+                    flow_tracker.record_edit_attempt(cid, chosen_p, tool_name=low_t, turn=call_batch, epoch=ep)
             for sk in read_skills:
                 hooks.skill_attempt(cid, sk)
                 skill_loads.add(sk)
@@ -484,11 +496,13 @@ def extract_session(path, mtime=0.0):
             hooks.call_result(cid, not _output_is_error(out_txt))
             if _output_is_error(out_txt):
                 if hooks.tool_error(out_txt, tool=tname, ep=ep, turn=tturn or None, trigger=call_triggers.get(cid, tname)):
+                    flow_tracker.record_tool_result(cid, ok=False, guard_blocked=True, epoch=ep)
                     continue
                 hooks.tool_ran()
                 errors[tname] += 1
                 model_tracker.note_error()
                 model_tracker.note_command_error(cid)
+                flow_tracker.record_tool_result(cid, ok=False, epoch=ep)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -506,6 +520,7 @@ def extract_session(path, mtime=0.0):
                 hooks.tool_ran()
                 model_tracker.note_command_ok(cid)
                 evidence_tracker.record_success(tname, cmd=tcmd, turn=tturn)
+                flow_tracker.record_tool_result(cid, ok=True, epoch=ep)
 
     error_cats.update(hooks.error_categories())
     error_samples = hooks.samples + error_samples
@@ -580,6 +595,7 @@ def extract_session(path, mtime=0.0):
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
         "failure_evidence": evidence_tracker.to_meta(),
+        "flow": flow_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {

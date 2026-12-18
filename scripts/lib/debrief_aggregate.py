@@ -36,6 +36,7 @@ from debrief_hooks import (  # noqa: E402
 )
 from debrief_changepoints import compute_changepoint_impact, discover_changepoints, latest_changepoint_epoch  # noqa: E402
 from debrief_evidence import load_skill_inventory, rollup_failure_evidence  # noqa: E402
+from debrief_flow import compute_flow_determinism  # noqa: E402
 from debrief_hook_health import aggregate_hook_health, tool_error_chart  # noqa: E402
 from debrief_coaching import build_coaching_playbook, session_health_stats  # noqa: E402
 from debrief_insights import (  # noqa: E402
@@ -504,6 +505,19 @@ def cmd_aggregate(args):
         failure_evidence=failure_evidence,
         skill_locations=skill_locations,
     )
+    flow_determinism = compute_flow_determinism(
+        metas,
+        facets=facets,
+        review_escapes=review_escapes,
+        hook_health=hook_health,
+        failure_evidence=failure_evidence,
+        skill_table=skill_table,
+        skill_inventory=skill_inventory,
+        skill_sizes=skill_sizes,
+        skill_locations=skill_locations,
+        changepoints=None if ignore_cp else cp_impact,
+        children=children,
+    )
     sess_health = session_health_stats(
         metas.values(),
         skill_costs,
@@ -605,6 +619,7 @@ def cmd_aggregate(args):
         "pareto": pareto,
         "skill_recommendations": skill_recs,
         "session_health": sess_health,
+        "flow_determinism": flow_determinism,
         "model_routing": model_routing,
         "skill_costs": skill_costs,
         "papercuts": papercuts,

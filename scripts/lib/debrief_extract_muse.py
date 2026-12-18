@@ -24,6 +24,7 @@ from debrief_common import (
     ts_to_epoch,
 )
 from debrief_evidence import FailureEvidenceTracker
+from debrief_flow import FlowTracker
 from debrief_hook_causes import command_families
 from debrief_hook_health import HookTracker, is_guard_block_text
 from debrief_routing import ModelTurnTracker, finalize_routing_meta
@@ -342,6 +343,7 @@ def extract_session(path, mtime=0.0):
     hooks = HookTracker(tracks_skill_loads=True)
     mc_tracker, fb_tracker = ModelTurnTracker(), ModelTurnTracker()
     evidence_tracker = FailureEvidenceTracker()
+    flow_tracker = FlowTracker()
     edited_files = set()
     batch_turn = 0
     call_tools, hook_tools, skill_calls = {}, {}, {}
@@ -406,6 +408,7 @@ def extract_session(path, mtime=0.0):
 
         if pt == "runtime.user_intent.accepted":
             prompts += 1
+            flow_tracker.note_user_prompt()
             raw_u = inner.get("text") or inner.get("prompt") or inner.get("content") or inner.get("message") or ""
             raw_u_str = str(raw_u) if raw_u else ""
             utxt = truncate_text(raw_u_str, 260)
@@ -505,7 +508,10 @@ def extract_session(path, mtime=0.0):
                 mc_tracker.note_command_ok(tcid)
                 fb_tracker.note_command_ok(tcid)
                 evidence_tracker.record_success(tool, cmd=tcmd, turn=tturn)
-            elif not is_guard_block_text(err_txt):
+                flow_tracker.record_tool_result(tcid, ok=True, epoch=ep)
+            elif is_guard_block_text(err_txt):
+                flow_tracker.record_tool_result(tcid, ok=False, guard_blocked=True, epoch=ep)
+            else:
                 # A call rejected by a guard hook is the guard working; hook_run_terminal records it.
                 hooks.tool_ran()
                 errors[tool] += 1
@@ -513,6 +519,7 @@ def extract_session(path, mtime=0.0):
                 fb_tracker.note_error()
                 mc_tracker.note_command_error(tcid)
                 fb_tracker.note_command_error(tcid)
+                flow_tracker.record_tool_result(tcid, ok=False, epoch=ep)
                 if skill_loads:
                     share = 1.0 / float(len(skill_loads))
                     for sk in skill_loads:
@@ -601,6 +608,7 @@ def extract_session(path, mtime=0.0):
                 hooks.note_compaction()
             elif ek == "assistant_tool_calls_committed":
                 batch_turn += 1
+                flow_tracker.note_turn(batch_turn)
                 tcalls = ev.get("tool_calls")
                 for tc in (tcalls if isinstance(tcalls, list) else []):
                     if not isinstance(tc, dict):
@@ -627,6 +635,7 @@ def extract_session(path, mtime=0.0):
                         if fp:
                             if tname != "read_file":
                                 edited_files.add(fp)
+                                flow_tracker.record_edit_attempt(cid, fp, tool_name=tname, turn=batch_turn, epoch=ep)
                             sk = skill_from_read_path(tname, fp, read_tools=("read_file",))
                             if sk:
                                 if cid:
@@ -645,6 +654,7 @@ def extract_session(path, mtime=0.0):
                         if cmd:
                             mc_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
                             fb_tracker.record_command(cmd, tool_use_id=cid, epoch=ep)
+                            flow_tracker.record_shell_command(cid, cmd, turn=batch_turn, epoch=ep)
                             if cid:
                                 call_cmds[cid] = cmd
                         if re.search(r"\bgit\s+commit\b", cmd):
@@ -740,6 +750,7 @@ def extract_session(path, mtime=0.0):
         "interjection_reasons": dict(interjection_reasons),
         "interjection_reasons_by_skill": finalize_interjection_by_skill(interjection_by_skill),
         "failure_evidence": evidence_tracker.to_meta(),
+        "flow": flow_tracker.to_meta(),
     }
     meta.update(routing_meta)
     digest = {
