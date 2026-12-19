@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - name: ShellCheck
         run: |
-          shellcheck -S warning install.sh scripts/debrief.sh scripts/run-tests.sh \
+          shellcheck -S warning install.sh .githooks/pre-push scripts/debrief.sh scripts/run-tests.sh \
             hooks/*.sh hooks/lib/*.sh hooks/agy/*.sh hooks/codex/*.sh hooks/cursor/*.sh hooks/muse/*.sh \
             scripts/tests/*.sh
       - name: Check JS report asset syntax

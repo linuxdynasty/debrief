@@ -7,8 +7,8 @@ help: ## List available targets
 test: ## Run the full debrief test suite
 	@bash scripts/run-tests.sh
 
-verify: ## Run the full verification suite and stamp clean HEAD for pre-push
-	@bash .githooks/pre-push --stamp
+verify: ## Verify clean HEAD (or skip if already stamped) and update pre-push stamp
+	@bash .githooks/pre-push
 
 install-hooks: ## Wire repository pre-push verification hook via core.hooksPath
 	@git config core.hooksPath .githooks

@@ -22,22 +22,35 @@ case "${git_dir}" in /*) ;; *) git_dir="${repo_root}/${git_dir}" ;; esac
 stamp_dir="${git_dir}/debrief-prepush-state"
 stamp_file="${stamp_dir}/verify-stamp"
 
-head_tree="$(git rev-parse 'HEAD^{tree}')"
+head_tree="$(git rev-parse --verify -q 'HEAD^{tree}' || true)"
+if [[ -z "${head_tree}" ]]; then
+	printf 'debrief pre-push: HEAD has no commit tree yet; refusing unverified push.\n' >&2
+	exit 1
+fi
+
 tree_clean=0
 if [[ -z "$(git status --porcelain)" ]]; then
 	tree_clean=1
 fi
 
-if [[ "${tree_clean}" -eq 1 && -f "${stamp_file}" && "$(cat "${stamp_file}" 2>/dev/null || true)" == "${head_tree}" ]]; then
+default_cmd="bash scripts/run-tests.sh"
+verify_cmd="${DEBRIEF_VERIFY_CMD:-${default_cmd}}"
+expected_stamp="${head_tree} ${verify_cmd}"
+
+if [[ "${tree_clean}" -eq 1 && -f "${stamp_file}" && "$(cat "${stamp_file}" 2>/dev/null || true)" == "${expected_stamp}" ]]; then
 	printf 'debrief pre-push: clean HEAD matches verified tree stamp (%s); skipping duplicate run.\n' "${head_tree:0:12}"
 	exit 0
 fi
 
-verify_cmd="${DEBRIEF_VERIFY_CMD:-bash scripts/run-tests.sh}"
 printf 'debrief pre-push: running %s\n' "${verify_cmd}"
 bash -c "${verify_cmd}"
 
-if [[ "${tree_clean}" -eq 1 ]]; then
+# Only persist a stamp for the canonical suite (or when explicitly scoped to its own command),
+# keyed on both HEAD^{tree} and the exact command so custom DEBRIEF_VERIFY_CMD cannot poison default pushes.
+if [[ "${tree_clean}" -eq 1 && "${verify_cmd}" == "${default_cmd}" ]]; then
 	mkdir -p "${stamp_dir}"
-	printf '%s\n' "${head_tree}" >"${stamp_file}"
+	printf '%s\n' "${expected_stamp}" >"${stamp_file}"
+elif [[ "${tree_clean}" -eq 1 && "${DEBRIEF_ALLOW_TEST_STAMP:-0}" == "1" ]]; then
+	mkdir -p "${stamp_dir}"
+	printf '%s\n' "${expected_stamp}" >"${stamp_file}"
 fi

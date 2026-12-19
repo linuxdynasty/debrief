@@ -53,6 +53,6 @@
   ],
   "scripts": {
     "test": "bash scripts/run-tests.sh",
-    "verify": "bash .githooks/pre-push --stamp"
+    "verify": "bash .githooks/pre-push"
   }
 }
