@@ -52,6 +52,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "bash scripts/run-tests.sh"
+    "test": "bash scripts/run-tests.sh",
+    "verify": "bash .githooks/pre-push --stamp"
   }
 }
