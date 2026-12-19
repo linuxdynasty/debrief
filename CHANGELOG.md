@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- **Flow Determinism Engine & Routing Spread Guard (#70)**:
+  - Measures post-edit verification rates (`Checks After Last Edit` with `edited_after_last_pass`, `no_checks_run`, and `ended_on_check_failure` breakdowns by harness and repo), repeated improvised shell chains (`SCRIPT_IT`), oversized (`>15 KB`) and P1-leaking prose skills (`SHRINK_TO_CODE`), and false-green session joins (`PROMOTE_TO_CHECK` / `ADD_VERIFICATION`).
+  - Added routing spread guard and lean `SKILL.md` discipline checks.
+- **Deterministic Pre-Push Verification Hook & `make verify` (#72)**:
+  - Added `Makefile` (`make verify`, `make install-hooks`), `npm run verify`, and a clean-HEAD tree-SHA-stamped `.githooks/pre-push` hook with command-keyed stamp poison resistance, empty-HEAD guard, CI ShellCheck coverage, and `scripts/tests/test-debrief-prepush-hook.sh`.
+
+### Fixed
+- **Flow Determinism Calibration, Muse Discovery & Worktree Attribution (#71)**:
+  - Calibrated live repeated-chain noise, fixed Muse sharded transcript discovery, tightened false-green PR joins, and normalized T3 worktree repository attribution.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
